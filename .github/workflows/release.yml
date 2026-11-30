@@ -55,7 +55,7 @@ jobs:
   sign:
     if: github.event_name != 'pull_request'
     needs: build
-    runs-on: macos-latest
+    runs-on: macos-15-intel
     environment: release
     permissions:
       contents: read
