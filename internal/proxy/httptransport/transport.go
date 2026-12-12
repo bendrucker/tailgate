@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/bendrucker/tailgate/internal/auth"
 	"github.com/bendrucker/tailgate/internal/proxy"
 )
 
@@ -31,14 +32,48 @@ type Transport struct {
 	dialer          *http.Transport
 	exchangeTimeout time.Duration
 	drain           proxy.Drain
+	forwardIdentity bool
 }
 
 type exchangeTimerKey struct{}
 
+// Option configures a Transport at construction.
+type Option func(*Transport)
+
+// ForwardIdentity sends the authorized caller to the upstream in the identity
+// headers. An upstream may be a third party. The caller's login name reaches
+// it only when the operator opts that upstream in.
+func ForwardIdentity() Option {
+	return func(t *Transport) { t.forwardIdentity = true }
+}
+
+// Identity headers state who the authorized caller is. They are set after the strip,
+// from the identity the router verified, which keeps a caller from supplying
+// them.
+const (
+	SubjectHeader  = proxy.IdentityHeaderPrefix + "Subject"
+	EmailHeader    = proxy.IdentityHeaderPrefix + "Email"
+	ClientIDHeader = proxy.IdentityHeaderPrefix + "Client-Id"
+)
+
+// setIdentity writes the caller's identity onto an outbound request that has
+// already been stripped.
+func setIdentity(out *http.Request, id auth.Identity) {
+	if id.Subject != "" {
+		out.Header.Set(SubjectHeader, id.Subject)
+	}
+	if id.Email != "" {
+		out.Header.Set(EmailHeader, id.Email)
+	}
+	if client, _ := id.Claims["client_id"].(string); client != "" {
+		out.Header.Set(ClientIDHeader, client)
+	}
+}
+
 // New returns a Transport proxying to the upstream MCP endpoint at target.
 // Construction never dials. An unreachable upstream surfaces per-request as
 // 502.
-func New(target *url.URL, logger *slog.Logger) *Transport {
+func New(target *url.URL, logger *slog.Logger, options ...Option) *Transport {
 	dialer := &http.Transport{
 		DialContext: (&net.Dialer{
 			Timeout:   10 * time.Second,
@@ -58,6 +93,9 @@ func New(target *url.URL, logger *slog.Logger) *Transport {
 		dialer:          dialer,
 		exchangeTimeout: defaultExchangeTimeout,
 	}
+	for _, option := range options {
+		option(t)
+	}
 	t.proxy = &httputil.ReverseProxy{
 		Rewrite: func(r *httputil.ProxyRequest) {
 			r.SetURL(target)
@@ -71,6 +109,11 @@ func New(target *url.URL, logger *slog.Logger) *Transport {
 			// re-set, so the full strip runs here as well as in the router: the
 			// no-token-passthrough invariant cannot depend on caller discipline.
 			proxy.StripRequest(r.Out)
+			if t.forwardIdentity {
+				if id, ok := auth.IdentityFrom(r.In.Context()); ok {
+					setIdentity(r.Out, id)
+				}
+			}
 			r.Out.Host = target.Host
 		},
 		// Flush every write immediately so each SSE event reaches the client
