@@ -35,6 +35,8 @@ The `redirect_uri` on an authorization request must exactly match an entry in th
 
 The person approving a client is whoever the tailnet says is behind the connection, and the pending authorization records their user ID at the moment the page renders. The decision must arrive from the same user over a tailnet connection within ten minutes, and each pending entry answers once. The router's `Origin` check covers the form against cross-site posts, and the pending handle is unguessable. A tagged node has no person behind it and is refused.
 
+Approval proves that the request came from one of the person's tailnet devices, not that the person clicked. WhoIs names whoever owns the device a connection comes from, so any program running on that device can fetch the consent page and post the approval. The `Origin` check stops another website from doing it through the person's browser, but a request with no `Origin` header is not a browser and passes. A device that runs software the person does not trust can approve clients in their name, so treat every device signed in to the tailnet as able to grant access to the upstreams that policy allows that person.
+
 ### Code and Token Handling
 
 Every code is bound to the client, redirect URI, PKCE challenge, scopes, resource, and identity that produced it, and only S256 is accepted. A code is single-use, and a replay revokes the tokens it first issued, per [RFC 6749](https://www.rfc-editor.org/rfc/rfc6749#section-4.1.2). A redemption refused for any reason consumes the code. Refresh tokens rotate on use, and one presented by a different client is consumed and refused rather than left for its owner.
