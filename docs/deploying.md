@@ -171,7 +171,7 @@ sequenceDiagram
   T-->>C: authorization server metadata
   Note over P,T: the browser must be on the tailnet
   P->>T: GET /authorize with client_id=https://... and resource=.../mcp/github
-  T->>T: fetch the client's metadata document, identify the peer
+  T->>T: identify the peer, then fetch the client's metadata document
   T-->>P: consent page
   P->>T: POST /authorize, approve
   T-->>P: 303 to the client's redirect URI with a code
