@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/bendrucker/tailgate/internal/resource"
@@ -38,9 +39,9 @@ var (
 )
 
 const (
-	// DefaultAccessTokenTTL is how long an access token verifies. Revocation
-	// is a restart, so the lifetime is the window a client keeps working
-	// after being cut off by any other means.
+	// DefaultAccessTokenTTL is how long an access token verifies. Revoking a
+	// grant ends its access tokens at once, so the lifetime bounds a client
+	// that stops refreshing.
 	DefaultAccessTokenTTL = time.Hour
 	// DefaultRefreshTokenTTL is how long a refresh token can be redeemed. Each
 	// redemption rotates it, so the lifetime bounds an idle client.
@@ -59,6 +60,9 @@ const (
 	// client refreshing hourly holds about 720, and the bound covers about
 	// ninety of those.
 	defaultConsumedRefreshTokens = 65536
+	// defaultRevokedGrants bounds the record of revoked grants. A grant is
+	// revoked by a leak or by the person, both rare.
+	defaultRevokedGrants = 4096
 	// tokenBytes is the entropy behind every token. 32 bytes is 256 bits,
 	// which encodes to 43 base64url characters.
 	tokenBytes = 32
@@ -103,6 +107,23 @@ type Issued struct {
 	family       string
 }
 
+// GrantID names the grant the pair was issued under, which RevokeGrant takes.
+// It is not a credential: it revokes, and nothing presents it to get access.
+func (i Issued) GrantID() string { return i.family }
+
+// GrantInfo describes one live grant for the person it was issued to.
+type GrantInfo struct {
+	ID       string
+	ClientID string
+	Resource string
+	// Approved is when the authorization code was redeemed.
+	Approved time.Time
+	// Refreshed is when the grant's newest pair was issued.
+	Refreshed time.Time
+	// Expires is when the grant's last live token expires without a refresh.
+	Expires time.Time
+}
+
 // grantEntry is what a token digest resolves to.
 type grantEntry struct {
 	grant   Grant
@@ -110,11 +131,12 @@ type grantEntry struct {
 	expires time.Time
 }
 
-// Tokens issues and verifies tailgate's own opaque bearer tokens from memory.
-// A token is 32 random bytes, and the tables key on its SHA-256 digest so a
-// heap dump cannot yield usable credentials. Nothing persists: a restart
-// invalidates every token, and clients recover through the ordinary 401
-// challenge. It is safe for concurrent use.
+// Tokens issues and verifies tailgate's own opaque bearer tokens. A token is 32
+// random bytes, and the tables key on its SHA-256 digest, so neither a heap
+// dump nor the state file yields a usable credential. With WithStateFile the
+// tables survive a restart; without it a restart forgets every token, and
+// clients recover through the ordinary 401 challenge. It is safe for
+// concurrent use.
 type Tokens struct {
 	now            func() time.Time
 	accessTTL      time.Duration
@@ -128,6 +150,14 @@ type Tokens struct {
 	// token. Entries are never evicted: a family rotating in a loop could
 	// otherwise push out the record that would catch it.
 	consumed *tokenCache[string]
+	// revoked holds each revoked grant until no token of it could still be
+	// issued, so an Issue racing the revocation removes its own pair.
+	revoked *tokenCache[struct{}]
+	// store is nil when the tables live in memory only. saving serializes
+	// snapshots, so the file never moves back to an older state than one
+	// already written.
+	store  *stateStore
+	saving sync.Mutex
 }
 
 type TokensOption func(*tokensOptions)
@@ -140,6 +170,7 @@ type tokensOptions struct {
 	accessTokens          int
 	refreshTokens         int
 	consumedRefreshTokens int
+	stateFile             *stateStore
 }
 
 // WithClock replaces the clock used for issue and expiry.
@@ -159,6 +190,15 @@ func WithRefreshTokenTTL(d time.Duration) TokensOption {
 // can still be refreshed.
 func WithRefreshFamilyLifetime(d time.Duration) TokensOption {
 	return func(o *tokensOptions) { o.familyLifetime = d }
+}
+
+// WithStateFile keeps the token tables in the file at path, read at
+// construction and rewritten after every issue, redemption, and revocation.
+// onError hears every read or write failure, none of which stops issuing: an
+// unreadable file starts the tables empty, and a failed write leaves the last
+// good file in place.
+func WithStateFile(path string, onError func(error)) TokensOption {
+	return func(o *tokensOptions) { o.stateFile = &stateStore{path: path, onError: onError} }
 }
 
 // withTableSizes bounds the two tables. Tests use it to exercise eviction.
@@ -197,7 +237,7 @@ func NewTokens(opts ...TokensOption) *Tokens {
 	if o.familyLifetime <= 0 {
 		o.familyLifetime = DefaultRefreshFamilyLifetime
 	}
-	return &Tokens{
+	t := &Tokens{
 		now:            o.now,
 		accessTTL:      o.accessTTL,
 		refreshTTL:     o.refreshTTL,
@@ -206,6 +246,76 @@ func NewTokens(opts ...TokensOption) *Tokens {
 		access:         newTokenCache[grantEntry](o.accessTokens),
 		refresh:        newTokenCache[grantEntry](o.refreshTokens),
 		consumed:       newTokenCache[string](o.consumedRefreshTokens),
+		revoked:        newTokenCache[struct{}](defaultRevokedGrants),
+		store:          o.stateFile,
+	}
+	t.restore()
+	return t
+}
+
+// restore fills the tables from the store. Records go in oldest first, so the
+// eviction order after a restart matches the one before it, and a record that
+// expired while tailgate was stopped is dropped by the put that would store
+// it.
+func (t *Tokens) restore() {
+	if t.store == nil {
+		return
+	}
+	state, err := t.store.load()
+	if err != nil {
+		t.store.report(err)
+		return
+	}
+	now := t.now()
+	restoreGrants := func(records []grantRecord, table *tokenCache[grantEntry]) {
+		for _, record := range records {
+			digest, entry, err := record.entry()
+			if err != nil {
+				t.store.report(err)
+				continue
+			}
+			table.put(digest, entry, entry.expires, now)
+		}
+	}
+	restoreGrants(state.Access, t.access)
+	restoreGrants(state.Refresh, t.refresh)
+	for _, record := range state.Consumed {
+		digest, err := decodeDigest(record.Digest)
+		if err != nil {
+			t.store.report(err)
+			continue
+		}
+		t.consumed.add(digest, record.Grant, record.Expires, now)
+	}
+	for _, record := range state.Revoked {
+		t.revoked.add(record.Grant, struct{}{}, record.Expires, now)
+	}
+}
+
+// persist writes the tables as they stand. The snapshot is taken under
+// saving, so of two racing writes the later one carries both changes.
+func (t *Tokens) persist() {
+	if t.store == nil {
+		return
+	}
+	t.saving.Lock()
+	defer t.saving.Unlock()
+	now := t.now()
+	var state stateFile
+	t.access.each(now, func(digest string, e grantEntry, _ time.Time) {
+		state.Access = append(state.Access, grantRecordOf(digest, e))
+	})
+	t.refresh.each(now, func(digest string, e grantEntry, _ time.Time) {
+		state.Refresh = append(state.Refresh, grantRecordOf(digest, e))
+	})
+	t.consumed.each(now, func(digest, grant string, expires time.Time) {
+		state.Consumed = append(state.Consumed, consumedRecord{Digest: encodeDigest(digest), Grant: grant, Expires: expires})
+	})
+	t.revoked.each(now, func(grant string, _ struct{}, expires time.Time) {
+		state.Revoked = append(state.Revoked, revokedRecord{Grant: grant, Expires: expires})
+	})
+	if err := t.store.save(state); err != nil {
+		t.store.report(err)
 	}
 }
 
@@ -213,7 +323,12 @@ func NewTokens(opts ...TokensOption) *Tokens {
 // the caller's slices and claim map stay its own. The refresh token expires
 // after the refresh TTL or at the end of the family's lifetime, whichever
 // comes first.
-func (t *Tokens) Issue(g Grant) Issued {
+//
+// A grant revoked while its refresh token was being redeemed is refused with
+// ErrInvalidToken. The pair is stored before the revocation record is checked,
+// and a revocation records the grant before deleting its tokens, so whichever
+// runs second sees the other's work and no pair outlives its grant.
+func (t *Tokens) Issue(g Grant) (Issued, error) {
 	now := t.now()
 	if g.family == "" {
 		g.family = newToken()
@@ -230,7 +345,12 @@ func (t *Tokens) Issue(g Grant) Issued {
 	refresh := newToken()
 	t.refresh.put(tokenDigest(refresh), entry, entry.expires, now)
 
-	return Issued{AccessToken: access, RefreshToken: refresh, ExpiresIn: t.accessTTL, family: g.family}
+	if _, revoked := t.revoked.get(g.family, now); revoked {
+		t.deleteFamily(g.family)
+		return Issued{}, fmt.Errorf("%w: the grant was revoked", ErrInvalidToken)
+	}
+	t.persist()
+	return Issued{AccessToken: access, RefreshToken: refresh, ExpiresIn: t.accessTTL, family: g.family}, nil
 }
 
 // Redeem consumes a refresh token and returns the grant it carried, so the
@@ -272,6 +392,7 @@ func (t *Tokens) Redeem(refreshToken, clientID string, accept func(Grant) error)
 		t.revokeFamily(entry.grant.family)
 		return Redemption{}, fmt.Errorf("%w: presented by a client it was not issued to", ErrRefreshTokenLeaked)
 	case ok:
+		t.persist()
 		return Redemption{Grant: entry.grant, Untracked: !tracked}, nil
 	}
 	if family, reused := t.consumed.get(key, now); reused {
@@ -281,22 +402,69 @@ func (t *Tokens) Redeem(refreshToken, clientID string, accept func(Grant) error)
 	return Redemption{}, fmt.Errorf("%w: unknown, expired, or already used", ErrInvalidToken)
 }
 
-// Revoke forgets every token descended from the same grant as issued,
-// including the pairs later refreshes rotated in. The authorization server
-// calls it when a code is replayed, which RFC 6749 section 4.1.2 answers by
-// revoking what the first redemption issued. An Issued that did not come from
-// Issue names no family and revokes nothing.
-func (t *Tokens) Revoke(issued Issued) {
-	t.revokeFamily(issued.family)
+// RevokeGrant forgets every token issued under the grant id names, including
+// the pairs later refreshes rotated in. The authorization server calls it
+// when a code is replayed, which RFC 6749 section 4.1.2 answers by revoking
+// what the first redemption issued, and when the person revokes a grant. An
+// empty id revokes nothing.
+func (t *Tokens) RevokeGrant(id string) {
+	t.revokeFamily(id)
 }
 
+// revokeFamily records the revocation before deleting, which is the order
+// Issue relies on to never leave a pair behind.
 func (t *Tokens) revokeFamily(family string) {
 	if family == "" {
 		return
 	}
+	now := t.now()
+	// No token of the grant is issued later than its family lifetime after
+	// now. When the record is full of live revocations, add refuses and the
+	// tokens still go: only an Issue racing this call can survive it.
+	t.revoked.add(family, struct{}{}, now.Add(t.familyLifetime), now)
+	t.deleteFamily(family)
+	t.persist()
+}
+
+func (t *Tokens) deleteFamily(family string) {
 	sameFamily := func(e grantEntry) bool { return e.grant.family == family }
 	t.access.deleteWhere(sameFamily)
 	t.refresh.deleteWhere(sameFamily)
+}
+
+// Grants lists the live grants issued to subject, newest approval first.
+func (t *Tokens) Grants(subject string) []GrantInfo {
+	now := t.now()
+	byID := map[string]*GrantInfo{}
+	visit := func(_ string, e grantEntry, expires time.Time) {
+		if e.grant.Identity.Subject != subject || e.grant.family == "" {
+			return
+		}
+		info, ok := byID[e.grant.family]
+		if !ok {
+			info = &GrantInfo{
+				ID:       e.grant.family,
+				ClientID: e.grant.ClientID,
+				Resource: e.grant.Resource,
+				Approved: e.grant.familyStart,
+			}
+			byID[e.grant.family] = info
+		}
+		if e.issued.After(info.Refreshed) {
+			info.Refreshed = e.issued
+		}
+		if expires.After(info.Expires) {
+			info.Expires = expires
+		}
+	}
+	t.access.each(now, visit)
+	t.refresh.each(now, visit)
+	grants := make([]GrantInfo, 0, len(byID))
+	for _, info := range byID {
+		grants = append(grants, *info)
+	}
+	slices.SortFunc(grants, func(a, b GrantInfo) int { return b.Approved.Compare(a.Approved) })
+	return grants
 }
 
 // Verify returns the caller's identity if token is a live access token issued

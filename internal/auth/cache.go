@@ -139,15 +139,34 @@ func (c *tokenCache[T]) take(key string, now time.Time, consume func(T) bool) (T
 	return entry.value, true
 }
 
-func (c *tokenCache[T]) deleteWhere(match func(T) bool) {
+// deleteWhere forgets every entry match accepts and reports how many it
+// forgot.
+func (c *tokenCache[T]) deleteWhere(match func(T) bool) int {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	deleted := 0
 	for el := c.order.Front(); el != nil; {
 		next := el.Next()
 		if match(el.Value.(*cacheEntry[T]).value) {
 			c.remove(el)
+			deleted++
 		}
 		el = next
+	}
+	return deleted
+}
+
+// each visits every entry live at now, from least to most recently used,
+// which is the order a sequence of puts must replay to rebuild the cache as
+// it stands.
+func (c *tokenCache[T]) each(now time.Time, visit func(key string, value T, expires time.Time)) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	for el := c.order.Back(); el != nil; el = el.Prev() {
+		entry := el.Value.(*cacheEntry[T])
+		if now.Before(entry.expires) {
+			visit(entry.key, entry.value, entry.expires)
+		}
 	}
 }
 

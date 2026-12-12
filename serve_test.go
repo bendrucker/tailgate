@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net"
 	"net/netip"
 	"os"
@@ -17,6 +18,7 @@ import (
 	"github.com/google/go-cmp/cmp"
 	"tailscale.com/client/tailscale/apitype"
 
+	"github.com/bendrucker/tailgate/internal/auth"
 	"github.com/bendrucker/tailgate/internal/config"
 )
 
@@ -456,5 +458,20 @@ func TestJoinTailnet(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestTokenOptionsKeepTokensInStateDir(t *testing.T) {
+	if opts := tokenOptions(config.Node{}, slog.New(slog.DiscardHandler)); opts != nil {
+		t.Errorf("tokenOptions with no state_dir = %d options, want none", len(opts))
+	}
+
+	dir := t.TempDir()
+	tokens := auth.NewTokens(tokenOptions(config.Node{StateDir: dir}, slog.New(slog.DiscardHandler))...)
+	if _, err := tokens.Issue(auth.Grant{Identity: auth.Identity{Subject: "1"}, ClientID: "https://client.example.com/c", Resource: "https://gate.example.ts.net/mcp/docs"}); err != nil {
+		t.Fatalf("Issue: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, tokenFileName)); err != nil {
+		t.Errorf("token file: %v", err)
 	}
 }
