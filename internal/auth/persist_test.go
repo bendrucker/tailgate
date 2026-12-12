@@ -120,6 +120,13 @@ func TestTokensStateFileRefusedWhenReadableByOthers(t *testing.T) {
 	if len(log.errs) != 1 {
 		t.Fatalf("errors = %v, want the mode refusal", log.errs)
 	}
+	info, err := os.Stat(path + asideSuffix)
+	if err != nil {
+		t.Fatalf("stat moved-aside file: %v", err)
+	}
+	if mode := info.Mode().Perm(); mode != 0o600 {
+		t.Errorf("moved-aside file mode = %o, want 600", mode)
+	}
 	if _, err := after.Verify(t.Context(), issued.AccessToken, testResource); !errors.Is(err, ErrInvalidToken) {
 		t.Errorf("token from a refused file verified: %v", err)
 	}
@@ -152,5 +159,94 @@ func TestTokensStateDropsWhatExpiredWhileStopped(t *testing.T) {
 	}
 	if _, err := after.Redeem(issued.RefreshToken, grant.ClientID, nil); err != nil {
 		t.Errorf("live refresh token after restart: %v", err)
+	}
+}
+
+// A write that fails removes the file rather than leave an older one behind,
+// so a grant revoked in memory stays revoked across a restart.
+func TestTokensFailedWriteRemovesFile(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "tokens.json")
+	clock := newTestClock()
+	var log errorLog
+	before := stateTokens(t, path, clock, &log)
+	grant := testGrant()
+	issued := mustIssue(t, before, grant)
+	before.store.createTemp = func(string, string) (*os.File, error) { return nil, errors.New("disk full") }
+
+	if err := before.RevokeGrant(issued.GrantID()); err == nil || !strings.Contains(err.Error(), "disk full") {
+		t.Fatalf("RevokeGrant = %v, want the failed write", err)
+	}
+	if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("state file after a failed write: %v, want it removed", err)
+	}
+	if len(log.errs) != 1 {
+		t.Errorf("errors = %v, want the failed write reported once", log.errs)
+	}
+
+	after := stateTokens(t, path, clock, &log)
+	if _, err := after.Redeem(issued.RefreshToken, grant.ClientID, nil); !errors.Is(err, ErrInvalidToken) {
+		t.Errorf("refresh token of a revoked grant after restart: %v, want ErrInvalidToken", err)
+	}
+}
+
+// A redemption is written with the pair the following Issue mints, so a crash
+// between the two leaves the client's refresh token working rather than
+// revoking the grant as reused.
+func TestTokensRefreshSurvivesCrashBeforeIssue(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "tokens.json")
+	clock := newTestClock()
+	var log errorLog
+	before := stateTokens(t, path, clock, &log)
+	grant := testGrant()
+	issued := mustIssue(t, before, grant)
+	if _, err := before.Redeem(issued.RefreshToken, grant.ClientID, nil); err != nil {
+		t.Fatalf("Redeem: %v", err)
+	}
+
+	after := stateTokens(t, path, clock, &log)
+	if _, err := after.Redeem(issued.RefreshToken, grant.ClientID, nil); err != nil {
+		t.Errorf("refresh token redeemed before a crash, presented again after it: %v", err)
+	}
+}
+
+// A file that cannot be parsed is moved aside rather than overwritten by the
+// next write.
+func TestTokensUnreadableFileMovedAside(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "tokens.json")
+	if err := os.WriteFile(path, []byte("{not json"), 0o600); err != nil {
+		t.Fatalf("write: %v", err)
+	}
+	clock := newTestClock()
+	var log errorLog
+	tokens := stateTokens(t, path, clock, &log)
+	if len(log.errs) != 1 {
+		t.Fatalf("errors = %v, want the parse failure", log.errs)
+	}
+	mustIssue(t, tokens, testGrant())
+
+	raw, err := os.ReadFile(path + asideSuffix)
+	if err != nil {
+		t.Fatalf("read moved-aside file: %v", err)
+	}
+	if string(raw) != "{not json" {
+		t.Errorf("moved-aside file = %q, want the unreadable original", raw)
+	}
+	if _, err := os.Stat(path); err != nil {
+		t.Errorf("state file after the next write: %v", err)
+	}
+}
+
+// Temporary files a crash left mid-write are removed at startup.
+func TestTokensStaleTempFilesRemoved(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "tokens.json")
+	stale := path + tempSuffix + "123"
+	if err := os.WriteFile(stale, []byte("{}"), 0o600); err != nil {
+		t.Fatalf("write: %v", err)
+	}
+	var log errorLog
+	stateTokens(t, path, newTestClock(), &log)
+	if _, err := os.Stat(stale); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("stale temp file after startup: %v, want it removed", err)
 	}
 }

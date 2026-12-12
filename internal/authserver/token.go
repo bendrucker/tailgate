@@ -67,8 +67,10 @@ func (s *Server) redeemCode(w http.ResponseWriter, form url.Values, clientID str
 	entry, ok := s.codes.take(code)
 	if !ok {
 		if grant, replayed := s.redeemed.take(code); replayed {
-			s.tokens.RevokeGrant(grant)
 			s.logger.Warn("authorization code replayed, revoking the tokens it issued", "client_id", clientID)
+			if err := s.tokens.RevokeGrant(grant); err != nil {
+				s.logger.Error("revocation of a replayed code's tokens was not saved", "client_id", clientID, "err", err)
+			}
 		}
 		s.writeOAuthError(w, http.StatusBadRequest, "invalid_grant", "the authorization code is unknown, expired, or already redeemed")
 		return

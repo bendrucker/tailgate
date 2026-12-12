@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
+	"syscall"
 	"time"
 
 	"github.com/bendrucker/tailgate/internal/config"
@@ -59,12 +61,24 @@ type revokedRecord struct {
 
 // stateStore reads the tables from a file at startup and writes them after
 // every change. A failure either way is reported to onError and never stops
-// tailgate: an unreadable file starts the tables empty, which is the old
-// in-memory behavior, and a failed write leaves the previous file in place.
+// tailgate. An unreadable file is moved aside and the tables start empty. A
+// failed write removes the file, since the file it would leave behind is older
+// than the tables and could bring back a grant revoked since: the file is
+// either current or absent, and a restart can lose grants but never revive
+// one.
 type stateStore struct {
 	path    string
 	onError func(error)
+	// createTemp is os.CreateTemp. Tests replace it to fail a write.
+	createTemp func(dir, pattern string) (*os.File, error)
 }
+
+// tempSuffix and asideSuffix name the files the store keeps beside path: a
+// write in progress, and the last file that could not be read.
+const (
+	tempSuffix  = ".tmp"
+	asideSuffix = ".unreadable"
+)
 
 func (s *stateStore) report(err error) {
 	if s.onError != nil {
@@ -100,9 +114,51 @@ func (s *stateStore) load() (stateFile, error) {
 	return file, nil
 }
 
+// moveAside renames a file load refused to path's aside name, so the next
+// write does not destroy it and it stays readable by its owner alone.
+func (s *stateStore) moveAside() {
+	aside := s.path + asideSuffix
+	if err := os.Rename(s.path, aside); err != nil {
+		if !errors.Is(err, os.ErrNotExist) {
+			s.report(fmt.Errorf("auth: move unreadable token file aside: %w", err))
+		}
+		return
+	}
+	if err := os.Chmod(aside, 0o600); err != nil {
+		s.report(fmt.Errorf("auth: restrict %s: %w", aside, err))
+	}
+}
+
+// sweep removes temporary files a crash left mid-write. They hold digests
+// like the file itself and are never read back.
+func (s *stateStore) sweep() {
+	dir, prefix := filepath.Dir(s.path), filepath.Base(s.path)+tempSuffix
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return
+	}
+	for _, entry := range entries {
+		if !strings.HasPrefix(entry.Name(), prefix) {
+			continue
+		}
+		if err := os.Remove(filepath.Join(dir, entry.Name())); err != nil && !errors.Is(err, os.ErrNotExist) {
+			s.report(fmt.Errorf("auth: remove stale token file: %w", err))
+		}
+	}
+}
+
+// discard removes the file after a failed write.
+func (s *stateStore) discard() error {
+	if err := os.Remove(s.path); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("auth: remove stale token file, so a restart restores revoked grants: %w", err)
+	}
+	return nil
+}
+
 // save replaces the file with state. The write goes to a temporary file in the
 // same directory and is renamed over the old one, so a crash mid-write leaves
-// the previous tables rather than a truncated file. os.CreateTemp creates the
+// the previous tables rather than a truncated file, and the directory is
+// synced so the rename itself survives a crash. os.CreateTemp creates the
 // file 0600.
 func (s *stateStore) save(state stateFile) error {
 	state.Version = stateFileVersion
@@ -110,7 +166,12 @@ func (s *stateStore) save(state stateFile) error {
 	if err != nil {
 		return fmt.Errorf("auth: encode token file: %w", err)
 	}
-	tmp, err := os.CreateTemp(filepath.Dir(s.path), filepath.Base(s.path)+".*")
+	createTemp := s.createTemp
+	if createTemp == nil {
+		createTemp = os.CreateTemp
+	}
+	dir := filepath.Dir(s.path)
+	tmp, err := createTemp(dir, filepath.Base(s.path)+tempSuffix+"*")
 	if err != nil {
 		return fmt.Errorf("auth: write token file: %w", err)
 	}
@@ -128,6 +189,26 @@ func (s *stateStore) save(state stateFile) error {
 	}
 	if err := os.Rename(tmp.Name(), s.path); err != nil {
 		return fmt.Errorf("auth: write token file: %w", err)
+	}
+	if err := syncDir(dir); err != nil {
+		// The file is written: only its survival of a power loss is in doubt,
+		// and removing it would not settle that either.
+		s.report(fmt.Errorf("auth: sync token file directory: %w", err))
+	}
+	return nil
+}
+
+// syncDir flushes dir's entries, making a rename in it durable. A file system
+// that cannot sync a directory says so with EINVAL or ENOTSUP, and there is
+// nothing more to do.
+func syncDir(dir string) error {
+	d, err := os.Open(dir)
+	if err != nil {
+		return err
+	}
+	defer d.Close()
+	if err := d.Sync(); err != nil && !errors.Is(err, syscall.EINVAL) && !errors.Is(err, syscall.ENOTSUP) {
+		return err
 	}
 	return nil
 }

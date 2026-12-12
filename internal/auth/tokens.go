@@ -193,10 +193,10 @@ func WithRefreshFamilyLifetime(d time.Duration) TokensOption {
 }
 
 // WithStateFile keeps the token tables in the file at path, read at
-// construction and rewritten after every issue, redemption, and revocation.
-// onError hears every read or write failure, none of which stops issuing: an
-// unreadable file starts the tables empty, and a failed write leaves the last
-// good file in place.
+// construction and rewritten after every issue and revocation. onError hears
+// every read or write failure, none of which stops issuing: an unreadable file
+// is moved aside and the tables start empty, and a failed write removes the
+// file, so a restart can lose grants but never revive a revoked one.
 func WithStateFile(path string, onError func(error)) TokensOption {
 	return func(o *tokensOptions) { o.stateFile = &stateStore{path: path, onError: onError} }
 }
@@ -261,9 +261,11 @@ func (t *Tokens) restore() {
 	if t.store == nil {
 		return
 	}
+	t.store.sweep()
 	state, err := t.store.load()
 	if err != nil {
 		t.store.report(err)
+		t.store.moveAside()
 		return
 	}
 	now := t.now()
@@ -293,10 +295,11 @@ func (t *Tokens) restore() {
 }
 
 // persist writes the tables as they stand. The snapshot is taken under
-// saving, so of two racing writes the later one carries both changes.
-func (t *Tokens) persist() {
+// saving, so of two racing writes the later one carries both changes. A
+// failed write is reported, removes the file, and is returned.
+func (t *Tokens) persist() error {
 	if t.store == nil {
-		return
+		return nil
 	}
 	t.saving.Lock()
 	defer t.saving.Unlock()
@@ -314,15 +317,21 @@ func (t *Tokens) persist() {
 	t.revoked.each(now, func(grant string, _ struct{}, expires time.Time) {
 		state.Revoked = append(state.Revoked, revokedRecord{Grant: grant, Expires: expires})
 	})
-	if err := t.store.save(state); err != nil {
+	err := t.store.save(state)
+	if err != nil {
+		err = errors.Join(err, t.store.discard())
 		t.store.report(err)
 	}
+	return err
 }
 
 // Issue mints an access and refresh token pair for g. The grant is copied, so
 // the caller's slices and claim map stay its own. The refresh token expires
 // after the refresh TTL or at the end of the family's lifetime, whichever
 // comes first.
+//
+// A failed write of the new pair is reported and not returned: the pair works
+// until a restart, which sends the client back through consent.
 //
 // A grant revoked while its refresh token was being redeemed is refused with
 // ErrInvalidToken. The pair is stored before the revocation record is checked,
@@ -349,7 +358,7 @@ func (t *Tokens) Issue(g Grant) (Issued, error) {
 		t.deleteFamily(g.family)
 		return Issued{}, fmt.Errorf("%w: the grant was revoked", ErrInvalidToken)
 	}
-	t.persist()
+	_ = t.persist()
 	return Issued{AccessToken: access, RefreshToken: refresh, ExpiresIn: t.accessTTL, family: g.family}, nil
 }
 
@@ -361,6 +370,11 @@ func (t *Tokens) Issue(g Grant) (Issued, error) {
 // owner. A token presented by a client other than the one it was issued to is
 // consumed and its family revoked the same way, since RFC 6749 section 10.4
 // treats that as a leaked token. Both refusals wrap ErrRefreshTokenLeaked.
+//
+// A successful redemption is not written: the Issue that follows writes the
+// consumed token with the new pair. Were it written alone, a crash before that
+// Issue would leave the client holding only the old token and find it reused
+// after the restart.
 //
 // accept, when not nil, sees the grant before the token is consumed. An error
 // from it is returned as is and leaves the token in place, so a request the
@@ -389,14 +403,13 @@ func (t *Tokens) Redeem(refreshToken, clientID string, accept func(Grant) error)
 	case refused != nil:
 		return Redemption{}, refused
 	case ok && entry.grant.ClientID != clientID:
-		t.revokeFamily(entry.grant.family)
+		_ = t.revokeFamily(entry.grant.family)
 		return Redemption{}, fmt.Errorf("%w: presented by a client it was not issued to", ErrRefreshTokenLeaked)
 	case ok:
-		t.persist()
 		return Redemption{Grant: entry.grant, Untracked: !tracked}, nil
 	}
 	if family, reused := t.consumed.get(key, now); reused {
-		t.revokeFamily(family)
+		_ = t.revokeFamily(family)
 		return Redemption{}, fmt.Errorf("%w: presented again after it was rotated", ErrRefreshTokenLeaked)
 	}
 	return Redemption{}, fmt.Errorf("%w: unknown, expired, or already used", ErrInvalidToken)
@@ -407,15 +420,19 @@ func (t *Tokens) Redeem(refreshToken, clientID string, accept func(Grant) error)
 // when a code is replayed, which RFC 6749 section 4.1.2 answers by revoking
 // what the first redemption issued, and when the person revokes a grant. An
 // empty id revokes nothing.
-func (t *Tokens) RevokeGrant(id string) {
-	t.revokeFamily(id)
+//
+// The revocation takes effect in memory whatever happens on disk. The error
+// is a failed write of it, after which the file was removed so a restart
+// cannot revive the grant, unless the error says that failed too.
+func (t *Tokens) RevokeGrant(id string) error {
+	return t.revokeFamily(id)
 }
 
 // revokeFamily records the revocation before deleting, which is the order
 // Issue relies on to never leave a pair behind.
-func (t *Tokens) revokeFamily(family string) {
+func (t *Tokens) revokeFamily(family string) error {
 	if family == "" {
-		return
+		return nil
 	}
 	now := t.now()
 	// No token of the grant is issued later than its family lifetime after
@@ -423,7 +440,7 @@ func (t *Tokens) revokeFamily(family string) {
 	// tokens still go: only an Issue racing this call can survive it.
 	t.revoked.add(family, struct{}{}, now.Add(t.familyLifetime), now)
 	t.deleteFamily(family)
-	t.persist()
+	return t.persist()
 }
 
 func (t *Tokens) deleteFamily(family string) {
