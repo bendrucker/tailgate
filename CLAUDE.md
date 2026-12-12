@@ -32,7 +32,7 @@ These come from research against pinned sources plus an end-to-end proxy test. D
 - **Fetching is an egress path.** Never a private, loopback, link-local, or tailnet target, checked after DNS resolution. No redirects. Bounded size, 16 KiB here. Cache within the document's `Cache-Control`, clamped to tailgate's own bounds, and never cache a failure.
 - **`redirect_uri` matches exactly**, with the one exception RFC 8252 §7.3 requires: when both URIs are `http` on `127.0.0.1`, `[::1]`, or `localhost`, the port is ignored. The consent page shows the client host and the redirect host, because a hosted client naming a `localhost` redirect is the impersonation case the draft calls out.
 
-### tsnet and Funnel, Pinned at `tailscale.com v1.102.2`
+### tsnet and Funnel, Pinned at `tailscale.com v1.106.1`
 
 - **`ListenFunnel` without `tsnet.FunnelOnly()` serves tailnet peers and Funnel on one listener.** tailgate relies on this for the consent page.
 - **A Funnel connection is an `*ipn.FunnelConn` under the `*tls.Conn`.** `Src` is the public client's address. The embedded conn's `RemoteAddr()` is the Tailscale ingress relay, a tailnet peer holding `PeerCapabilityIngress`. Calling `WhoIs` on it identifies the relay, never the person.
