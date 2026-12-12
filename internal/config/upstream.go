@@ -21,6 +21,9 @@ type Upstream struct {
 	// URL is the endpoint of an HTTP upstream, parsed and known to name an
 	// http or https host.
 	URL *url.URL
+	// ForwardIdentity sends the caller's subject, email, and client to an
+	// HTTP upstream in X-Tailgate- headers.
+	ForwardIdentity bool
 
 	// Stdio transport.
 	Command     string
@@ -58,7 +61,8 @@ type upstream struct {
 	Transport string `json:"transport"`
 
 	// HTTP transport.
-	URL string `json:"url,omitempty"`
+	URL             string `json:"url,omitempty"`
+	ForwardIdentity bool   `json:"forward_identity,omitempty"`
 
 	// Stdio transport.
 	Command     string   `json:"command,omitempty"`
@@ -92,10 +96,14 @@ func (u upstream) parse() (Upstream, error) {
 			return Upstream{}, err
 		}
 		parsed.URL = target
+		parsed.ForwardIdentity = u.ForwardIdentity
 		if u.UID != 0 || u.GID != 0 {
 			return Upstream{}, fmt.Errorf("config: upstream %q: uid and gid apply only to the stdio transport", u.Name)
 		}
 	case TransportStdio:
+		if u.ForwardIdentity {
+			return Upstream{}, fmt.Errorf("config: upstream %q: forward_identity applies only to the http transport", u.Name)
+		}
 		if u.Command == "" {
 			return Upstream{}, fmt.Errorf("config: upstream %q: command is required for stdio transport", u.Name)
 		}
