@@ -107,11 +107,12 @@ func (r *refusal) Error() string { return r.code + ": " + r.description }
 
 // refresh rotates a refresh token. The token is single use, and it is consumed
 // only once the request's scope and resource are accepted, so a client that
-// mistyped either keeps its token and can retry. A token another client
-// presents is consumed as leaked.
+// mistyped either keeps its token and can retry. A token presented again after
+// rotation, or by another client, has leaked, and redeeming it revokes every
+// token its grant produced.
 func (s *Server) refresh(w http.ResponseWriter, form url.Values, clientID string) {
 	requested := strings.Fields(form.Get("scope"))
-	grant, err := s.tokens.Redeem(form.Get("refresh_token"), clientID, func(grant auth.Grant) error {
+	redemption, err := s.tokens.Redeem(form.Get("refresh_token"), clientID, func(grant auth.Grant) error {
 		for _, name := range requested {
 			if !slices.Contains(grant.Scopes, name) {
 				return &refusal{code: "invalid_scope", description: "scope " + strconv.Quote(name) + " was not granted"}
@@ -128,9 +129,16 @@ func (s *Server) refresh(w http.ResponseWriter, form url.Values, clientID string
 		s.writeOAuthError(w, http.StatusBadRequest, refused.code, refused.description)
 		return
 	case err != nil:
+		if errors.Is(err, auth.ErrRefreshTokenLeaked) {
+			s.logger.Warn("refresh token leaked, revoking the tokens its grant issued", "client_id", clientID, "err", err)
+		}
 		s.writeOAuthError(w, http.StatusBadRequest, "invalid_grant", "the refresh token is unknown, expired, already used, or belongs to another client")
 		return
 	}
+	if redemption.Untracked {
+		s.logger.Warn("consumed refresh token table is full, so a reuse of this token cannot revoke its grant", "client_id", clientID)
+	}
+	grant := redemption.Grant
 	if len(requested) > 0 {
 		grant.Scopes = requested
 	}

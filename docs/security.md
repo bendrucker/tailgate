@@ -35,7 +35,7 @@ The person approving a client is whoever the tailnet says is behind the connecti
 
 ### Code and Token Handling
 
-Every code is bound to the client, redirect URI, PKCE challenge, scopes, resource, and identity that produced it, and only S256 is accepted. A code is single-use, and a replay revokes the tokens it first issued, per [RFC 6749](https://www.rfc-editor.org/rfc/rfc6749#section-4.1.2). A redemption refused for any reason consumes the code. Refresh tokens rotate on use, and one presented by a different client is consumed and refused rather than left for its owner.
+Every code is bound to the client, redirect URI, PKCE challenge, scopes, resource, and identity that produced it, and only S256 is accepted. A code is single-use, and a replay revokes the tokens it first issued, per [RFC 6749](https://www.rfc-editor.org/rfc/rfc6749#section-4.1.2). A redemption refused for any reason consumes the code. Refresh tokens rotate on use, and a rotated token is remembered until it would have expired. Presenting it again means two parties hold it, so it is refused and every token descended from the grant is revoked, per the [Security BCP](https://www.rfc-editor.org/rfc/rfc9700#section-4.14.2): a thief who redeemed it first loses their lineage the moment the rightful client returns. A refresh token presented by a different client is treated the same way. Rotation renews a refresh token's thirty days, but never past ninety days from the code's redemption, after which the person goes back through consent.
 
 ### Exact-Segment Routing
 
@@ -61,7 +61,7 @@ This is a uid boundary, not a sandbox. The child still shares tailgate's network
 
 - `ReadHeaderTimeout` bounds the header phase against Slowloris.
 - Bodies are buffered against a [size cap](deploying.md#limits) so overflow answers `413` cleanly.
-- Every in-memory table is capped. Token tables evict their oldest entry, and a full pending-authorization table refuses new consent pages rather than growing.
+- Every in-memory table is capped. Token tables evict their oldest entry, and a full pending-authorization table refuses new consent pages rather than growing. The record of rotated refresh tokens refuses new entries instead of evicting, since a lineage rotating in a loop would otherwise push out the entry that catches it, and each rotation it cannot record is logged at warn.
 - Per-exchange timeouts bound every response except the streams that are contractually open-ended.
 
 ### Header and Body Agreement
@@ -83,7 +83,8 @@ That error message names which validation the request failed. Each refusal at `4
 
 ## Known Limitations
 
-- **Revocation is a restart.** There is no revocation endpoint. An access token lives an hour and a refresh token thirty days, and the only way to end one early is to restart tailgate, which forgets every token.
+- **Revocation is a restart.** There is no revocation endpoint. An access token lives an hour and a refresh token thirty days, with no grant refreshing past ninety. Short of a leaked refresh token revoking its own grant, the only way to end one early is to restart tailgate, which forgets every token.
+- **A lost refresh response costs the grant.** A client that retries a refresh whose response never arrived presents a rotated token, which revokes its grant and sends the person back through consent. There is no grace window for the retry, since it would be one for a thief too.
 - **A restart invalidates every outstanding token.** Tokens live in memory. This is an availability gap, and clients recover through the ordinary `401`, which sends the person back through consent.
 - **Any tailnet member can authorize a client for themselves.** The consent page is the only check at authorization. Policy is what gates upstreams, so a token for a person no rule allows reaches nothing, and every attempt is audited.
 - **A client is trusted at its own origin.** The document at the `client_id` URL is what binds a code to the client. Whoever controls that origin controls where the client's codes go, which is the draft's own trust model, and the consent page shows the person which host that is.

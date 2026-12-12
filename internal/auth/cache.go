@@ -75,6 +75,41 @@ func (c *tokenCache[T]) put(key string, value T, expires, now time.Time) {
 	c.items[key] = c.order.PushFront(&cacheEntry[T]{key: key, value: value, expires: expires})
 }
 
+// add is put for a table whose live entries must never be evicted. When the
+// cache is full it forgets the expired entries, and when that frees nothing it
+// refuses value and reports false rather than dropping a live entry.
+func (c *tokenCache[T]) add(key string, value T, expires, now time.Time) bool {
+	if c.max <= 0 {
+		return false
+	}
+	if !now.Before(expires) {
+		return true
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	if el, ok := c.items[key]; ok {
+		entry := el.Value.(*cacheEntry[T])
+		entry.value, entry.expires = value, expires
+		c.order.MoveToFront(el)
+		return true
+	}
+	if c.order.Len() >= c.max {
+		for el := c.order.Front(); el != nil; {
+			next := el.Next()
+			if !now.Before(el.Value.(*cacheEntry[T]).expires) {
+				c.remove(el)
+			}
+			el = next
+		}
+	}
+	if c.order.Len() >= c.max {
+		return false
+	}
+	c.items[key] = c.order.PushFront(&cacheEntry[T]{key: key, value: value, expires: expires})
+	return true
+}
+
 // take returns and forgets the value stored for key if it has not expired by
 // now and consume accepts it. It is the single-use read: two callers racing on
 // one key see one hit. consume sees the live value under the lock, and a value

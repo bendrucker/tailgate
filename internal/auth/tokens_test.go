@@ -172,14 +172,14 @@ func TestTokensRedeemRotates(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Redeem refused a fresh refresh token: %v", err)
 	}
-	if diff := cmp.Diff(grant, redeemed, cmpopts.IgnoreUnexported(Grant{})); diff != "" {
+	if diff := cmp.Diff(grant, redeemed.Grant, cmpopts.IgnoreUnexported(Grant{})); diff != "" {
 		t.Errorf("redeemed grant mismatch (-want +got):\n%s", diff)
 	}
-	if _, err := tokens.Redeem(first.RefreshToken, grant.ClientID, nil); !errors.Is(err, ErrInvalidToken) {
-		t.Errorf("a refresh token was redeemed twice: %v", err)
+	if redeemed.Untracked {
+		t.Error("the consumed token went unrecorded with the table empty")
 	}
 
-	second := tokens.Issue(redeemed)
+	second := tokens.Issue(redeemed.Grant)
 	if _, err := tokens.Verify(t.Context(), first.AccessToken, testResource); err != nil {
 		t.Errorf("the first access token stopped verifying after a refresh: %v", err)
 	}
@@ -231,17 +231,145 @@ func TestTokensRedeemRefusals(t *testing.T) {
 }
 
 // A refresh token presented by the wrong client is treated as leaked, so the
-// rightful client cannot redeem it afterwards either.
-func TestTokensRedeemByAnotherClientConsumesTheToken(t *testing.T) {
+// rightful client cannot redeem it afterwards either, and the access token
+// issued beside it stops verifying.
+func TestTokensRedeemByAnotherClientRevokesTheFamily(t *testing.T) {
 	tokens := NewTokens()
 	grant := testGrant()
 	issued := tokens.Issue(grant)
 
-	if _, err := tokens.Redeem(issued.RefreshToken, "https://other.example.com/client", nil); err == nil {
-		t.Fatal("Redeem accepted a token issued to another client")
+	if _, err := tokens.Redeem(issued.RefreshToken, "https://other.example.com/client", nil); !errors.Is(err, ErrRefreshTokenLeaked) {
+		t.Fatalf("Redeem by another client = %v, want %v", err, ErrRefreshTokenLeaked)
 	}
-	if _, err := tokens.Redeem(issued.RefreshToken, grant.ClientID, nil); err == nil {
-		t.Error("the rightful client redeemed a token another client had already presented")
+	if _, err := tokens.Verify(t.Context(), issued.AccessToken, testResource); !errors.Is(err, ErrInvalidToken) {
+		t.Errorf("the access token survived its refresh token leaking: %v", err)
+	}
+	if _, err := tokens.Redeem(issued.RefreshToken, grant.ClientID, nil); !errors.Is(err, ErrRefreshTokenLeaked) {
+		t.Errorf("the rightful client's later presentation = %v, want %v", err, ErrRefreshTokenLeaked)
+	}
+}
+
+// Whoever redeems a stolen refresh token first gets a lineage of their own.
+// The rightful client presenting the rotated token is the only sign of it, so
+// that presentation revokes every token the grant produced, the thief's
+// newer pairs included, and leaves other grants alone.
+func TestTokensReuseRevokesTheFamily(t *testing.T) {
+	tokens := NewTokens()
+	grant := testGrant()
+	stolen := tokens.Issue(grant)
+	other := tokens.Issue(grant)
+
+	redeemed, err := tokens.Redeem(stolen.RefreshToken, grant.ClientID, nil)
+	if err != nil {
+		t.Fatalf("Redeem: %v", err)
+	}
+	thief := tokens.Issue(redeemed.Grant)
+	redeemed, err = tokens.Redeem(thief.RefreshToken, grant.ClientID, nil)
+	if err != nil {
+		t.Fatalf("Redeem: %v", err)
+	}
+	latest := tokens.Issue(redeemed.Grant)
+
+	if _, err := tokens.Redeem(stolen.RefreshToken, grant.ClientID, nil); !errors.Is(err, ErrRefreshTokenLeaked) {
+		t.Fatalf("reuse = %v, want %v", err, ErrRefreshTokenLeaked)
+	}
+	for name, token := range map[string]string{"original": stolen.AccessToken, "rotated": thief.AccessToken, "latest": latest.AccessToken} {
+		if _, err := tokens.Verify(t.Context(), token, testResource); !errors.Is(err, ErrInvalidToken) {
+			t.Errorf("%s access token survived reuse: %v", name, err)
+		}
+	}
+	if _, err := tokens.Redeem(latest.RefreshToken, grant.ClientID, nil); !errors.Is(err, ErrInvalidToken) {
+		t.Errorf("latest refresh token survived reuse: %v", err)
+	}
+	if _, err := tokens.Verify(t.Context(), other.AccessToken, testResource); err != nil {
+		t.Errorf("another grant's access token was revoked: %v", err)
+	}
+	if _, err := tokens.Redeem(other.RefreshToken, grant.ClientID, nil); err != nil {
+		t.Errorf("another grant's refresh token was revoked: %v", err)
+	}
+}
+
+// Rotation renews a refresh token's lifetime, but never past the family's.
+func TestTokensFamilyLifetimeCapsRotation(t *testing.T) {
+	const day = 24 * time.Hour
+	clock := newTestClock()
+	tokens := NewTokens(WithClock(clock.Now), WithRefreshTokenTTL(10*day), WithRefreshFamilyLifetime(25*day))
+	grant := testGrant()
+	issued := tokens.Issue(grant)
+
+	for _, elapsed := range []string{"8 days", "16 days", "24 days"} {
+		clock.Advance(8 * day)
+		redeemed, err := tokens.Redeem(issued.RefreshToken, grant.ClientID, nil)
+		if err != nil {
+			t.Fatalf("Redeem after %s: %v", elapsed, err)
+		}
+		issued = tokens.Issue(redeemed.Grant)
+	}
+
+	// Issued on day 24 with a ten-day TTL, the token would live to day 34.
+	clock.Advance(day)
+	_, err := tokens.Redeem(issued.RefreshToken, grant.ClientID, nil)
+	if !errors.Is(err, ErrInvalidToken) {
+		t.Fatalf("Redeem at the end of the family lifetime = %v, want %v", err, ErrInvalidToken)
+	}
+	if errors.Is(err, ErrRefreshTokenLeaked) {
+		t.Error("an expired family read as a leak")
+	}
+}
+
+// A consumed token is remembered only as long as it would have lived, after
+// which presenting it is an ordinary expired token and revokes nothing.
+func TestTokensForgetConsumedTokensAtTheirExpiry(t *testing.T) {
+	clock := newTestClock()
+	tokens := NewTokens(WithClock(clock.Now))
+	grant := testGrant()
+	first := tokens.Issue(grant)
+
+	clock.Advance(time.Hour)
+	redeemed, err := tokens.Redeem(first.RefreshToken, grant.ClientID, nil)
+	if err != nil {
+		t.Fatalf("Redeem: %v", err)
+	}
+	second := tokens.Issue(redeemed.Grant)
+
+	clock.Advance(DefaultRefreshTokenTTL - time.Hour)
+	_, err = tokens.Redeem(first.RefreshToken, grant.ClientID, nil)
+	if !errors.Is(err, ErrInvalidToken) || errors.Is(err, ErrRefreshTokenLeaked) {
+		t.Errorf("presenting an expired consumed token = %v, want a plain %v", err, ErrInvalidToken)
+	}
+	if _, err := tokens.Redeem(second.RefreshToken, grant.ClientID, nil); err != nil {
+		t.Errorf("the live refresh token was revoked by an expired one: %v", err)
+	}
+}
+
+// A full record of consumed tokens refuses new entries rather than evicting,
+// so a lineage rotating in a loop cannot push out the record that would catch
+// it. The token it could not record still redeems, and says so.
+func TestTokensConsumedTableFullKeepsWhatItHolds(t *testing.T) {
+	clock := newTestClock()
+	tokens := NewTokens(WithClock(clock.Now), withConsumedTableSize(1))
+	grant := testGrant()
+	first := tokens.Issue(grant)
+	second := tokens.Issue(grant)
+
+	if redeemed, err := tokens.Redeem(first.RefreshToken, grant.ClientID, nil); err != nil || redeemed.Untracked {
+		t.Fatalf("Redeem = %+v, %v, want a tracked redemption", redeemed, err)
+	}
+	redeemed, err := tokens.Redeem(second.RefreshToken, grant.ClientID, nil)
+	if err != nil {
+		t.Fatalf("Redeem with the table full: %v", err)
+	}
+	if !redeemed.Untracked {
+		t.Error("a redemption the full table could not record was reported as tracked")
+	}
+	if _, err := tokens.Redeem(first.RefreshToken, grant.ClientID, nil); !errors.Is(err, ErrRefreshTokenLeaked) {
+		t.Errorf("the recorded token's reuse = %v, want %v", err, ErrRefreshTokenLeaked)
+	}
+
+	clock.Advance(DefaultRefreshTokenTTL)
+	third := tokens.Issue(grant)
+	if redeemed, err := tokens.Redeem(third.RefreshToken, grant.ClientID, nil); err != nil || redeemed.Untracked {
+		t.Errorf("Redeem after the recorded token expired = %+v, %v, want a tracked redemption", redeemed, err)
 	}
 }
 
@@ -291,7 +419,7 @@ func TestTokensRevokeReachesRotatedTokens(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Redeem: %v", err)
 	}
-	second := tokens.Issue(redeemed)
+	second := tokens.Issue(redeemed.Grant)
 	other := tokens.Issue(grant)
 
 	tokens.Revoke(first)

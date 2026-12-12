@@ -961,6 +961,41 @@ func TestCodeReplayRevokesRotatedTokens(t *testing.T) {
 	}
 }
 
+// A refresh token stolen and redeemed first leaves the rightful client holding
+// a rotated one. Its presentation revokes the thief's lineage along with
+// everything else the grant produced.
+func TestRefreshReuseRevokesRotatedTokens(t *testing.T) {
+	f := newFixture(t)
+	issued := f.redeem(t, f.codeForm(f.authorize(t)))
+	reuse := url.Values{
+		"grant_type":    {"refresh_token"},
+		"client_id":     {f.clientID},
+		"refresh_token": {issued.RefreshToken},
+	}
+	stolen := f.redeem(t, reuse)
+	rotated := f.redeem(t, url.Values{
+		"grant_type":    {"refresh_token"},
+		"client_id":     {f.clientID},
+		"refresh_token": {stolen.RefreshToken},
+	})
+
+	rec := f.post(TokenPath, reuse, false)
+	if errCode, _ := oauthError(t, rec); rec.Code != http.StatusBadRequest || errCode != "invalid_grant" {
+		t.Fatalf("reuse = %d %s, want 400 invalid_grant", rec.Code, errCode)
+	}
+	if _, err := f.tokens.Verify(t.Context(), rotated.AccessToken, testResource); !errors.Is(err, auth.ErrInvalidToken) {
+		t.Errorf("the thief's access token survived reuse: %v", err)
+	}
+	rec = f.post(TokenPath, url.Values{
+		"grant_type":    {"refresh_token"},
+		"client_id":     {f.clientID},
+		"refresh_token": {rotated.RefreshToken},
+	}, false)
+	if errCode, _ := oauthError(t, rec); errCode != "invalid_grant" {
+		t.Errorf("the thief's refresh token survived reuse: %d %s", rec.Code, errCode)
+	}
+}
+
 func TestRefreshNarrowsScope(t *testing.T) {
 	f := newFixture(t)
 	issued := f.redeem(t, f.codeForm(f.authorize(t)))

@@ -36,7 +36,7 @@ A refusal is a single value. It carries its status, its body, and the authorizat
 
 ## Token Verification
 
-`auth.Tokens` holds every access and refresh token tailgate has issued, in memory, keyed by the SHA-256 digest of the token. `Verify` is a lookup. It rejects anything outside the [RFC 6750](https://www.rfc-editor.org/rfc/rfc6750) token grammar, an unknown or expired token, a token whose audience is not the requested upstream's canonical URI, and one missing a required scope. Access tokens live an hour and refresh tokens thirty days. Each table holds 16,384 entries and evicts the oldest when full, and a restart empties both.
+`auth.Tokens` holds every access and refresh token tailgate has issued, in memory, keyed by the SHA-256 digest of the token. `Verify` is a lookup. It rejects anything outside the [RFC 6750](https://www.rfc-editor.org/rfc/rfc6750) token grammar, an unknown or expired token, a token whose audience is not the requested upstream's canonical URI, and one missing a required scope. Access tokens live an hour and refresh tokens thirty days, renewed on each rotation up to ninety days from the code's redemption. Each table holds 16,384 entries and evicts the oldest when full, and a restart empties both. Rotated refresh tokens are remembered in a third table of 65,536 entries until each would have expired, and a full one refuses new entries rather than evicting.
 
 The authorizer walks the upstream's rules in configured order and the first matching `allow` entry wins. Conditions within an entry are conjunctive.
 
@@ -48,10 +48,10 @@ tailgate issues the tokens its own resources accept. `internal/authserver` serve
 - A client's `client_id` is an HTTPS URL. `internal/cimd` fetches the document there, through an egress-guarded client that refuses every non-global address and both tailnet ranges, follows no redirects, and caps the document at 16 KiB. The document must name the same `client_id`, list at least one redirect URI, and carry no secret. Documents cache for the lifetime their origin asks for, clamped between a minute and a day, and a failed fetch is never cached.
 - `GET /authorize` answers only a connection from a tailnet peer, whose address the node resolves to a user with `WhoIs`. A Funnel connection carries no peer address, so a public browser gets a page saying to open the link from a tailnet device. The request must name a registered redirect URI, an S256 challenge, supported scopes, and a configured upstream's canonical URI as its `resource`. The consent page names the client, the host publishing its document, the redirect host, the upstream, and the person, and holds a pending entry for ten minutes.
 - `POST /authorize` is the consent decision. It identifies the peer again, refuses a different person, and on approval mints a single-use code that lives five minutes and is bound to the client, redirect URI, challenge, scopes, resource, and identity.
-- `POST /token` redeems a code against its PKCE verifier and issues an access and refresh pair, or rotates a refresh token. A replayed code revokes the pair it first issued. A refresh token presented by another client is consumed and refused. Any `client_secret` is refused, since no client has one.
+- `POST /token` redeems a code against its PKCE verifier and issues an access and refresh pair, or rotates a refresh token. A replayed code revokes the pair it first issued. A rotated refresh token presented again, or a refresh token presented by another client, is refused and revokes every token its grant produced. Any `client_secret` is refused, since no client has one.
 - `/register` is absent. CIMD is the registration mechanism.
 
-Every table is in memory and capped: pending authorizations, codes, redeemed codes, and tokens. Restarting tailgate forgets them all, and clients recover through the ordinary `401`.
+Every table is in memory and capped: pending authorizations, codes, redeemed codes, tokens, and rotated refresh tokens. Restarting tailgate forgets them all, and clients recover through the ordinary `401`.
 
 ## `proxy.Transport`
 

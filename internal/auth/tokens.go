@@ -30,6 +30,11 @@ var (
 	// token may be fine, tailgate just cannot prove it. Handlers map it to
 	// 503, never to a 401 challenge and never to an allow.
 	ErrUnavailable = errors.New("auth: verification unavailable")
+	// ErrRefreshTokenLeaked means a refresh token was presented after it had
+	// been rotated, or by a client it was not issued to. Either way someone
+	// other than its owner holds it, and Redeem has revoked every token
+	// descended from its grant. It wraps ErrInvalidToken.
+	ErrRefreshTokenLeaked = fmt.Errorf("%w: refresh token leaked", ErrInvalidToken)
 )
 
 const (
@@ -40,11 +45,20 @@ const (
 	// DefaultRefreshTokenTTL is how long a refresh token can be redeemed. Each
 	// redemption rotates it, so the lifetime bounds an idle client.
 	DefaultRefreshTokenTTL = 30 * 24 * time.Hour
+	// DefaultRefreshFamilyLifetime is how long a grant can keep refreshing
+	// after its code was redeemed. Rotation renews the refresh lifetime each
+	// time, so without it a stolen lineage would refresh forever.
+	DefaultRefreshFamilyLifetime = 90 * 24 * time.Hour
 	// defaultAccessTokens and defaultRefreshTokens bound the tables. Both are
 	// filled only by grants a person approved, so the bound is a memory
 	// ceiling.
 	defaultAccessTokens  = 16384
 	defaultRefreshTokens = 16384
+	// defaultConsumedRefreshTokens bounds the record of rotated refresh
+	// tokens. Each lives as long as the token it records would have, so a
+	// client refreshing hourly holds about 720, and the bound covers about
+	// ninety of those.
+	defaultConsumedRefreshTokens = 65536
 	// tokenBytes is the entropy behind every token. 32 bytes is 256 bits,
 	// which encodes to 43 base64url characters.
 	tokenBytes = 32
@@ -69,6 +83,17 @@ type Grant struct {
 	// none, and a redeemed grant carries it forward, so revoking a family
 	// reaches the pairs a refresh rotated in after the code was redeemed.
 	family string
+	// familyStart is when Issue minted family. No refresh token in the family
+	// outlives it by more than the family lifetime.
+	familyStart time.Time
+}
+
+// Redemption is a consumed refresh token's grant, ready to Issue again.
+type Redemption struct {
+	Grant Grant
+	// Untracked means the table of consumed refresh tokens was full, so a
+	// later presentation of this one will not be caught as reuse.
+	Untracked bool
 }
 
 type Issued struct {
@@ -91,22 +116,30 @@ type grantEntry struct {
 // invalidates every token, and clients recover through the ordinary 401
 // challenge. It is safe for concurrent use.
 type Tokens struct {
-	now        func() time.Time
-	accessTTL  time.Duration
-	refreshTTL time.Duration
-	required   []string
-	access     *tokenCache[grantEntry]
-	refresh    *tokenCache[grantEntry]
+	now            func() time.Time
+	accessTTL      time.Duration
+	refreshTTL     time.Duration
+	familyLifetime time.Duration
+	required       []string
+	access         *tokenCache[grantEntry]
+	refresh        *tokenCache[grantEntry]
+	// consumed maps a rotated refresh token's digest to its family, so a
+	// second presentation is recognized as reuse rather than as an unknown
+	// token. Entries are never evicted: a family rotating in a loop could
+	// otherwise push out the record that would catch it.
+	consumed *tokenCache[string]
 }
 
 type TokensOption func(*tokensOptions)
 
 type tokensOptions struct {
-	now           func() time.Time
-	accessTTL     time.Duration
-	refreshTTL    time.Duration
-	accessTokens  int
-	refreshTokens int
+	now                   func() time.Time
+	accessTTL             time.Duration
+	refreshTTL            time.Duration
+	familyLifetime        time.Duration
+	accessTokens          int
+	refreshTokens         int
+	consumedRefreshTokens int
 }
 
 // WithClock replaces the clock used for issue and expiry.
@@ -122,18 +155,32 @@ func WithRefreshTokenTTL(d time.Duration) TokensOption {
 	return func(o *tokensOptions) { o.refreshTTL = d }
 }
 
+// WithRefreshFamilyLifetime caps how long after a code is redeemed the grant
+// can still be refreshed.
+func WithRefreshFamilyLifetime(d time.Duration) TokensOption {
+	return func(o *tokensOptions) { o.familyLifetime = d }
+}
+
 // withTableSizes bounds the two tables. Tests use it to exercise eviction.
 func withTableSizes(access, refresh int) TokensOption {
 	return func(o *tokensOptions) { o.accessTokens, o.refreshTokens = access, refresh }
 }
 
+// withConsumedTableSize bounds the record of rotated refresh tokens. Tests use
+// it to fill the table.
+func withConsumedTableSize(n int) TokensOption {
+	return func(o *tokensOptions) { o.consumedRefreshTokens = n }
+}
+
 func NewTokens(opts ...TokensOption) *Tokens {
 	o := tokensOptions{
-		now:           time.Now,
-		accessTTL:     DefaultAccessTokenTTL,
-		refreshTTL:    DefaultRefreshTokenTTL,
-		accessTokens:  defaultAccessTokens,
-		refreshTokens: defaultRefreshTokens,
+		now:                   time.Now,
+		accessTTL:             DefaultAccessTokenTTL,
+		refreshTTL:            DefaultRefreshTokenTTL,
+		familyLifetime:        DefaultRefreshFamilyLifetime,
+		accessTokens:          defaultAccessTokens,
+		refreshTokens:         defaultRefreshTokens,
+		consumedRefreshTokens: defaultConsumedRefreshTokens,
 	}
 	for _, opt := range opts {
 		opt(&o)
@@ -147,28 +194,39 @@ func NewTokens(opts ...TokensOption) *Tokens {
 	if o.refreshTTL <= 0 {
 		o.refreshTTL = DefaultRefreshTokenTTL
 	}
+	if o.familyLifetime <= 0 {
+		o.familyLifetime = DefaultRefreshFamilyLifetime
+	}
 	return &Tokens{
-		now:        o.now,
-		accessTTL:  o.accessTTL,
-		refreshTTL: o.refreshTTL,
-		required:   resource.RequiredScopes(),
-		access:     newTokenCache[grantEntry](o.accessTokens),
-		refresh:    newTokenCache[grantEntry](o.refreshTokens),
+		now:            o.now,
+		accessTTL:      o.accessTTL,
+		refreshTTL:     o.refreshTTL,
+		familyLifetime: o.familyLifetime,
+		required:       resource.RequiredScopes(),
+		access:         newTokenCache[grantEntry](o.accessTokens),
+		refresh:        newTokenCache[grantEntry](o.refreshTokens),
+		consumed:       newTokenCache[string](o.consumedRefreshTokens),
 	}
 }
 
 // Issue mints an access and refresh token pair for g. The grant is copied, so
-// the caller's slices and claim map stay its own.
+// the caller's slices and claim map stay its own. The refresh token expires
+// after the refresh TTL or at the end of the family's lifetime, whichever
+// comes first.
 func (t *Tokens) Issue(g Grant) Issued {
 	now := t.now()
 	if g.family == "" {
 		g.family = newToken()
+		g.familyStart = now
 	}
 	entry := grantEntry{grant: cloneGrant(g), issued: now, expires: now.Add(t.accessTTL)}
 	access := newToken()
 	t.access.put(tokenDigest(access), entry, entry.expires, now)
 
 	entry.expires = now.Add(t.refreshTTL)
+	if end := g.familyStart.Add(t.familyLifetime); end.Before(entry.expires) {
+		entry.expires = end
+	}
 	refresh := newToken()
 	t.refresh.put(tokenDigest(refresh), entry, entry.expires, now)
 
@@ -176,36 +234,51 @@ func (t *Tokens) Issue(g Grant) Issued {
 }
 
 // Redeem consumes a refresh token and returns the grant it carried, so the
-// caller can Issue a fresh pair. The token is single use: a second redemption
-// finds nothing. A token presented by a client other than the one it was
-// issued to is consumed and refused, since RFC 6749 section 10.4 treats that
-// as a leaked token.
+// caller can Issue a fresh pair. The token is single use, and a consumed one
+// is remembered until it would have expired. Presenting it again means two
+// parties hold it, and the Security BCP (RFC 9700 section 4.14.2) answers by
+// revoking the whole family, since tailgate cannot tell which of them is the
+// owner. A token presented by a client other than the one it was issued to is
+// consumed and its family revoked the same way, since RFC 6749 section 10.4
+// treats that as a leaked token. Both refusals wrap ErrRefreshTokenLeaked.
 //
 // accept, when not nil, sees the grant before the token is consumed. An error
 // from it is returned as is and leaves the token in place, so a request the
 // caller refuses for its own parameters can be corrected and retried. Every
 // other refusal wraps ErrInvalidToken.
-func (t *Tokens) Redeem(refreshToken, clientID string, accept func(Grant) error) (Grant, error) {
+func (t *Tokens) Redeem(refreshToken, clientID string, accept func(Grant) error) (Redemption, error) {
 	if err := validateTokenSyntax(refreshToken); err != nil {
-		return Grant{}, err
+		return Redemption{}, err
 	}
+	key := tokenDigest(refreshToken)
+	now := t.now()
 	var refused error
-	entry, ok := t.refresh.take(tokenDigest(refreshToken), t.now(), func(e grantEntry) bool {
-		if e.grant.ClientID != clientID {
-			return true
+	tracked := true
+	// The consumed record is written under the refresh table's lock, so a
+	// concurrent presentation of the same token finds one or the other.
+	entry, ok := t.refresh.take(key, now, func(e grantEntry) bool {
+		if e.grant.ClientID == clientID && accept != nil {
+			if refused = accept(cloneGrant(e.grant)); refused != nil {
+				return false
+			}
 		}
-		if accept != nil {
-			refused = accept(cloneGrant(e.grant))
-		}
-		return refused == nil
+		tracked = t.consumed.add(key, e.grant.family, e.expires, now)
+		return true
 	})
-	if refused != nil {
-		return Grant{}, refused
+	switch {
+	case refused != nil:
+		return Redemption{}, refused
+	case ok && entry.grant.ClientID != clientID:
+		t.revokeFamily(entry.grant.family)
+		return Redemption{}, fmt.Errorf("%w: presented by a client it was not issued to", ErrRefreshTokenLeaked)
+	case ok:
+		return Redemption{Grant: entry.grant, Untracked: !tracked}, nil
 	}
-	if !ok || entry.grant.ClientID != clientID {
-		return Grant{}, fmt.Errorf("%w: unknown, expired, already used, or another client's", ErrInvalidToken)
+	if family, reused := t.consumed.get(key, now); reused {
+		t.revokeFamily(family)
+		return Redemption{}, fmt.Errorf("%w: presented again after it was rotated", ErrRefreshTokenLeaked)
 	}
-	return entry.grant, nil
+	return Redemption{}, fmt.Errorf("%w: unknown, expired, or already used", ErrInvalidToken)
 }
 
 // Revoke forgets every token descended from the same grant as issued,
@@ -214,10 +287,14 @@ func (t *Tokens) Redeem(refreshToken, clientID string, accept func(Grant) error)
 // revoking what the first redemption issued. An Issued that did not come from
 // Issue names no family and revokes nothing.
 func (t *Tokens) Revoke(issued Issued) {
-	if issued.family == "" {
+	t.revokeFamily(issued.family)
+}
+
+func (t *Tokens) revokeFamily(family string) {
+	if family == "" {
 		return
 	}
-	sameFamily := func(e grantEntry) bool { return e.grant.family == issued.family }
+	sameFamily := func(e grantEntry) bool { return e.grant.family == family }
 	t.access.deleteWhere(sameFamily)
 	t.refresh.deleteWhere(sameFamily)
 }

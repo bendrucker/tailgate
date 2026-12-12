@@ -119,3 +119,27 @@ func TestTokenCacheRefreshesAnExistingKey(t *testing.T) {
 		t.Errorf("expected value %q, got %q", "new", value)
 	}
 }
+
+func TestTokenCacheAddRefusesRatherThanEvicts(t *testing.T) {
+	now := time.Unix(1_800_000_000, 0)
+	cache := newTokenCache[string](2)
+	if !cache.add("short", "short", now.Add(time.Minute), now) || !cache.add("long", "long", now.Add(time.Hour), now) {
+		t.Fatal("expected add to store entries while there is room")
+	}
+	if cache.add("refused", "refused", now.Add(time.Hour), now) {
+		t.Error("expected add to refuse an entry when the cache is full of live ones")
+	}
+	for key, want := range map[string]bool{"short": true, "long": true, "refused": false} {
+		if _, ok := cache.get(key, now); ok != want {
+			t.Errorf("expected %q cached=%v, got %v", key, want, ok)
+		}
+	}
+
+	later := now.Add(time.Minute)
+	if !cache.add("after", "after", later.Add(time.Hour), later) {
+		t.Error("expected add to make room by forgetting an expired entry")
+	}
+	if _, ok := cache.get("long", later); !ok {
+		t.Error("expected the live entry to survive making room")
+	}
+}
