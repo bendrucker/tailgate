@@ -22,6 +22,12 @@ gh attestation verify "$(mise which tailgate)" \
 
 `go install github.com/bendrucker/tailgate@latest` still builds from source, but the result has only the linker's ad-hoc signature and doesn't satisfy a requirement that references the certificate.
 
+### The token key
+
+With `state_dir` set, tailgate creates a generic password in the default keychain on first start: service `dev.bendrucker.tailgate`, account the absolute `state_dir`, label `tailgate token key`. Its access list trusts the binary that created it, by designated requirement, so later releases signed with the same certificate read it without a prompt and other processes, `security find-generic-password` included, are refused. A LaunchAgent uses the login keychain, which must be unlocked; a LaunchDaemon running as root uses the System keychain. tailgate never prompts. If it can't read the item it logs an error and keeps grants in memory for that run.
+
+Deleting the item ends every persisted grant: the next start creates a new key, and `tokens.json` no longer verifies and is moved aside. Deleting `tokens.json` alone does the same, keeping the key.
+
 ### Gatekeeper
 
 The release binary is self-signed and not notarized, and it runs as installed by mise. Gatekeeper assesses a binary only when it has the `com.apple.quarantine` extended attribute. Browsers and other apps that opt into quarantine set it on their downloads. mise downloads over its own HTTP client and doesn't set it. Its github-backend installs have only `com.apple.provenance`, which doesn't trigger an assessment. On Apple silicon the kernel requires a valid signature to execute any binary, and an untrusted self-signed one is valid.
@@ -72,7 +78,7 @@ rm -rf "$dir"
 
 `SIGNING_CERT_SHA1` is public. The workflow refuses a p12 whose certificate doesn't match it, then checks that the signed binary's designated requirement names it. Run the release workflow on a tag to confirm the setup.
 
-Replacing the certificate changes the designated requirement. Every keychain ACL that trusted the old one stops trusting the next release.
+Replacing the certificate changes the designated requirement. Every keychain ACL that trusted the old one stops trusting the next release. For the token key, that means a release signed with a new certificate starts with grants in memory until the old item is deleted, and then every client consents again.
 
 ## Tailnet Prerequisites
 
@@ -86,7 +92,7 @@ Prefer untagged with a scheduled rejoin. Tag the node when a rejoin is impractic
 
 ## Running as a Service
 
-The config file and `state_dir` must be readable only by their owner, and tailgate refuses to start otherwise. The config holds every stdio upstream's credentials in `env`, and `state_dir` holds the node key and the TLS private key, so `chmod 600` on the config and `chmod 700` on the directory are part of installing it. `tsnet` creates `state_dir` at `0700` itself but leaves an existing directory at whatever mode it had.
+The config file and `state_dir` must be readable only by their owner, and tailgate refuses to start otherwise. The config holds every stdio upstream's credentials in `env`, and `state_dir` holds the node key, the TLS private key, and `tokens.json`, the digests of every live token, so `chmod 600` on the config and `chmod 700` on the directory are part of installing it. `tsnet` creates `state_dir` at `0700` itself but leaves an existing directory at whatever mode it had.
 
 Set `TS_AUTHKEY` for the first start so the node joins unattended. The node key persists in `state_dir`, so later starts never log in again. A launchd sketch:
 
@@ -193,6 +199,8 @@ There is no rotate command. Rotation is a rejoin, and the order matters.
 1. Delete the node in the tailnet admin console.
 2. Delete `state_dir`.
 3. Start tailgate with a fresh `TS_AUTHKEY`, or once with `-open-login`.
+
+Deleting `state_dir` also deletes `tokens.json`, so every client goes back through consent.
 
 Deleting the node first frees the hostname. A name still held comes back from the control server with a suffix appended, and every canonical resource URI is built from the name the join reports, so a rejoin landing on `tailgate-1` shifts every audience away from the URL every client was configured with. With `node.tailnet` set, tailgate catches that and refuses to serve rather than denying every request at the audience check. It cannot name the stale node behind the mismatch, so check the admin console.
 

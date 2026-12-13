@@ -66,9 +66,11 @@ func (s *Server) redeemCode(w http.ResponseWriter, form url.Values, clientID str
 	code := form.Get("code")
 	entry, ok := s.codes.take(code)
 	if !ok {
-		if issued, replayed := s.redeemed.take(code); replayed {
-			s.tokens.Revoke(issued)
+		if grant, replayed := s.redeemed.take(code); replayed {
 			s.logger.Warn("authorization code replayed, revoking the tokens it issued", "client_id", clientID)
+			if err := s.tokens.RevokeGrant(grant); err != nil {
+				s.logger.Error("revocation of a replayed code's tokens was not saved", "client_id", clientID, "err", err)
+			}
 		}
 		s.writeOAuthError(w, http.StatusBadRequest, "invalid_grant", "the authorization code is unknown, expired, or already redeemed")
 		return
@@ -88,8 +90,12 @@ func (s *Server) redeemCode(w http.ResponseWriter, form url.Values, clientID str
 		return
 	}
 
-	issued := s.tokens.Issue(entry.grant)
-	if !s.redeemed.set(code, issued) {
+	issued, err := s.tokens.Issue(entry.grant)
+	if err != nil {
+		s.writeOAuthError(w, http.StatusBadRequest, "invalid_grant", "the authorization code is unknown, expired, or already redeemed")
+		return
+	}
+	if !s.redeemed.set(code, issued.GrantID()) {
 		s.logger.Warn("redeemed code table is full, so a replay of this code cannot revoke its tokens", "client_id", clientID)
 	}
 	s.logger.Info("issued tokens", "client_id", clientID, "sub", entry.grant.Identity.Subject, "resource", entry.grant.Resource)
@@ -143,7 +149,12 @@ func (s *Server) refresh(w http.ResponseWriter, form url.Values, clientID string
 		grant.Scopes = requested
 	}
 
-	issued := s.tokens.Issue(grant)
+	issued, err := s.tokens.Issue(grant)
+	if err != nil {
+		s.logger.Warn("refusing a refresh that raced its grant's revocation", "client_id", clientID, "err", err)
+		s.writeOAuthError(w, http.StatusBadRequest, "invalid_grant", "the refresh token is unknown, expired, already used, or belongs to another client")
+		return
+	}
 	s.logger.Info("refreshed tokens", "client_id", clientID, "sub", grant.Identity.Subject, "resource", grant.Resource)
 	s.writeTokens(w, issued, grant.Scopes)
 }

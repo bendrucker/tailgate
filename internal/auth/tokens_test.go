@@ -37,10 +37,19 @@ func (c *testClock) Now() time.Time { return c.now }
 
 func (c *testClock) Advance(d time.Duration) { c.now = c.now.Add(d) }
 
+func mustIssue(t *testing.T, tokens *Tokens, g Grant) Issued {
+	t.Helper()
+	issued, err := tokens.Issue(g)
+	if err != nil {
+		t.Fatalf("Issue: %v", err)
+	}
+	return issued
+}
+
 func TestTokensIssueAndVerify(t *testing.T) {
 	clock := newTestClock()
 	tokens := NewTokens(WithClock(clock.Now))
-	issued := tokens.Issue(testGrant())
+	issued := mustIssue(t, tokens, testGrant())
 
 	if issued.ExpiresIn != DefaultAccessTokenTTL {
 		t.Errorf("ExpiresIn = %v, want %v", issued.ExpiresIn, DefaultAccessTokenTTL)
@@ -148,7 +157,7 @@ func TestTokensVerifyRefusals(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			clock := newTestClock()
 			tokens := NewTokens(WithClock(clock.Now))
-			issued := tokens.Issue(testGrant())
+			issued := mustIssue(t, tokens, testGrant())
 			clock.Advance(tc.advance)
 
 			_, err := tokens.Verify(t.Context(), tc.token(tokens, issued), tc.resource)
@@ -166,7 +175,7 @@ func TestTokensRedeemRotates(t *testing.T) {
 	clock := newTestClock()
 	tokens := NewTokens(WithClock(clock.Now))
 	grant := testGrant()
-	first := tokens.Issue(grant)
+	first := mustIssue(t, tokens, grant)
 
 	redeemed, err := tokens.Redeem(first.RefreshToken, grant.ClientID, nil)
 	if err != nil {
@@ -179,7 +188,7 @@ func TestTokensRedeemRotates(t *testing.T) {
 		t.Error("the consumed token went unrecorded with the table empty")
 	}
 
-	second := tokens.Issue(redeemed.Grant)
+	second := mustIssue(t, tokens, redeemed.Grant)
 	if _, err := tokens.Verify(t.Context(), first.AccessToken, testResource); err != nil {
 		t.Errorf("the first access token stopped verifying after a refresh: %v", err)
 	}
@@ -220,7 +229,7 @@ func TestTokensRedeemRefusals(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			clock := newTestClock()
 			tokens := NewTokens(WithClock(clock.Now))
-			issued := tokens.Issue(testGrant())
+			issued := mustIssue(t, tokens, testGrant())
 			clock.Advance(tc.advance)
 
 			if _, err := tokens.Redeem(tc.token(issued), tc.clientID, nil); !errors.Is(err, ErrInvalidToken) {
@@ -236,7 +245,7 @@ func TestTokensRedeemRefusals(t *testing.T) {
 func TestTokensRedeemByAnotherClientRevokesTheFamily(t *testing.T) {
 	tokens := NewTokens()
 	grant := testGrant()
-	issued := tokens.Issue(grant)
+	issued := mustIssue(t, tokens, grant)
 
 	if _, err := tokens.Redeem(issued.RefreshToken, "https://other.example.com/client", nil); !errors.Is(err, ErrRefreshTokenLeaked) {
 		t.Fatalf("Redeem by another client = %v, want %v", err, ErrRefreshTokenLeaked)
@@ -256,19 +265,19 @@ func TestTokensRedeemByAnotherClientRevokesTheFamily(t *testing.T) {
 func TestTokensReuseRevokesTheFamily(t *testing.T) {
 	tokens := NewTokens()
 	grant := testGrant()
-	stolen := tokens.Issue(grant)
-	other := tokens.Issue(grant)
+	stolen := mustIssue(t, tokens, grant)
+	other := mustIssue(t, tokens, grant)
 
 	redeemed, err := tokens.Redeem(stolen.RefreshToken, grant.ClientID, nil)
 	if err != nil {
 		t.Fatalf("Redeem: %v", err)
 	}
-	thief := tokens.Issue(redeemed.Grant)
+	thief := mustIssue(t, tokens, redeemed.Grant)
 	redeemed, err = tokens.Redeem(thief.RefreshToken, grant.ClientID, nil)
 	if err != nil {
 		t.Fatalf("Redeem: %v", err)
 	}
-	latest := tokens.Issue(redeemed.Grant)
+	latest := mustIssue(t, tokens, redeemed.Grant)
 
 	if _, err := tokens.Redeem(stolen.RefreshToken, grant.ClientID, nil); !errors.Is(err, ErrRefreshTokenLeaked) {
 		t.Fatalf("reuse = %v, want %v", err, ErrRefreshTokenLeaked)
@@ -295,7 +304,7 @@ func TestTokensFamilyLifetimeCapsRotation(t *testing.T) {
 	clock := newTestClock()
 	tokens := NewTokens(WithClock(clock.Now), WithRefreshTokenTTL(10*day), WithRefreshFamilyLifetime(25*day))
 	grant := testGrant()
-	issued := tokens.Issue(grant)
+	issued := mustIssue(t, tokens, grant)
 
 	for _, elapsed := range []string{"8 days", "16 days", "24 days"} {
 		clock.Advance(8 * day)
@@ -303,7 +312,7 @@ func TestTokensFamilyLifetimeCapsRotation(t *testing.T) {
 		if err != nil {
 			t.Fatalf("Redeem after %s: %v", elapsed, err)
 		}
-		issued = tokens.Issue(redeemed.Grant)
+		issued = mustIssue(t, tokens, redeemed.Grant)
 	}
 
 	// Issued on day 24 with a ten-day TTL, the token would live to day 34.
@@ -323,14 +332,14 @@ func TestTokensForgetConsumedTokensAtTheirExpiry(t *testing.T) {
 	clock := newTestClock()
 	tokens := NewTokens(WithClock(clock.Now))
 	grant := testGrant()
-	first := tokens.Issue(grant)
+	first := mustIssue(t, tokens, grant)
 
 	clock.Advance(time.Hour)
 	redeemed, err := tokens.Redeem(first.RefreshToken, grant.ClientID, nil)
 	if err != nil {
 		t.Fatalf("Redeem: %v", err)
 	}
-	second := tokens.Issue(redeemed.Grant)
+	second := mustIssue(t, tokens, redeemed.Grant)
 
 	clock.Advance(DefaultRefreshTokenTTL - time.Hour)
 	_, err = tokens.Redeem(first.RefreshToken, grant.ClientID, nil)
@@ -349,8 +358,8 @@ func TestTokensConsumedTableFullKeepsWhatItHolds(t *testing.T) {
 	clock := newTestClock()
 	tokens := NewTokens(WithClock(clock.Now), withConsumedTableSize(1))
 	grant := testGrant()
-	first := tokens.Issue(grant)
-	second := tokens.Issue(grant)
+	first := mustIssue(t, tokens, grant)
+	second := mustIssue(t, tokens, grant)
 
 	if redeemed, err := tokens.Redeem(first.RefreshToken, grant.ClientID, nil); err != nil || redeemed.Untracked {
 		t.Fatalf("Redeem = %+v, %v, want a tracked redemption", redeemed, err)
@@ -367,7 +376,7 @@ func TestTokensConsumedTableFullKeepsWhatItHolds(t *testing.T) {
 	}
 
 	clock.Advance(DefaultRefreshTokenTTL)
-	third := tokens.Issue(grant)
+	third := mustIssue(t, tokens, grant)
 	if redeemed, err := tokens.Redeem(third.RefreshToken, grant.ClientID, nil); err != nil || redeemed.Untracked {
 		t.Errorf("Redeem after the recorded token expired = %+v, %v, want a tracked redemption", redeemed, err)
 	}
@@ -378,7 +387,7 @@ func TestTokensConsumedTableFullKeepsWhatItHolds(t *testing.T) {
 func TestTokensRedeemRefusedByCallerKeepsTheToken(t *testing.T) {
 	tokens := NewTokens()
 	grant := testGrant()
-	issued := tokens.Issue(grant)
+	issued := mustIssue(t, tokens, grant)
 	refusal := errors.New("scope not granted")
 
 	_, err := tokens.Redeem(issued.RefreshToken, grant.ClientID, func(Grant) error { return refusal })
@@ -396,8 +405,8 @@ func TestTokensRedeemRefusedByCallerKeepsTheToken(t *testing.T) {
 func TestTokensRevoke(t *testing.T) {
 	tokens := NewTokens()
 	grant := testGrant()
-	issued := tokens.Issue(grant)
-	tokens.Revoke(issued)
+	issued := mustIssue(t, tokens, grant)
+	tokens.RevokeGrant(issued.GrantID())
 
 	if _, err := tokens.Verify(t.Context(), issued.AccessToken, testResource); !errors.Is(err, ErrInvalidToken) {
 		t.Errorf("revoked access token verified: %v", err)
@@ -405,7 +414,7 @@ func TestTokensRevoke(t *testing.T) {
 	if _, err := tokens.Redeem(issued.RefreshToken, grant.ClientID, nil); err == nil {
 		t.Error("revoked refresh token redeemed")
 	}
-	tokens.Revoke(Issued{AccessToken: "", RefreshToken: "not a token"})
+	tokens.RevokeGrant("")
 }
 
 // A code replay can arrive after the client has refreshed, so revoking what
@@ -414,15 +423,15 @@ func TestTokensRevoke(t *testing.T) {
 func TestTokensRevokeReachesRotatedTokens(t *testing.T) {
 	tokens := NewTokens()
 	grant := testGrant()
-	first := tokens.Issue(grant)
+	first := mustIssue(t, tokens, grant)
 	redeemed, err := tokens.Redeem(first.RefreshToken, grant.ClientID, nil)
 	if err != nil {
 		t.Fatalf("Redeem: %v", err)
 	}
-	second := tokens.Issue(redeemed.Grant)
-	other := tokens.Issue(grant)
+	second := mustIssue(t, tokens, redeemed.Grant)
+	other := mustIssue(t, tokens, grant)
 
-	tokens.Revoke(first)
+	tokens.RevokeGrant(first.GrantID())
 
 	for name, token := range map[string]string{"first": first.AccessToken, "rotated": second.AccessToken} {
 		if _, err := tokens.Verify(t.Context(), token, testResource); !errors.Is(err, ErrInvalidToken) {
@@ -446,7 +455,7 @@ func TestTokensRevokeReachesRotatedTokens(t *testing.T) {
 func TestTokensIsolateCallersFromTheTables(t *testing.T) {
 	tokens := NewTokens()
 	grant := testGrant()
-	issued := tokens.Issue(grant)
+	issued := mustIssue(t, tokens, grant)
 	grant.Scopes[0] = "tampered"
 	grant.Identity.Claims["name"] = "tampered"
 
@@ -477,7 +486,7 @@ func TestTokensStayBounded(t *testing.T) {
 	tokens := NewTokens(withTableSizes(4, 2))
 	var issued []Issued
 	for range 10 {
-		issued = append(issued, tokens.Issue(testGrant()))
+		issued = append(issued, mustIssue(t, tokens, testGrant()))
 	}
 	if got := tokens.access.len(); got != 4 {
 		t.Errorf("access table holds %d, want its bound of 4", got)
@@ -521,5 +530,56 @@ func TestTokenSyntax(t *testing.T) {
 				t.Errorf("error %q echoes the token", err)
 			}
 		})
+	}
+}
+
+// The rightful client's reuse can land between a thief's Redeem and the Issue
+// that follows it. The revocation is recorded first, so the thief's Issue is
+// refused and leaves no pair behind.
+func TestTokensIssueRefusedAfterItsGrantIsRevoked(t *testing.T) {
+	tokens := NewTokens()
+	grant := testGrant()
+	issued := mustIssue(t, tokens, grant)
+	redeemed, err := tokens.Redeem(issued.RefreshToken, grant.ClientID, nil)
+	if err != nil {
+		t.Fatalf("Redeem: %v", err)
+	}
+	tokens.RevokeGrant(issued.GrantID())
+
+	if _, err := tokens.Issue(redeemed.Grant); !errors.Is(err, ErrInvalidToken) {
+		t.Fatalf("Issue after revocation = %v, want ErrInvalidToken", err)
+	}
+	if n := tokens.access.len() + tokens.refresh.len(); n != 0 {
+		t.Errorf("revoked grant left %d tokens behind", n)
+	}
+	if _, err := tokens.Issue(grant); err != nil {
+		t.Errorf("a new grant for the same person and client: %v", err)
+	}
+}
+
+func TestTokensGrants(t *testing.T) {
+	clock := newTestClock()
+	tokens := NewTokens(WithClock(clock.Now))
+	grant := testGrant()
+	first := mustIssue(t, tokens, grant)
+	clock.Advance(time.Minute)
+	redeemed, err := tokens.Redeem(first.RefreshToken, grant.ClientID, nil)
+	if err != nil {
+		t.Fatalf("Redeem: %v", err)
+	}
+	mustIssue(t, tokens, redeemed.Grant)
+	clock.Advance(time.Minute)
+	newer := mustIssue(t, tokens, grant)
+	stranger := testGrant()
+	stranger.Identity.Subject = "999"
+	mustIssue(t, tokens, stranger)
+
+	start := newTestClock().now
+	want := []GrantInfo{
+		{ID: newer.GrantID(), ClientID: grant.ClientID, Resource: testResource, Approved: start.Add(2 * time.Minute), Refreshed: start.Add(2 * time.Minute), Expires: start.Add(2*time.Minute + DefaultRefreshTokenTTL)},
+		{ID: first.GrantID(), ClientID: grant.ClientID, Resource: testResource, Approved: start, Refreshed: start.Add(time.Minute), Expires: start.Add(time.Minute + DefaultRefreshTokenTTL)},
+	}
+	if diff := cmp.Diff(want, tokens.Grants(grant.Identity.Subject)); diff != "" {
+		t.Errorf("Grants (-want +got):\n%s", diff)
 	}
 }

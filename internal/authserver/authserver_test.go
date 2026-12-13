@@ -1061,6 +1061,7 @@ func TestHandles(t *testing.T) {
 		{path: TokenPath, want: true},
 		{path: MetadataPath, want: true},
 		{path: OpenIDMetadataPath, want: true},
+		{path: GrantsPath, want: true},
 		{path: MetadataPath + "/mcp/docs", want: true},
 		{path: OpenIDMetadataPath + "/mcp/other", want: true},
 		{path: MetadataPath + "/mcp/missing"},

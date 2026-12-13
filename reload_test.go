@@ -356,12 +356,15 @@ func TestReloadKeepsTokens(t *testing.T) {
 	writeConfig(t, path, "tailgate", upstream.URL, "1")
 	routes, tokens, urls := realReloader(t, path)
 
-	issued := tokens.Issue(auth.Grant{
+	issued, err := tokens.Issue(auth.Grant{
 		Identity: auth.Identity{Subject: "1", Email: "you@example.ts.net"},
 		ClientID: "https://client.example.com/oauth/client",
 		Resource: urls.ResourceURL(testUpstream),
 		Scopes:   resource.SupportedScopes(),
 	})
+	if err != nil {
+		t.Fatalf("Issue: %v", err)
+	}
 	call := func() int {
 		req := httptest.NewRequest(http.MethodPost, "/mcp/"+testUpstream, strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"initialize"}`))
 		req.Header.Set("Content-Type", "application/json")

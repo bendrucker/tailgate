@@ -9,7 +9,7 @@ import (
 )
 
 // table holds short-lived, single-use state keyed by a random handle: a
-// pending consent, an authorization code, or a redeemed code's tokens. Each
+// pending consent, an authorization code, or a redeemed code's grant. Each
 // entry is taken at most once, and the table is bounded so a caller who
 // never completes cannot grow it without limit.
 type table[T any] struct {

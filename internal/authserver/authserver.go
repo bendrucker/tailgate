@@ -123,9 +123,11 @@ type Server struct {
 	now         func() time.Time
 	document    []byte
 
-	pending  *table[pendingAuthorization]
-	codes    *table[authorizationCode]
-	redeemed *table[auth.Issued]
+	pending *table[pendingAuthorization]
+	codes   *table[authorizationCode]
+	// redeemed maps a redeemed code to the grant it was issued under, so a
+	// replay can revoke the grant without the table holding its tokens.
+	redeemed *table[string]
 }
 
 // metadata is the RFC 8414 document.
@@ -195,13 +197,13 @@ func New(opts Options) (*Server, error) {
 		document:    document,
 		pending:     newTable[pendingAuthorization](maxPending, pendingTTL, now),
 		codes:       newTable[authorizationCode](maxCodes, codeTTL, now),
-		redeemed:    newTable[auth.Issued](maxRedeemed, redeemedTTL, now),
+		redeemed:    newTable[string](maxRedeemed, redeemedTTL, now),
 	}, nil
 }
 
 func (s *Server) Handles(path string) bool {
 	switch path {
-	case AuthorizePath, TokenPath, MetadataPath, OpenIDMetadataPath:
+	case AuthorizePath, TokenPath, GrantsPath, MetadataPath, OpenIDMetadataPath:
 		return true
 	}
 	for _, prefix := range []string{MetadataPath, OpenIDMetadataPath} {
@@ -225,6 +227,8 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		s.serveAuthorize(w, r)
 	case TokenPath:
 		s.serveToken(w, r)
+	case GrantsPath:
+		s.serveGrants(w, r)
 	default:
 		if s.Handles(r.URL.Path) {
 			s.serveMetadata(w, r)

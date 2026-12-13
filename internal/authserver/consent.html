@@ -10,6 +10,9 @@ form { display: flex; gap: 0.75rem; margin-top: 1.5rem; }
 button { font: inherit; padding: 0.5rem 1.25rem; border-radius: 4px; border: 1px solid #9ca3af; background: #fff; cursor: pointer; }
 button[value=approve] { background: #1d4ed8; border-color: #1d4ed8; color: #fff; }
 p.note { color: #6b7280; font-size: 0.875rem; }
+section.grant { border-top: 1px solid #e5e7eb; }
+section.grant form { margin: 0 0 1rem; }
+button.revoke { color: #b91c1c; border-color: #b91c1c; }
 </style>{{end}}
 
 {{define "consent"}}<!doctype html>
@@ -25,7 +28,7 @@ p.note { color: #6b7280; font-size: 0.875rem; }
 <dt>Scopes</dt><dd><ul>{{range .Scopes}}<li>{{.}}</li>{{end}}</ul></dd>
 <dt>You</dt><dd>{{if .PersonName}}{{.PersonName}}, {{end}}{{.Person}}</dd>
 </dl>
-<p class="note">Approving issues the client a token for this upstream in your name. The token stops working when tailgate restarts, or when it expires without the client refreshing it.</p>
+<p class="note">Approving issues the client a token for this upstream in your name. It keeps working until the client stops refreshing it, or you revoke it at <a href="/grants">/grants</a>.</p>
 <form method="post" action="/authorize">
 <input type="hidden" name="request" value="{{.Request}}">
 <button type="submit" name="decision" value="approve">Approve</button>
@@ -44,6 +47,32 @@ p.note { color: #6b7280; font-size: 0.875rem; }
 <h1>{{.Title}}</h1>
 <p>{{.Detail}}</p>
 </main>
+</body>
+</html>
+{{end}}
+
+{{define "grants"}}<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Your grants</title>{{template "style"}}</head>
+<body>
+<main>
+<h1>Clients with access in your name</h1>
+<p class="note">{{if .PersonName}}{{.PersonName}}, {{end}}{{.Person}}</p>
+{{range .Grants}}<section class="grant">
+<dl>
+<dt>Client</dt><dd><strong>{{.ClientHost}}</strong></dd>
+<dt>Upstream</dt><dd>{{.Upstream}}</dd>
+<dt>Approved</dt><dd>{{.Approved}}</dd>
+<dt>Refreshed</dt><dd>{{.Refreshed}}</dd>
+<dt>Expires</dt><dd>{{.Expires}}</dd>
+</dl>
+<form method="post" action="/grants">
+<input type="hidden" name="grant" value="{{.ID}}">
+<button type="submit" class="revoke">Revoke</button>
+</form>
+</section>
+{{else}}<p>No client holds a live grant in your name.</p>
+{{end}}</main>
 </body>
 </html>
 {{end}}
