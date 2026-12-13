@@ -67,7 +67,7 @@ func (s *Server) serveGrants(w http.ResponseWriter, r *http.Request) {
 			Expires:    formatTime(g.Expires),
 		})
 	}
-	s.renderPage(w, http.StatusOK, "grants", page)
+	s.renderPage(w, http.StatusOK, "grants", page, "")
 }
 
 // serveRevoke revokes one of the person's grants and returns to the list. The

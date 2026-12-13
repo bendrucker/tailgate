@@ -29,6 +29,8 @@ type pendingAuthorization struct {
 	upstream    string
 	resource    string
 	subject     string
+	// passkey is the ceremony the page started, which the approval answers.
+	passkey passkeyCeremony
 }
 
 // authorizationCode is an approved grant waiting to be redeemed.
@@ -124,6 +126,13 @@ func (s *Server) serveConsent(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	passkey, options, err := s.beginPasskey(identity)
+	if err != nil {
+		s.logger.Error("starting the passkey ceremony", "sub", identity.Subject, "err", err)
+		redirectError(w, r, redirectURI, state, "server_error", "tailgate could not start the passkey check")
+		return
+	}
+
 	handle, ok := s.pending.put(pendingAuthorization{
 		clientID:    clientID,
 		redirectURI: redirectURI,
@@ -133,6 +142,7 @@ func (s *Server) serveConsent(w http.ResponseWriter, r *http.Request) {
 		upstream:    upstream,
 		resource:    resourceURL,
 		subject:     identity.Subject,
+		passkey:     passkey,
 	})
 	if !ok {
 		redirectError(w, r, redirectURI, state, "temporarily_unavailable", "too many authorization requests are waiting on a decision")
@@ -150,6 +160,8 @@ func (s *Server) serveConsent(w http.ResponseWriter, r *http.Request) {
 		Resource:     resourceURL,
 		Person:       identity.Email,
 		PersonName:   displayName(identity),
+		Ceremony:     string(options),
+		Enroll:       passkey.enroll,
 	})
 }
 
@@ -188,6 +200,15 @@ func (s *Server) serveDecision(w http.ResponseWriter, r *http.Request) {
 		s.logger.Info("authorization declined", "client_id", pending.clientID, "upstream", pending.upstream, "sub", identity.Subject)
 		redirectError(w, r, pending.redirectURI, pending.state, "access_denied", "the person declined the request")
 		return
+	}
+
+	if err := s.finishPasskey(identity, pending.passkey, r.PostForm.Get("credential")); err != nil {
+		s.logger.Warn("refusing an approval the person's passkey did not sign", "client_id", pending.clientID, "sub", identity.Subject, "enroll", pending.passkey.enroll, "err", err)
+		redirectError(w, r, pending.redirectURI, pending.state, "access_denied", "the approval was not confirmed with the person's passkey")
+		return
+	}
+	if pending.passkey.enroll {
+		s.logger.Info("passkey enrolled", "sub", identity.Subject)
 	}
 
 	code, ok := s.codes.put(authorizationCode{

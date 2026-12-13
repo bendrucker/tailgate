@@ -158,6 +158,9 @@ type Tokens struct {
 	// revoked holds each revoked grant until no token of it could still be
 	// issued, so an Issue racing the revocation removes its own pair.
 	revoked *tokenCache[struct{}]
+	// passkeys approve consent. They live here so the state file's
+	// integrity covers them along with the grants they approve.
+	passkeys passkeys
 	// store is nil when the tables live in memory only. saving serializes
 	// snapshots, so the file never moves back to an older state than one
 	// already written.
@@ -261,6 +264,7 @@ func NewTokens(opts ...TokensOption) *Tokens {
 		refresh:        newTokenCache[grantEntry](o.refreshTokens),
 		consumed:       newTokenCache[string](o.consumedRefreshTokens),
 		revoked:        newTokenCache[struct{}](defaultRevokedGrants),
+		passkeys:       passkeys{people: map[string][]Passkey{}},
 	}
 	if f := o.stateFile; f != nil {
 		t.store = newStateStore(f.path, f.anchor, f.onError)
@@ -309,6 +313,12 @@ func (t *Tokens) restore() {
 	for _, record := range state.Revoked {
 		t.revoked.add(record.Grant, struct{}{}, record.Expires, now)
 	}
+	for _, record := range state.Passkeys {
+		if len(t.passkeys.people) >= maxPasskeyPeople {
+			break
+		}
+		t.passkeys.people[record.Subject] = append(t.passkeys.people[record.Subject], Passkey{ID: record.ID, PublicKey: record.PublicKey, SignCount: record.SignCount})
+	}
 }
 
 // persist writes the tables as they stand. The snapshot is taken under
@@ -334,6 +344,13 @@ func (t *Tokens) persist() error {
 	t.revoked.each(now, func(grant string, _ struct{}, expires time.Time) {
 		state.Revoked = append(state.Revoked, revokedRecord{Grant: grant, Expires: expires})
 	})
+	t.passkeys.mu.Lock()
+	for subject, enrolled := range t.passkeys.people {
+		for _, p := range enrolled {
+			state.Passkeys = append(state.Passkeys, passkeyRecord{Subject: subject, ID: p.ID, PublicKey: p.PublicKey, SignCount: p.SignCount})
+		}
+	}
+	t.passkeys.mu.Unlock()
 	err := t.store.save(state)
 	if err != nil {
 		err = errors.Join(err, t.store.discard())

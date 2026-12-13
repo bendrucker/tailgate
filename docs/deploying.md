@@ -157,6 +157,8 @@ Nothing is registered and there is no client secret. A client identifies itself 
 
 When the client sends you to authorize, open the link on a device that is on the tailnet. The consent page identifies you by the connection, and a browser arriving over the public internet is told to move. The page names the client, the host publishing its metadata document, the host the authorization code will be sent to, and the upstream. Approving issues a token for that one upstream, and the client refreshes it on its own for thirty days.
 
+Approving asks for a passkey, so the browser needs JavaScript and a passkey: iCloud Keychain, a password manager, or a security key. Your first approval creates one for tailgate's hostname, and every approval after it asks for that one. A synced passkey works from your other devices. To start over with a new passkey, delete `tokens.json` from `state_dir` (or the keychain item), which also ends every grant, and approve again. Deny never asks for one.
+
 Policy is allow-only, so an upstream with no rule is reachable by nobody. A `sub` match is your bare decimal Tailscale user ID, and an `email` match is your tailnet login name. A `claim` map matches the rest of what a token carries: `name`, `scope`, `client_id`, and `aud`.
 
 ## Getting a Token
@@ -179,7 +181,7 @@ sequenceDiagram
   P->>T: GET /authorize with client_id=https://... and resource=.../mcp/github
   T->>T: fetch the client's metadata document, identify the peer
   T-->>P: consent page
-  P->>T: POST /authorize, approve
+  P->>T: POST /authorize, approve, signed with the person's passkey
   T-->>P: 303 to the client's redirect URI with a code
   C->>T: POST /token with the code and PKCE verifier
   T-->>C: access and refresh tokens, aud = .../mcp/github
