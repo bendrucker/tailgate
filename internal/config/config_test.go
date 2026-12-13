@@ -1,6 +1,8 @@
 package config
 
 import (
+	"fmt"
+	"log/slog"
 	"math"
 	"net/url"
 	"os"
@@ -505,6 +507,40 @@ func TestFunnelPort(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			if err := FunnelPort(tc.port); (err != nil) != tc.wantErr {
 				t.Fatalf("FunnelPort error = %v, wantErr %v", err, tc.wantErr)
+			}
+		})
+	}
+}
+
+func TestParseLogLevel(t *testing.T) {
+	const base = `{"node": {"hostname": "tailgate", "port": 443}%s}`
+	cases := map[string]struct {
+		field string
+		want  slog.Level
+	}{
+		"omitted": {"", slog.LevelInfo},
+		"trace":   {`, "log_level": "trace"`, LevelTrace},
+		"debug":   {`, "log_level": "debug"`, slog.LevelDebug},
+		"warn":    {`, "log_level": "warn"`, slog.LevelWarn},
+		"error":   {`, "log_level": "error"`, slog.LevelError},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			cfg, err := LoadReader(strings.NewReader(fmt.Sprintf(base, tc.field)))
+			if err != nil {
+				t.Fatalf("LoadReader: %v", err)
+			}
+			if cfg.LogLevel != tc.want {
+				t.Errorf("LogLevel = %v, want %v", cfg.LogLevel, tc.want)
+			}
+		})
+	}
+
+	for _, value := range []string{"TRACE", "verbose", "DEBUG-4"} {
+		t.Run("rejects "+value, func(t *testing.T) {
+			_, err := LoadReader(strings.NewReader(fmt.Sprintf(base, fmt.Sprintf(`, "log_level": %q`, value))))
+			if err == nil || !strings.Contains(err.Error(), "log_level") {
+				t.Fatalf("LoadReader(%q) error = %v, want a log_level refusal", value, err)
 			}
 		})
 	}

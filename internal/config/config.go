@@ -14,6 +14,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"log/slog"
 	"os"
 	"regexp"
 	"strings"
@@ -57,6 +58,35 @@ type Config struct {
 	// The path is configuration rather than an embedded asset because the
 	// right image is deployment-specific. Empty serves neither path.
 	Favicon string
+	// LogLevel is the least severe record tailgate writes. A reload applies
+	// it to the running process, so a closer look needs no restart.
+	LogLevel slog.Level
+}
+
+// LevelTrace sits below slog.LevelDebug. It is the only level that records
+// request header values, and those include bearer tokens and cookies.
+const LevelTrace = slog.LevelDebug - 4
+
+// logLevels are the names log_level accepts.
+var logLevels = map[string]slog.Level{
+	"trace": LevelTrace,
+	"debug": slog.LevelDebug,
+	"info":  slog.LevelInfo,
+	"warn":  slog.LevelWarn,
+	"error": slog.LevelError,
+}
+
+// parseLogLevel reads log_level, which defaults to info when the file omits
+// it.
+func parseLogLevel(name string) (slog.Level, error) {
+	if name == "" {
+		return slog.LevelInfo, nil
+	}
+	level, ok := logLevels[name]
+	if !ok {
+		return 0, fmt.Errorf("config: log_level %q is not one of trace, debug, info, warn, error", name)
+	}
+	return level, nil
 }
 
 // document is the configuration file's own shape, decoded before anything is
@@ -70,6 +100,7 @@ type document struct {
 	Upstreams []upstream `json:"upstreams"`
 	Policy    []Rule     `json:"policy"`
 	Favicon   string     `json:"favicon,omitempty"`
+	LogLevel  string     `json:"log_level,omitempty"`
 }
 
 // Node configures tailgate's embedded Tailscale node and Funnel listener.
@@ -218,7 +249,11 @@ func (d *document) parse() (*Config, error) {
 	if err := d.Node.validate(); err != nil {
 		return nil, err
 	}
-	cfg := &Config{Node: d.Node, Policy: d.Policy, Favicon: d.Favicon}
+	level, err := parseLogLevel(d.LogLevel)
+	if err != nil {
+		return nil, err
+	}
+	cfg := &Config{Node: d.Node, Policy: d.Policy, Favicon: d.Favicon, LogLevel: level}
 
 	names := make(map[string]bool, len(d.Upstreams))
 	for _, u := range d.Upstreams {

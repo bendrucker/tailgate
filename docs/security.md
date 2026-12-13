@@ -80,6 +80,7 @@ That error message names which validation the request failed. Each refusal at `4
 - Every authorization decision is logged, denials at warn so a warn-filtered operator still sees every rejected caller. Claims are never logged.
 - `WWW-Authenticate` challenge values are sanitized to printable ASCII with quotes and backslashes escaped. A rejected request cannot smuggle header-splitting bytes into the response.
 - `/authorize` and `/token` cap form bodies at 64 KiB and answer with `Cache-Control: no-store`. The log records the client, subject, and resource of each grant and never a code or token.
+- The one exception is `log_level: "trace"`, which records every request header value, `Authorization` and `Cookie` included. It is off unless the config file asks for it. `debug` records header names only.
 
 ## Known Limitations
 

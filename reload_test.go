@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
@@ -79,7 +80,7 @@ func fakeReloader(t *testing.T, path string, buildErr func(n int) error) (*reloa
 	}
 	steps := &recorder{}
 	builds := 0
-	routes := newReloader(path, cfg.Node, discardLogger())
+	routes := newReloader(path, cfg.Node, nil, discardLogger())
 	if err := routes.start(cfg, func(*config.Config) (served, error) {
 		builds++
 		if err := buildErr(builds); err != nil {
@@ -274,7 +275,7 @@ func realReloader(t *testing.T, path string) (*reloader, *auth.Tokens, *resource
 
 	logger := discardLogger()
 	tokens := auth.NewTokens()
-	routes := newReloader(path, cfg.Node, logger)
+	routes := newReloader(path, cfg.Node, nil, logger)
 	t.Cleanup(func() { routes.Close() })
 
 	authServer, err := authserver.New(authserver.Options{
@@ -405,7 +406,7 @@ func TestReloadKeepsTokens(t *testing.T) {
 func TestReloaderBeforeItStarts(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "tailgate.hujson")
 	writeConfig(t, path, "tailgate", "http://127.0.0.1:9000/mcp", "1")
-	routes := newReloader(path, config.Node{Hostname: "tailgate", Port: 443}, discardLogger())
+	routes := newReloader(path, config.Node{Hostname: "tailgate", Port: 443}, nil, discardLogger())
 
 	if routes.HasUpstream(testUpstream) {
 		t.Error("HasUpstream named an upstream before a router was built")
@@ -435,7 +436,7 @@ func TestReloaderStartFails(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Load: %v", err)
 	}
-	routes := newReloader(path, cfg.Node, discardLogger())
+	routes := newReloader(path, cfg.Node, nil, discardLogger())
 
 	buildErr := errors.New("favicon unreadable")
 	if err := routes.start(cfg, func(*config.Config) (served, error) { return nil, buildErr }); !errors.Is(err, buildErr) {
@@ -443,5 +444,44 @@ func TestReloaderStartFails(t *testing.T) {
 	}
 	if err := routes.Close(); err != nil {
 		t.Errorf("Close: %v", err)
+	}
+}
+
+// TestReloadSetsTheLogLevel covers the closer look a running tailgate gets
+// without a restart: the file's log_level applies on a reload that lands, and
+// a refused reload leaves the level where it was.
+func TestReloadSetsTheLogLevel(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "tailgate.hujson")
+	routes, _ := fakeReloader(t, path, func(n int) error {
+		if n > 2 {
+			return errors.New("favicon unreadable")
+		}
+		return nil
+	})
+	level := new(slog.LevelVar)
+	routes.level = level
+
+	write := func(name string) {
+		t.Helper()
+		raw := fmt.Sprintf(`{"node": {"hostname": "tailgate", "port": 443}, "log_level": %q}`, name)
+		if err := os.WriteFile(path, []byte(raw), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	write("trace")
+	if err := routes.Reload(); err != nil {
+		t.Fatalf("Reload: %v", err)
+	}
+	if got := level.Level(); got != config.LevelTrace {
+		t.Errorf("level after reload = %v, want trace", got)
+	}
+
+	write("warn")
+	if err := routes.Reload(); err == nil {
+		t.Fatal("Reload accepted a router that failed to build")
+	}
+	if got := level.Level(); got != config.LevelTrace {
+		t.Errorf("level after a refused reload = %v, want trace unchanged", got)
 	}
 }
