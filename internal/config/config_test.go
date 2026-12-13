@@ -541,6 +541,10 @@ func TestParseLogLevel(t *testing.T) {
 			_, err := LoadReader(strings.NewReader(fmt.Sprintf(base, fmt.Sprintf(`, "log_level": %q`, value))))
 			if err == nil || !strings.Contains(err.Error(), "log_level") {
 				t.Fatalf("LoadReader(%q) error = %v, want a log_level refusal", value, err)
+			}
+		})
+	}
+}
 
 func TestParseForwardIdentity(t *testing.T) {
 	for _, tc := range []struct {
