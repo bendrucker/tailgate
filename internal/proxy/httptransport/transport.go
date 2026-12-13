@@ -47,6 +47,18 @@ func ForwardIdentity() Option {
 	return func(t *Transport) { t.forwardIdentity = true }
 }
 
+// Socket dials the upstream over the Unix-domain socket at path rather than
+// over TCP to the target's host. The target still sets the request path and
+// Host header.
+func Socket(path string) Option {
+	return func(t *Transport) {
+		dialer := &net.Dialer{Timeout: 10 * time.Second}
+		t.dialer.DialContext = func(ctx context.Context, _, _ string) (net.Conn, error) {
+			return dialer.DialContext(ctx, "unix", path)
+		}
+	}
+}
+
 // Identity headers state who the authorized caller is. They are set after the strip,
 // from the identity the router verified, which keeps a caller from supplying
 // them.

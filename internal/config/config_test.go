@@ -550,3 +550,58 @@ func TestParseForwardIdentity(t *testing.T) {
 		})
 	}
 }
+
+// TestParseUpstreamSocket covers the Unix-domain sockets an HTTP upstream can
+// be reached through. Like a url, a socket no dial could succeed on has to fail
+// the load rather than every request.
+func TestParseUpstreamSocket(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		upstream upstream
+		wantErr  bool
+	}{
+		{
+			name:     "absolute path",
+			upstream: upstream{Name: "sqlite", Transport: TransportHTTP, URL: "http://sqlite/mcp", Socket: "/tmp/sqlite-mcp/mcp.sock"},
+		},
+		{
+			name:     "relative path",
+			upstream: upstream{Name: "sqlite", Transport: TransportHTTP, URL: "http://sqlite/mcp", Socket: "sqlite-mcp/mcp.sock"},
+			wantErr:  true,
+		},
+		{
+			name:     "longer than sun_path",
+			upstream: upstream{Name: "sqlite", Transport: TransportHTTP, URL: "http://sqlite/mcp", Socket: "/" + strings.Repeat("s", maxSocketPath)},
+			wantErr:  true,
+		},
+		{
+			name:     "tls over a local socket",
+			upstream: upstream{Name: "sqlite", Transport: TransportHTTP, URL: "https://sqlite/mcp", Socket: "/tmp/sqlite-mcp/mcp.sock"},
+			wantErr:  true,
+		},
+		{
+			name:     "a url is still required",
+			upstream: upstream{Name: "sqlite", Transport: TransportHTTP, Socket: "/tmp/sqlite-mcp/mcp.sock"},
+			wantErr:  true,
+		},
+		{
+			name:     "stdio upstream",
+			upstream: upstream{Name: "files", Transport: TransportStdio, Command: "mcp-files", Socket: "/tmp/sqlite-mcp/mcp.sock"},
+			wantErr:  true,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			d := document{
+				Node:      Node{Hostname: "tailgate", Port: 443},
+				Upstreams: []upstream{tc.upstream},
+			}
+			cfg, err := d.parse()
+			if (err != nil) != tc.wantErr {
+				t.Fatalf("parse error = %v, wantErr %v", err, tc.wantErr)
+			}
+			if err == nil && cfg.Upstreams[0].Socket != tc.upstream.Socket {
+				t.Errorf("Socket = %q, want %q", cfg.Upstreams[0].Socket, tc.upstream.Socket)
+			}
+		})
+	}
+}
