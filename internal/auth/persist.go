@@ -1,7 +1,10 @@
 package auth
 
 import (
+	"crypto/hmac"
+	"crypto/sha256"
 	"encoding/base64"
+	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -17,12 +20,43 @@ import (
 // stateFileVersion names the layout of the state file. A file of any other
 // version is refused rather than guessed at, which costs its clients one
 // consent.
-const stateFileVersion = 1
+const stateFileVersion = 2
 
-// stateFile is the token tables as they sit on disk. Every token appears only
-// as its SHA-256 digest, so nothing in the file can be presented as a bearer.
+// AnchorKeySize is the length of the key an Anchor holds.
+const AnchorKeySize = 32
+
+// Anchor keeps what the state file cannot keep for itself, somewhere a writer
+// of the file cannot reach: the key that authenticates the file and keys
+// every token digest, and the generation of the newest file written.
+//
+// The key makes a forged record useless. A record for a token the forger
+// chose needs that token's keyed digest, and an edited record breaks the
+// file's MAC. The generation makes an old file useless. A file restored from
+// a backup carries an older generation, and reading it would revive the
+// grants revoked since.
+type Anchor interface {
+	// Key returns AnchorKeySize bytes. It never changes for the life of the
+	// anchor.
+	Key() []byte
+	// Generation is the generation of the newest file written.
+	Generation() uint64
+	// SetGeneration records a newer file.
+	SetGeneration(uint64) error
+}
+
+// envelope is the state file as it sits on disk. MAC covers the version, the
+// generation, and the exact bytes of Tables, so no part of the file can change
+// without the anchor's key.
+type envelope struct {
+	Version    int             `json:"version"`
+	Generation uint64          `json:"generation"`
+	Tables     json.RawMessage `json:"tables"`
+	MAC        string          `json:"mac"`
+}
+
+// stateFile is the token tables. Every token appears only as its keyed
+// digest, so nothing in the file can be presented as a bearer.
 type stateFile struct {
-	Version  int              `json:"version"`
 	Access   []grantRecord    `json:"access"`
 	Refresh  []grantRecord    `json:"refresh"`
 	Consumed []consumedRecord `json:"consumed"`
@@ -68,9 +102,39 @@ type revokedRecord struct {
 // one.
 type stateStore struct {
 	path    string
+	anchor  Anchor
+	fileKey []byte
 	onError func(error)
 	// createTemp is os.CreateTemp. Tests replace it to fail a write.
 	createTemp func(dir, pattern string) (*os.File, error)
+}
+
+func newStateStore(path string, anchor Anchor, onError func(error)) *stateStore {
+	return &stateStore{
+		path:    path,
+		anchor:  anchor,
+		fileKey: deriveKey(anchor.Key(), "tailgate token file"),
+		onError: onError,
+	}
+}
+
+// deriveKey separates the anchor's key by purpose, so the key that digests
+// tokens never also authenticates the file.
+func deriveKey(key []byte, purpose string) []byte {
+	mac := hmac.New(sha256.New, key)
+	mac.Write([]byte(purpose))
+	return mac.Sum(nil)
+}
+
+// mac authenticates one file's contents.
+func (s *stateStore) mac(version int, generation uint64, tables []byte) []byte {
+	mac := hmac.New(sha256.New, s.fileKey)
+	var header [16]byte
+	binary.BigEndian.PutUint64(header[:8], uint64(version))
+	binary.BigEndian.PutUint64(header[8:], generation)
+	mac.Write(header[:])
+	mac.Write(tables)
+	return mac.Sum(nil)
 }
 
 // tempSuffix and asideSuffix name the files the store keeps beside path: a
@@ -86,13 +150,16 @@ func (s *stateStore) report(err error) {
 	}
 }
 
-// load reads the file. A missing file is the first start and yields an empty
-// state. A file readable beyond its owner is refused unread, the same rule the
-// state directory around it is held to.
+// load reads the file. A missing file is the first start, or one after a
+// failed write, and yields an empty state. A file readable beyond its owner is
+// refused unread, the same rule the state directory around it is held to. A
+// file whose MAC fails was written under another key or changed since, and a
+// file older than the anchor's generation was restored from before the
+// newest write: both are refused.
 func (s *stateStore) load() (stateFile, error) {
 	info, err := os.Stat(s.path)
 	if errors.Is(err, os.ErrNotExist) {
-		return stateFile{Version: stateFileVersion}, nil
+		return stateFile{}, nil
 	}
 	if err != nil {
 		return stateFile{}, fmt.Errorf("auth: stat token file: %w", err)
@@ -104,12 +171,31 @@ func (s *stateStore) load() (stateFile, error) {
 	if err != nil {
 		return stateFile{}, fmt.Errorf("auth: read token file: %w", err)
 	}
-	var file stateFile
-	if err := json.Unmarshal(raw, &file); err != nil {
+	var env envelope
+	if err := json.Unmarshal(raw, &env); err != nil {
 		return stateFile{}, fmt.Errorf("auth: parse token file %s: %w", s.path, err)
 	}
-	if file.Version != stateFileVersion {
-		return stateFile{}, fmt.Errorf("auth: token file %s is version %d, want %d", s.path, file.Version, stateFileVersion)
+	if env.Version != stateFileVersion {
+		return stateFile{}, fmt.Errorf("auth: token file %s is version %d, want %d", s.path, env.Version, stateFileVersion)
+	}
+	mac, err := base64.RawStdEncoding.DecodeString(env.MAC)
+	if err != nil || !hmac.Equal(mac, s.mac(env.Version, env.Generation, env.Tables)) {
+		return stateFile{}, fmt.Errorf("auth: token file %s fails its MAC, so it was changed or written under another key", s.path)
+	}
+	// A crash between writing the file and recording its generation leaves
+	// the file one ahead of the anchor, and it is the newest file there is.
+	switch anchored := s.anchor.Generation(); env.Generation {
+	case anchored:
+	case anchored + 1:
+		if err := s.anchor.SetGeneration(env.Generation); err != nil {
+			return stateFile{}, fmt.Errorf("auth: record token file generation: %w", err)
+		}
+	default:
+		return stateFile{}, fmt.Errorf("auth: token file %s is generation %d, but the newest written is %d, so it was restored from an older copy", s.path, env.Generation, anchored)
+	}
+	var file stateFile
+	if err := json.Unmarshal(env.Tables, &file); err != nil {
+		return stateFile{}, fmt.Errorf("auth: parse token file %s: %w", s.path, err)
 	}
 	return file, nil
 }
@@ -155,14 +241,24 @@ func (s *stateStore) discard() error {
 	return nil
 }
 
-// save replaces the file with state. The write goes to a temporary file in the
-// same directory and is renamed over the old one, so a crash mid-write leaves
-// the previous tables rather than a truncated file, and the directory is
-// synced so the rename itself survives a crash. os.CreateTemp creates the
-// file 0600.
+// save replaces the file with state, one generation past the anchor's. The
+// write goes to a temporary file in the same directory and is renamed over the
+// old one, so a crash mid-write leaves the previous tables rather than a
+// truncated file, and the directory is synced so the rename itself survives a
+// crash. Only then is the generation recorded, so the anchor never names a
+// file that does not exist. os.CreateTemp creates the file 0600.
 func (s *stateStore) save(state stateFile) error {
-	state.Version = stateFileVersion
-	raw, err := json.Marshal(state)
+	tables, err := json.Marshal(state)
+	if err != nil {
+		return fmt.Errorf("auth: encode token file: %w", err)
+	}
+	generation := s.anchor.Generation() + 1
+	raw, err := json.Marshal(envelope{
+		Version:    stateFileVersion,
+		Generation: generation,
+		Tables:     tables,
+		MAC:        base64.RawStdEncoding.EncodeToString(s.mac(stateFileVersion, generation, tables)),
+	})
 	if err != nil {
 		return fmt.Errorf("auth: encode token file: %w", err)
 	}
@@ -194,6 +290,11 @@ func (s *stateStore) save(state stateFile) error {
 		// The file is written: only its survival of a power loss is in doubt,
 		// and removing it would not settle that either.
 		s.report(fmt.Errorf("auth: sync token file directory: %w", err))
+	}
+	// Until the generation is recorded, the file before this one would still
+	// load, so a failure here is a failed write.
+	if err := s.anchor.SetGeneration(generation); err != nil {
+		return fmt.Errorf("auth: record token file generation: %w", err)
 	}
 	return nil
 }
