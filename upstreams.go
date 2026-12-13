@@ -41,6 +41,9 @@ func upstreamRoute(cfg config.Upstream, logger *slog.Logger, auditor *audit.Logg
 		if cfg.ForwardIdentity {
 			options = append(options, httptransport.ForwardIdentity())
 		}
+		if cfg.Socket != "" {
+			options = append(options, httptransport.Socket(cfg.Socket))
+		}
 		return router.Upstream{
 			Name:      cfg.Name,
 			Transport: httptransport.New(cfg.URL, logger, options...),

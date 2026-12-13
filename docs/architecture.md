@@ -61,7 +61,7 @@ Every table is in memory and capped: pending authorizations, codes, redeemed cod
 
 ## HTTP Transport
 
-`httptransport` wraps `httputil.ReverseProxy`. Construction never dials, so an unreachable upstream shows up per request as `502`. Compression is disabled and every write is flushed immediately, keeping SSE bytes intact and prompt. The rewrite pins the outbound path to exactly the configured target path, since URL joining would turn `/mcp` into `/mcp/` and exact-path upstreams reject that.
+`httptransport` wraps `httputil.ReverseProxy`. Construction never dials, so an unreachable upstream shows up per request as `502`. Compression is disabled and every write is flushed immediately, keeping SSE bytes intact and prompt. The rewrite pins the outbound path to exactly the configured target path, since URL joining would turn `/mcp` into `/mcp/` and exact-path upstreams reject that. An upstream with a `socket` swaps the dialer for one that connects to that Unix-domain socket whatever address the request names, leaving the URL to set the path and `Host` header.
 
 Each exchange gets a one-minute timeout, canceled the moment a response's `Content-Type` confirms `text/event-stream`.
 

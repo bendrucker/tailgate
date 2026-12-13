@@ -4,8 +4,14 @@ import (
 	"fmt"
 	"math"
 	"net/url"
+	"path/filepath"
 	"time"
 )
+
+// maxSocketPath is the longest Unix-domain socket path every unix tailgate
+// targets can dial. sun_path is 104 bytes on macOS, including its terminating
+// NUL, and longer elsewhere.
+const maxSocketPath = 103
 
 // Transport names the wire protocol tailgate uses to reach an upstream.
 const (
@@ -24,6 +30,10 @@ type Upstream struct {
 	// ForwardIdentity sends the caller's subject, email, and client to an
 	// HTTP upstream in X-Tailgate- headers.
 	ForwardIdentity bool
+	// Socket is the absolute path of a Unix-domain socket an HTTP upstream
+	// listens on, or empty to dial URL's host over TCP. URL still supplies the
+	// request path and Host header.
+	Socket string
 
 	// Stdio transport.
 	Command     string
@@ -62,6 +72,7 @@ type upstream struct {
 
 	// HTTP transport.
 	URL             string `json:"url,omitempty"`
+	Socket          string `json:"socket,omitempty"`
 	ForwardIdentity bool   `json:"forward_identity,omitempty"`
 
 	// Stdio transport.
@@ -95,7 +106,12 @@ func (u upstream) parse() (Upstream, error) {
 		if err != nil {
 			return Upstream{}, err
 		}
+		socket, err := u.socket(target)
+		if err != nil {
+			return Upstream{}, err
+		}
 		parsed.URL = target
+		parsed.Socket = socket
 		parsed.ForwardIdentity = u.ForwardIdentity
 		if u.UID != 0 || u.GID != 0 {
 			return Upstream{}, fmt.Errorf("config: upstream %q: uid and gid apply only to the stdio transport", u.Name)
@@ -103,6 +119,9 @@ func (u upstream) parse() (Upstream, error) {
 	case TransportStdio:
 		if u.ForwardIdentity {
 			return Upstream{}, fmt.Errorf("config: upstream %q: forward_identity applies only to the http transport", u.Name)
+		}
+		if u.Socket != "" {
+			return Upstream{}, fmt.Errorf("config: upstream %q: socket applies only to the http transport", u.Name)
 		}
 		if u.Command == "" {
 			return Upstream{}, fmt.Errorf("config: upstream %q: command is required for stdio transport", u.Name)
@@ -149,6 +168,25 @@ func (u upstream) endpoint() (*url.URL, error) {
 		return nil, fmt.Errorf("config: upstream %q: url %q must be http or https", u.Name, u.URL)
 	}
 	return target, nil
+}
+
+// socket checks the Unix-domain socket an HTTP upstream is reached through. A
+// relative path would resolve against whatever directory tailgate was started
+// in, and one past sun_path cannot be dialed at all. TLS over a local socket
+// buys nothing the filesystem permissions don't already give, so the url must
+// be plain http.
+func (u upstream) socket(target *url.URL) (string, error) {
+	switch {
+	case u.Socket == "":
+		return "", nil
+	case !filepath.IsAbs(u.Socket):
+		return "", fmt.Errorf("config: upstream %q: socket %q must be an absolute path", u.Name, u.Socket)
+	case len(u.Socket) > maxSocketPath:
+		return "", fmt.Errorf("config: upstream %q: socket %q is longer than %d bytes", u.Name, u.Socket, maxSocketPath)
+	case target.Scheme != "http":
+		return "", fmt.Errorf("config: upstream %q: url %q must be http when socket is set", u.Name, u.URL)
+	}
+	return u.Socket, nil
 }
 
 func (u upstream) idle() (time.Duration, error) {

@@ -74,6 +74,20 @@ rm -rf "$dir"
 
 Replacing the certificate changes the designated requirement. Every keychain ACL that trusted the old one stops trusting the next release.
 
+## Unix-Socket Upstreams
+
+An HTTP upstream with `socket` set is reached over that Unix-domain socket instead of TCP. The path must be absolute and at most 103 bytes, the limit of macOS's `sun_path`, and the `url` must be `http`. Its host is sent only as the `Host` header.
+
+Put the socket in a directory only the server's user can open, `0700`, with tailgate running as that same user. tailgate does not authenticate the process listening on the socket, so the directory's permissions are what keep another user from standing in for the server.
+
+The server can authenticate tailgate. On macOS, `getsockopt` with `LOCAL_PEERTOKEN` returns the connecting process's audit token, and `SecCodeCreateWithAuditToken` with `SecCodeCheckValidity` checks it against tailgate's designated requirement:
+
+```text
+identifier "dev.bendrucker.tailgate" and certificate leaf = H"<SHA-1>"
+```
+
+`codesign -d -r - "$(mise which tailgate)"` prints it with the release certificate's SHA-1 filled in. The requirement names the certificate rather than a hash of the binary or its path, so every release signed with that certificate satisfies it, wherever it is installed. A `go install` build carries only an ad-hoc signature and fails the check. Record the requirement in a comment beside the upstream in the config, so the route and what its server demands of tailgate stay together.
+
 ## Tailnet Prerequisites
 
 Grant the `funnel` node attribute to tailgate's node in the tailnet policy. Without it, Funnel fails at the public edge.
