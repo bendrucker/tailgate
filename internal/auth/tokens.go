@@ -2,6 +2,7 @@ package auth
 
 import (
 	"context"
+	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/base64"
@@ -132,13 +133,17 @@ type grantEntry struct {
 }
 
 // Tokens issues and verifies tailgate's own opaque bearer tokens. A token is 32
-// random bytes, and the tables key on its SHA-256 digest, so neither a heap
-// dump nor the state file yields a usable credential. With WithStateFile the
+// random bytes, and the tables key on its HMAC-SHA256 digest, so neither a heap
+// dump nor the state file yields a usable credential, and nobody without the
+// key can compute the digest of a token they chose. With WithStateFile the
 // tables survive a restart; without it a restart forgets every token, and
 // clients recover through the ordinary 401 challenge. It is safe for
 // concurrent use.
 type Tokens struct {
-	now            func() time.Time
+	now func() time.Time
+	// digestKey keys tokenDigest. It comes from the state file's anchor, or
+	// is random for tables that live in memory only.
+	digestKey      []byte
 	accessTTL      time.Duration
 	refreshTTL     time.Duration
 	familyLifetime time.Duration
@@ -170,7 +175,13 @@ type tokensOptions struct {
 	accessTokens          int
 	refreshTokens         int
 	consumedRefreshTokens int
-	stateFile             *stateStore
+	stateFile             *stateFileOption
+}
+
+type stateFileOption struct {
+	path    string
+	anchor  Anchor
+	onError func(error)
 }
 
 // WithClock replaces the clock used for issue and expiry.
@@ -193,12 +204,14 @@ func WithRefreshFamilyLifetime(d time.Duration) TokensOption {
 }
 
 // WithStateFile keeps the token tables in the file at path, read at
-// construction and rewritten after every issue and revocation. onError hears
-// every read or write failure, none of which stops issuing: an unreadable file
-// is moved aside and the tables start empty, and a failed write removes the
-// file, so a restart can lose grants but never revive a revoked one.
-func WithStateFile(path string, onError func(error)) TokensOption {
-	return func(o *tokensOptions) { o.stateFile = &stateStore{path: path, onError: onError} }
+// construction and rewritten after every issue and revocation. anchor holds
+// the key that digests tokens and authenticates the file, and the generation
+// that refuses an older copy of it. onError hears every read or write failure,
+// none of which stops issuing: an unreadable, altered, or older file is moved
+// aside and the tables start empty, and a failed write removes the file, so a
+// restart can lose grants but never revive a revoked one.
+func WithStateFile(path string, anchor Anchor, onError func(error)) TokensOption {
+	return func(o *tokensOptions) { o.stateFile = &stateFileOption{path: path, anchor: anchor, onError: onError} }
 }
 
 // withTableSizes bounds the two tables. Tests use it to exercise eviction.
@@ -239,6 +252,7 @@ func NewTokens(opts ...TokensOption) *Tokens {
 	}
 	t := &Tokens{
 		now:            o.now,
+		digestKey:      randomKey(),
 		accessTTL:      o.accessTTL,
 		refreshTTL:     o.refreshTTL,
 		familyLifetime: o.familyLifetime,
@@ -247,7 +261,10 @@ func NewTokens(opts ...TokensOption) *Tokens {
 		refresh:        newTokenCache[grantEntry](o.refreshTokens),
 		consumed:       newTokenCache[string](o.consumedRefreshTokens),
 		revoked:        newTokenCache[struct{}](defaultRevokedGrants),
-		store:          o.stateFile,
+	}
+	if f := o.stateFile; f != nil {
+		t.store = newStateStore(f.path, f.anchor, f.onError)
+		t.digestKey = deriveKey(f.anchor.Key(), "tailgate token digest")
 	}
 	t.restore()
 	return t
@@ -345,14 +362,14 @@ func (t *Tokens) Issue(g Grant) (Issued, error) {
 	}
 	entry := grantEntry{grant: cloneGrant(g), issued: now, expires: now.Add(t.accessTTL)}
 	access := newToken()
-	t.access.put(tokenDigest(access), entry, entry.expires, now)
+	t.access.put(t.tokenDigest(access), entry, entry.expires, now)
 
 	entry.expires = now.Add(t.refreshTTL)
 	if end := g.familyStart.Add(t.familyLifetime); end.Before(entry.expires) {
 		entry.expires = end
 	}
 	refresh := newToken()
-	t.refresh.put(tokenDigest(refresh), entry, entry.expires, now)
+	t.refresh.put(t.tokenDigest(refresh), entry, entry.expires, now)
 
 	if _, revoked := t.revoked.get(g.family, now); revoked {
 		t.deleteFamily(g.family)
@@ -384,7 +401,7 @@ func (t *Tokens) Redeem(refreshToken, clientID string, accept func(Grant) error)
 	if err := validateTokenSyntax(refreshToken); err != nil {
 		return Redemption{}, err
 	}
-	key := tokenDigest(refreshToken)
+	key := t.tokenDigest(refreshToken)
 	now := t.now()
 	var refused error
 	tracked := true
@@ -500,7 +517,7 @@ func (t *Tokens) Verify(_ context.Context, token, resourceURL string) (Identity,
 	if resourceURL == "" {
 		return Identity{}, fmt.Errorf("%w: no audience to check the token against", ErrUnavailable)
 	}
-	entry, ok := t.access.get(tokenDigest(token), t.now())
+	entry, ok := t.access.get(t.tokenDigest(token), t.now())
 	if !ok {
 		return Identity{}, fmt.Errorf("%w: unknown or expired", ErrInvalidToken)
 	}
@@ -580,11 +597,21 @@ func newToken() string {
 	return base64.RawURLEncoding.EncodeToString(raw)
 }
 
-// tokenDigest keys the tables by a hash, so a heap dump or a map iteration
-// cannot yield usable credentials.
-func tokenDigest(token string) string {
-	sum := sha256.Sum256([]byte(token))
-	return string(sum[:])
+// tokenDigest keys the tables by a keyed hash, so a heap dump or a map
+// iteration cannot yield usable credentials, and a record for a token of
+// someone's choosing cannot be written without the key.
+func (t *Tokens) tokenDigest(token string) string {
+	mac := hmac.New(sha256.New, t.digestKey)
+	mac.Write([]byte(token))
+	return string(mac.Sum(nil))
+}
+
+// randomKey is the digest key of tables that live in memory only, which no
+// other process ever needs to agree with.
+func randomKey() []byte {
+	key := make([]byte, AnchorKeySize)
+	rand.Read(key)
+	return key
 }
 
 // validateTokenSyntax rejects bearers that cannot be tailgate tokens before
