@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/google/go-cmp/cmp"
@@ -24,6 +25,7 @@ func logRecords(t *testing.T, level slog.Level) []map[string]any {
 	next := http.HandlerFunc(func(http.ResponseWriter, *http.Request) { served = true })
 	req := httptest.NewRequest(http.MethodPost, "https://tailgate.example.ts.net/token?code=secret", nil)
 	req.Header.Set("Authorization", "Bearer secret-token")
+	req.Header.Set("Cookie", "session=secret-cookie; theme")
 	req.Header.Set("User-Agent", "Claude-User")
 	logRequests(logger, next).ServeHTTP(httptest.NewRecorder(), req)
 	if !served {
@@ -60,7 +62,7 @@ func TestLogRequestsAtDebugNamesHeaders(t *testing.T) {
 		"method":  "POST",
 		"host":    "tailgate.example.ts.net",
 		"path":    "/token",
-		"headers": []any{"Authorization", "User-Agent"},
+		"headers": []any{"Authorization", "Cookie", "User-Agent"},
 	}
 	delete(got, "time")
 	if diff := cmp.Diff(want, got); diff != "" {
@@ -68,7 +70,7 @@ func TestLogRequestsAtDebugNamesHeaders(t *testing.T) {
 	}
 }
 
-func TestLogRequestsAtTraceRecordsValues(t *testing.T) {
+func TestLogRequestsAtTraceRecordsValuesAndFingerprintsCredentials(t *testing.T) {
 	records := logRecords(t, config.LevelTrace)
 	if len(records) != 1 {
 		t.Fatalf("records = %v, want one", records)
@@ -81,12 +83,34 @@ func TestLogRequestsAtTraceRecordsValues(t *testing.T) {
 		"host":   "tailgate.example.ts.net",
 		"path":   "/token",
 		"headers": map[string]any{
-			"Authorization": []any{"Bearer secret-token"},
+			"Authorization": []any{"Bearer " + fingerprint("secret-token")},
+			"Cookie":        []any{"session=" + fingerprint("secret-cookie") + "; " + fingerprint("theme")},
 			"User-Agent":    []any{"Claude-User"},
 		},
 	}
 	delete(got, "time")
 	if diff := cmp.Diff(want, got); diff != "" {
 		t.Errorf("record mismatch (-want +got):\n%s", diff)
+	}
+}
+
+func TestRedactHeadersLeavesTheRequestAlone(t *testing.T) {
+	header := http.Header{"Authorization": {"Bearer secret-token"}}
+	redactHeaders(header)
+	if got := header.Get("Authorization"); got != "Bearer secret-token" {
+		t.Errorf("Authorization = %q, want the request's own value", got)
+	}
+}
+
+func TestFingerprint(t *testing.T) {
+	got := fingerprint("secret-token")
+	if !strings.HasPrefix(got, "sha256:") || len(got) != len("sha256:")+12 {
+		t.Errorf("fingerprint = %q, want sha256: and 12 hex digits", got)
+	}
+	if strings.Contains(got, "secret") {
+		t.Errorf("fingerprint = %q carries the secret", got)
+	}
+	if got == fingerprint("other-token") {
+		t.Error("two tokens share a fingerprint")
 	}
 }
