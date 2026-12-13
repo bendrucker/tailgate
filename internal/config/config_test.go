@@ -541,6 +541,43 @@ func TestParseLogLevel(t *testing.T) {
 			_, err := LoadReader(strings.NewReader(fmt.Sprintf(base, fmt.Sprintf(`, "log_level": %q`, value))))
 			if err == nil || !strings.Contains(err.Error(), "log_level") {
 				t.Fatalf("LoadReader(%q) error = %v, want a log_level refusal", value, err)
+
+func TestParseForwardIdentity(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		upstream upstream
+		expected bool
+		wantErr  bool
+	}{
+		{
+			name:     "http upstream opted in",
+			upstream: upstream{Name: "rex", Transport: TransportHTTP, URL: "http://127.0.0.1:9000/mcp", ForwardIdentity: true},
+			expected: true,
+		},
+		{
+			name:     "http upstream by default",
+			upstream: upstream{Name: "rex", Transport: TransportHTTP, URL: "http://127.0.0.1:9000/mcp"},
+		},
+		{
+			name:     "stdio upstream opted in",
+			upstream: upstream{Name: "files", Transport: TransportStdio, Command: "mcp-files", ForwardIdentity: true},
+			wantErr:  true,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			d := document{
+				Node:      Node{Hostname: "tailgate", Port: 443},
+				Upstreams: []upstream{tc.upstream},
+			}
+			cfg, err := d.parse()
+			if (err != nil) != tc.wantErr {
+				t.Fatalf("parse error = %v, wantErr %v", err, tc.wantErr)
+			}
+			if err != nil {
+				return
+			}
+			if got := cfg.Upstreams[0].ForwardIdentity; got != tc.expected {
+				t.Errorf("ForwardIdentity = %v, want %v", got, tc.expected)
 			}
 		})
 	}

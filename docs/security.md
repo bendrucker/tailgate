@@ -19,6 +19,8 @@ Any verification or authorization error denies the request. A policy condition t
 
 `httputil.ReverseProxy` forwards inbound headers by default, so `proxy.StripCredentials` runs twice: the router strips before dispatch and each transport strips again on the way out. It removes `Authorization`, `Proxy-Authorization`, `Forwarded`, and anything prefixed `X-Forwarded-` or `X-Tailgate-`, so nothing an upstream could mistake for tailgate's own assertion about the caller survives. The caller's identity travels in the request context, which no caller can write.
 
+An HTTP upstream with `forward_identity` set receives the caller as `X-Tailgate-Subject`, `X-Tailgate-Email`, and `X-Tailgate-Client-Id`. The transport writes them after its own strip, from the context identity. The values an upstream reads are always tailgate's. The option is off by default because an HTTP upstream may be a third party, and it would otherwise learn every caller's tailnet login name.
+
 ### Audience Binding
 
 Every token carries an [RFC 8707](https://www.rfc-editor.org/rfc/rfc8707) resource audience, compared as an exact string against the requested upstream's canonical URI. Neither side normalizes: the `resource` a client names must equal a configured upstream's canonical URI to the byte, and two spellings of one URI must never pass different checks. The audience, expiry, and subject are checked on every request.

@@ -64,7 +64,7 @@ tailgate reads a [HuJSON](https://github.com/tailscale/hujson) file, the same fo
 }
 ```
 
-`node.port` must be a port Funnel supports: 443, 8443, or 10000. An upstream's `name` is both its path segment and its OAuth audience, so a token minted for `/mcp/github` cannot be replayed against `/mcp/files`. The struct in [`internal/config/config.go`](internal/config/config.go) is the schema for everything else.
+`node.port` must be a port Funnel supports: 443, 8443, or 10000. An upstream's `name` is both its path segment and its OAuth audience, so a token minted for `/mcp/github` cannot be replayed against `/mcp/files`. An HTTP upstream with `"forward_identity": true` receives the caller's subject, email, and client ID in `X-Tailgate-` headers. See [Credential Stripping](docs/security.md#credential-stripping). The struct in [`internal/config/config.go`](internal/config/config.go) is the schema for everything else.
 
 ## Development
 
