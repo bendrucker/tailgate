@@ -1,44 +1,87 @@
 {{define "style"}}<style>
-body { font: 16px/1.5 system-ui, sans-serif; color: #1f2937; background: #f9fafb; margin: 0; padding: 2rem 1rem; }
-main { max-width: 32rem; margin: 0 auto; background: #fff; border: 1px solid #e5e7eb; border-radius: 6px; padding: 1.5rem 2rem; }
-h1 { font-size: 1.25rem; margin: 0 0 1rem; }
-dl { display: grid; grid-template-columns: max-content 1fr; gap: 0.25rem 1rem; margin: 1rem 0; }
-dt { color: #6b7280; }
-dd { margin: 0; word-break: break-all; }
-ul { margin: 0; padding-left: 1.25rem; }
-form { display: flex; gap: 0.75rem; margin-top: 1.5rem; }
-button { font: inherit; padding: 0.5rem 1.25rem; border-radius: 4px; border: 1px solid #9ca3af; background: #fff; cursor: pointer; }
-button[value=approve] { background: #1d4ed8; border-color: #1d4ed8; color: #fff; }
-p.note { color: #6b7280; font-size: 0.875rem; }
-section.grant { border-top: 1px solid #e5e7eb; }
-section.grant form { margin: 0 0 1rem; }
-button.revoke { color: #b91c1c; border-color: #b91c1c; }
+:root{color-scheme:light;--bg:#f5f6f8;--card:#fff;--ink:#111827;--muted:#6b7280;--line:#e6e8ec;--accent:#2563eb}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.5 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;-webkit-text-size-adjust:100%}
+.wrap{max-width:28rem;margin:0 auto;padding:2rem 1rem 3rem}
+.brand{display:flex;align-items:center;gap:.4rem;font-size:.8125rem;font-weight:600;color:var(--muted);margin:0 0 .875rem .25rem}
+.brand svg{width:16px;height:16px}
+main{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:1.5rem;box-shadow:0 1px 3px rgb(16 24 40/.05)}
+h1{font-size:1.25rem;line-height:1.3;margin:0;font-weight:650;letter-spacing:-.01em;overflow-wrap:anywhere}
+.sub{color:var(--muted);margin:.25rem 0 1.25rem;font-size:.875rem;overflow-wrap:anywhere}
+.who{display:flex;gap:.75rem;align-items:center;padding:.75rem;background:#f9fafb;border:1px solid var(--line);border-radius:10px}
+.mark{width:40px;height:40px;border-radius:10px;background:#e0e7ff;color:#3730a3;display:flex;align-items:center;justify-content:center;line-height:1;text-transform:uppercase;font-weight:700;flex:none}
+.who div{min-width:0}
+.who div b{display:block;font-weight:600;overflow-wrap:anywhere}
+.who div span{display:block;font-size:.8125rem;color:var(--muted);overflow-wrap:anywhere}
+.callout{display:flex;gap:.6rem;align-items:flex-start;margin:.75rem 0 0;padding:.625rem .75rem;border-radius:10px;font-size:.8125rem;overflow-wrap:anywhere}
+.callout svg{flex:none;width:16px;height:16px;margin-top:2px}
+.key{background:#eff6ff;color:#1e3a8a}
+.warn{background:#fffbeb;color:#92400e}
+details{margin:.75rem 0 0;font-size:.8125rem}
+summary{cursor:pointer;color:var(--muted);font-weight:500;padding:.25rem 0;list-style:none;display:flex;align-items:center;gap:.35rem}
+summary::-webkit-details-marker{display:none}
+summary::before{content:"";width:.4rem;height:.4rem;border:solid currentColor;border-width:0 1.5px 1.5px 0;transform:rotate(-45deg);transition:transform .15s}
+details[open] summary::before{transform:rotate(45deg)}
+dl{margin:.25rem 0 0}
+dl div{display:grid;grid-template-columns:5.5rem minmax(0,1fr);gap:.75rem;padding:.4rem 0;border-top:1px solid var(--line)}
+dl div:first-child{border-top:0}
+dt{color:var(--muted)}
+dd{margin:0;overflow-wrap:anywhere}
+code{font:.75rem/1.5 ui-monospace,SFMono-Regular,Menlo,monospace;color:var(--muted);overflow-wrap:anywhere}
+form.decide{display:grid;grid-template-columns:1fr 1fr;gap:.625rem;margin-top:1.25rem}
+button{font:inherit;font-weight:600;min-height:44px;padding:0 1rem;border-radius:9px;cursor:pointer;border:1px solid #d1d5db;background:#fff;color:var(--ink)}
+button:hover{background:#f9fafb}
+button[value=approve]{order:2;background:var(--accent);border-color:var(--accent);color:#fff}
+button[value=approve]:hover{background:#1d4ed8}
+button:focus-visible,summary:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+#passkey-status:empty{display:none}
+.fine{font-size:.75rem;color:var(--muted);margin:1rem .25rem 0;line-height:1.5}
+.fine a{color:inherit}
+.grant{padding:.875rem 0;border-top:1px solid var(--line)}
+.grant:first-of-type{border-top:0;padding-top:.25rem}
+.gh{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:1rem}
+.gh b{display:block;font-weight:600;overflow-wrap:anywhere}
+.gh span{display:block;font-size:.8125rem;color:var(--muted);overflow-wrap:anywhere}
+button.revoke{min-height:36px;padding:0 .875rem;font-size:.8125rem;color:#b91c1c;border-color:#fecaca}
+button.revoke:hover{background:#fef2f2}
+.grant details{margin-top:.25rem;font-size:.75rem}
+.empty{color:var(--muted);margin:0}
+.err{display:flex;align-items:center;justify-content:center;width:36px;height:36px;border-radius:50%;background:#fef3c7;color:#92400e;margin-bottom:.875rem}
+.err svg{width:18px;height:18px}
+p.detail{margin:.5rem 0 0;color:#374151;overflow-wrap:anywhere}
 </style>{{end}}
+
+{{define "brand"}}<p class="brand"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.6"><rect x="2" y="3" width="12" height="11" rx="2"/><path d="M5 14V8h6v6M2 6h12"/></svg>tailgate</p>{{end}}
 
 {{define "consent"}}<!doctype html>
 <html lang="en">
 <head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Authorize {{.ClientName}}</title>{{template "style"}}</head>
 <body>
+<div class="wrap">
+{{template "brand"}}
 <main>
 <h1>Allow {{.ClientName}} to use {{.Upstream}}?</h1>
-<dl>
-<dt>Client</dt><dd>{{.ClientName}} at <strong>{{.ClientHost}}</strong>{{if .ClientURI}}<br>{{.ClientURI}}{{end}}</dd>
-<dt>Returns to</dt><dd>{{.RedirectHost}}</dd>
-<dt>Upstream</dt><dd>{{.Upstream}}<br>{{.Resource}}</dd>
-<dt>Scopes</dt><dd><ul>{{range .Scopes}}<li>{{.}}</li>{{end}}</ul></dd>
-<dt>You</dt><dd>{{if .PersonName}}{{.PersonName}}, {{end}}{{.Person}}</dd>
-</dl>
-<p class="note">Approving issues the client a token for this upstream in your name. It keeps working until the client stops refreshing it, or you revoke it at <a href="/grants">/grants</a>.</p>
-<p class="note">{{if .Enroll}}Approving creates a passkey for tailgate on this device. Every approval after this one asks for it.{{else}}Approving asks for your tailgate passkey.{{end}}</p>
-<form id="consent" method="post" action="/authorize" data-ceremony="{{.Ceremony}}">
+<p class="sub">Signed in as {{if .PersonName}}{{.PersonName}} · {{end}}{{.Person}}</p>
+<div class="who"><span class="mark">{{initial .ClientHost}}</span><div><b>{{.ClientName}}</b><span>{{.ClientHost}}</span></div></div>
+{{if ne .RedirectHost .ClientHost}}<p class="callout warn"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.6"><path d="M8 1.8 15 14H1z"/><path d="M8 6.5v3.5M8 12v.01"/></svg><span>Sends you back to <b>{{.RedirectHost}}</b>, not {{.ClientHost}}.</span></p>{{end}}
+<p class="callout key"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.6"><circle cx="5.5" cy="10.5" r="3"/><path d="M7.7 8.3 14 2m-2.5 2.5 1.5 1.5M10 6l1.2 1.2"/></svg><span>{{if .Enroll}}Approving creates a passkey for tailgate on this device. Later approvals ask for it.{{else}}Approving asks for your tailgate passkey.{{end}}</span></p>
+<details><summary>Request details</summary><dl>
+<div><dt>Returns to</dt><dd>{{.RedirectHost}}</dd></div>
+<div><dt>Resource</dt><dd><code>{{.Resource}}</code></dd></div>
+<div><dt>Scopes</dt><dd>{{range $i, $s := .Scopes}}{{if $i}}, {{end}}{{$s}}{{end}}</dd></div>
+{{if .ClientURI}}<div><dt>Client site</dt><dd><code>{{.ClientURI}}</code></dd></div>{{end}}
+</dl></details>
+<form id="consent" class="decide" method="post" action="/authorize" data-ceremony="{{.Ceremony}}">
 <input type="hidden" name="request" value="{{.Request}}">
 <input type="hidden" name="credential" value="">
 <button type="submit" name="decision" value="approve">Approve</button>
 <button type="submit" name="decision" value="deny">Deny</button>
 </form>
-<p class="note" id="passkey-status" role="status"></p>
-<noscript><p class="note">Approving needs JavaScript for the passkey check. Deny works without it.</p></noscript>
+<p class="callout key" id="passkey-status" role="status"></p>
+<noscript><p class="fine">Approving needs JavaScript for the passkey check. Deny works without it.</p></noscript>
 </main>
+<p class="fine">Approving gives {{.ClientName}} a token for {{.Upstream}} in your name. It keeps working until the client stops refreshing it, or you revoke it on <a href="/grants">your grants</a>.</p>
+</div>
 <script>{{.Script}}</script>
 </body>
 </html>
@@ -48,10 +91,15 @@ button.revoke { color: #b91c1c; border-color: #b91c1c; }
 <html lang="en">
 <head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>{{.Title}}</title>{{template "style"}}</head>
 <body>
+<div class="wrap">
+{{template "brand"}}
 <main>
+<span class="err"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.8"><path d="M8 4.5v4.5M8 11.5v.01"/><circle cx="8" cy="8" r="6.5"/></svg></span>
 <h1>{{.Title}}</h1>
-<p>{{.Detail}}</p>
+<p class="detail">{{.Detail}}</p>
+{{if .Technical}}<details><summary>Technical details</summary><p><code>{{.Technical}}</code></p></details>{{end}}
 </main>
+</div>
 </body>
 </html>
 {{end}}
@@ -60,24 +108,22 @@ button.revoke { color: #b91c1c; border-color: #b91c1c; }
 <html lang="en">
 <head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Your grants</title>{{template "style"}}</head>
 <body>
+<div class="wrap">
+{{template "brand"}}
 <main>
-<h1>Clients with access in your name</h1>
-<p class="note">{{if .PersonName}}{{.PersonName}}, {{end}}{{.Person}}</p>
+<h1>Connected clients</h1>
+<p class="sub">Clients holding a token in your name · {{if .PersonName}}{{.PersonName}}, {{end}}{{.Person}}</p>
 {{range .Grants}}<section class="grant">
-<dl>
-<dt>Client</dt><dd><strong>{{.ClientHost}}</strong></dd>
-<dt>Upstream</dt><dd>{{.Upstream}}</dd>
-<dt>Approved</dt><dd>{{.Approved}}</dd>
-<dt>Refreshed</dt><dd>{{.Refreshed}}</dd>
-<dt>Expires</dt><dd>{{.Expires}}</dd>
-</dl>
-<form method="post" action="/grants">
-<input type="hidden" name="grant" value="{{.ID}}">
-<button type="submit" class="revoke">Revoke</button>
-</form>
+<div class="gh"><div><b>{{.Upstream}}</b><span>{{.ClientHost}}</span></div>
+<form method="post" action="/grants"><input type="hidden" name="grant" value="{{.ID}}"><button type="submit" class="revoke">Revoke</button></form></div>
+<details><summary>Refreshed {{.Refreshed}}</summary><dl>
+<div><dt>Approved</dt><dd>{{.Approved}}</dd></div>
+<div><dt>Expires</dt><dd>{{.Expires}}</dd></div>
+</dl></details>
 </section>
-{{else}}<p>No client holds a live grant in your name.</p>
+{{else}}<p class="empty">No client holds a live grant in your name.</p>
 {{end}}</main>
+</div>
 </body>
 </html>
 {{end}}
