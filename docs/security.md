@@ -28,7 +28,7 @@ Every token carries an [RFC 8707](https://www.rfc-editor.org/rfc/rfc8707) resour
 
 ### Client Identification
 
-A `client_id` must be an HTTPS URL with a path, no userinfo, no fragment, and no dot segments, and the document fetched there must name exactly that URL. Fetching a URL a stranger chose is an egress path off an internet-facing process, so the fetch refuses every address that is not global unicast plus both tailnet ranges after DNS resolution, follows no redirects, caps the body at 16 KiB, and never caches a failure. A document that carries a secret or names a shared-secret authentication method is refused, and so is a token request carrying one.
+A `client_id` must be an HTTPS URL with a path, no userinfo, no fragment, and no dot segments, and the document fetched there must name exactly that URL. Fetching a URL a stranger chose is an egress path off an internet-facing process. Only a connection with a person behind it gets that far, since tailgate identifies the peer before it fetches. The fetch also refuses every address that is not global unicast plus both tailnet ranges after DNS resolution, follows no redirects, caps the body at 16 KiB, and never caches a failure. A document that carries a secret or names a shared-secret authentication method is refused, and so is a token request carrying one.
 
 The `redirect_uri` on an authorization request must exactly match an entry in the document, with the one exception [RFC 8252](https://www.rfc-editor.org/rfc/rfc8252#section-7.3) requires for a loopback port. The consent page shows the host publishing the document and the host the code will be sent to, because a hosted client naming a `localhost` redirect is the impersonation the draft warns about.
 
