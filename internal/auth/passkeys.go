@@ -27,10 +27,13 @@ var (
 // beside the grants, so it shares the state file's MAC and generation. ID is
 // the credential ID the authenticator chose, PublicKey its P-256 key in SEC 1
 // uncompressed form, and SignCount the highest signature counter seen.
+// BackupEligible is whether the authenticator said at enrollment that the
+// passkey can be synced, which WebAuthn requires every later use to repeat.
 type Passkey struct {
-	ID        []byte
-	PublicKey []byte
-	SignCount uint32
+	ID             []byte
+	PublicKey      []byte
+	SignCount      uint32
+	BackupEligible bool
 }
 
 // passkeys is each person's enrolled passkeys, keyed by subject.

@@ -56,7 +56,7 @@ tailgate issues the tokens its own resources accept. `internal/authserver` serve
 - `GET /grants` lists the live grants issued to the tailnet person asking, by client host, upstream, and when each was approved, last refreshed, and expires. `POST /grants` revokes one. It must come from tailgate's own origin and name a grant issued to the person submitting it.
 - `/register` is absent. CIMD is the registration mechanism.
 
-Passkey verification is ES256 only, with no attestation and no extensions, in `passkey.go`: client data, authenticator data, the COSE key on enrollment, and the signature, using the standard library and the CBOR decoder `tsnet` already brings in.
+Passkey verification is ES256 only, with no attestation and no extensions, in `passkey.go`: client data, authenticator data, the COSE key on enrollment, and the signature, using the standard library and the CBOR decoder `tsnet` already brings in. Tests hold it to [go-webauthn](https://github.com/go-webauthn/webauthn), which the binary does not include: fixed cases and fuzzing put each answer to both, and they must agree on the verdict and the passkey. The one intended difference is the attestation statement, which only go-webauthn checks.
 
 Every table is capped. Pending authorizations, codes, and redeemed codes live in memory, and the redeemed-code table holds only the grant each code was issued under. A restart forgets them, which costs a person mid-consent one retry.
 

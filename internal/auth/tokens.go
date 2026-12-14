@@ -317,7 +317,7 @@ func (t *Tokens) restore() {
 		if len(t.passkeys.people) >= maxPasskeyPeople {
 			break
 		}
-		t.passkeys.people[record.Subject] = append(t.passkeys.people[record.Subject], Passkey{ID: record.ID, PublicKey: record.PublicKey, SignCount: record.SignCount})
+		t.passkeys.people[record.Subject] = append(t.passkeys.people[record.Subject], Passkey{ID: record.ID, PublicKey: record.PublicKey, SignCount: record.SignCount, BackupEligible: record.BackupEligible})
 	}
 }
 
@@ -347,7 +347,7 @@ func (t *Tokens) persist() error {
 	t.passkeys.mu.Lock()
 	for subject, enrolled := range t.passkeys.people {
 		for _, p := range enrolled {
-			state.Passkeys = append(state.Passkeys, passkeyRecord{Subject: subject, ID: p.ID, PublicKey: p.PublicKey, SignCount: p.SignCount})
+			state.Passkeys = append(state.Passkeys, passkeyRecord{Subject: subject, ID: p.ID, PublicKey: p.PublicKey, SignCount: p.SignCount, BackupEligible: p.BackupEligible})
 		}
 	}
 	t.passkeys.mu.Unlock()

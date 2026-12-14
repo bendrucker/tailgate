@@ -8,7 +8,7 @@ import (
 )
 
 func testPasskey(id string, count uint32) Passkey {
-	return Passkey{ID: []byte(id), PublicKey: []byte("key-" + id), SignCount: count}
+	return Passkey{ID: []byte(id), PublicKey: []byte("key-" + id), SignCount: count, BackupEligible: true}
 }
 
 // Only a person's first passkey enrolls without proof of an existing one, so
