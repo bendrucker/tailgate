@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"strings"
 	"syscall"
 	"time"
@@ -88,13 +89,13 @@ func serve(ctx context.Context, logger *slog.Logger, node tsnetserver.Node, cfg 
 		return err
 	}
 
-	// tailgate issues its own tokens, from memory. The store and the
-	// authorization server around it are built once here: they hold every
-	// token a client has, so a reload must never rebuild them. The router is
-	// what a reload rebuilds, and the authorization server reaches the current
-	// one through the reloader for its upstream check, which is why the
-	// reloader is built before the router it will serve.
-	tokens := auth.NewTokens()
+	// tailgate issues its own tokens. The store and the authorization server
+	// around it are built once here: they hold every token a client has, so a
+	// reload must never rebuild them. The router is what a reload rebuilds,
+	// and the authorization server reaches the current one through the
+	// reloader for its upstream check, which is why the reloader is built
+	// before the router it will serve.
+	tokens := auth.NewTokens(tokenOptions(cfg.Node, logger, openKeychainAnchor)...)
 	routes := newReloader(opts.ConfigPath, cfg.Node, opts.Level, logger)
 	defer routes.Close()
 
@@ -164,6 +165,40 @@ func reloadOnSignal(ctx context.Context, signals <-chan os.Signal, routes *reloa
 			return
 		}
 	}
+}
+
+// tokenFileName is the token tables' file inside node.state_dir.
+const tokenFileName = "tokens.json"
+
+// tokenOptions keeps the token tables in node.state_dir so they survive a
+// restart, under a key and generation that open reads from the keychain. With
+// no state_dir configured, tsnet picks its own directory and tailgate has
+// nowhere it is sure of to write, so the tables stay in memory. They stay in
+// memory too when the keychain is unavailable: on a build without it, or for
+// a binary the item's access list does not trust. That start logs why, and
+// the file is left for a start that can read it.
+func tokenOptions(node config.Node, logger *slog.Logger, open func(config.Node) (auth.Anchor, error)) []auth.TokensOption {
+	if node.StateDir == "" {
+		return nil
+	}
+	anchor, err := open(node)
+	if err != nil {
+		logger.Error("token key unavailable, so tokens are kept in memory and a restart sends every client back through consent", "err", err)
+		return nil
+	}
+	path := filepath.Join(node.StateDir, tokenFileName)
+	return []auth.TokensOption{auth.WithStateFile(path, anchor, func(err error) {
+		logger.Error("token file", "path", path, "err", err)
+	})}
+}
+
+// openKeychainAnchor opens the anchor in the keychain item for node.
+func openKeychainAnchor(node config.Node) (auth.Anchor, error) {
+	item, err := keychainItem(node)
+	if err != nil {
+		return nil, err
+	}
+	return openAnchor(item)
 }
 
 // joinTimeoutFor reports how long tailgate waits for the join, which depends

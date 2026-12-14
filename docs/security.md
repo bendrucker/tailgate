@@ -5,7 +5,7 @@ tailgate is an internet-facing authorization boundary. A validation gap in its r
 ## Trust Boundaries
 
 - **The internet reaches tailgate through Funnel.** The Funnel edge relays encrypted TCP and TLS terminates inside tailgate. A Funnel connection carries no tailnet identity, since its remote address is the Tailscale ingress relay, so the bearer token is the only identity signal an MCP request has.
-- **tailgate is the sole issuer.** It mints opaque tokens into its own memory and verifies them by lookup, so nothing is signed, no key or secret is stored, and no dependency parses a credential. A client identifies itself with a [Client ID Metadata Document](https://datatracker.ietf.org/doc/draft-ietf-oauth-client-id-metadata-document/) at an HTTPS URL. The redirect URIs that document lists, together with PKCE, are what bind an authorization code to the client.
+- **tailgate is the sole issuer.** It mints opaque tokens and verifies them by looking up their digest, so nothing is signed and no dependency parses a credential. The only secret it keeps is the key that protects persisted grants, in the macOS keychain. A client identifies itself with a [Client ID Metadata Document](https://datatracker.ietf.org/doc/draft-ietf-oauth-client-id-metadata-document/) at an HTTPS URL. The redirect URIs that document lists, together with PKCE, are what bind an authorization code to the client.
 - **A Unix-socket upstream is authenticated by the filesystem.** tailgate dials whatever listens at the configured path, so the socket's directory must admit only the server's user. The server can authenticate tailgate in return by its code signature. See [Unix-Socket Upstreams](deploying.md#unix-socket-upstreams).
 - **Upstreams are trusted with request bodies, never with credentials.** stdio upstreams are third-party code running as tailgate's user. Their children inherit tailgate's environment scrubbed of the tailnet auth key.
 - **Authorization happens on the tailnet.** `/authorize` answers only a connection from a tailnet peer, whose address the node resolves to a user. A Funnel connection carries no peer address, because its remote address is the Tailscale ingress relay rather than the person, so a public browser is told to open the link from a tailnet device. The token endpoint and the metadata are public, since a client's backend has no tailnet identity.
@@ -38,7 +38,7 @@ The person approving a client is whoever the tailnet says is behind the connecti
 
 ### Code and Token Handling
 
-Every code is bound to the client, redirect URI, PKCE challenge, scopes, resource, and identity that produced it, and only S256 is accepted. A code is single-use, and a replay revokes the tokens it first issued, per [RFC 6749](https://www.rfc-editor.org/rfc/rfc6749#section-4.1.2). A redemption refused for any reason consumes the code. Refresh tokens rotate on use, and one presented by a different client is consumed and refused rather than left for its owner.
+Every code is bound to the client, redirect URI, PKCE challenge, scopes, resource, and identity that produced it, and only S256 is accepted. A code is single-use, and a replay revokes the tokens it first issued, per [RFC 6749](https://www.rfc-editor.org/rfc/rfc6749#section-4.1.2). A redemption refused for any reason consumes the code. Refresh tokens rotate on use, and a rotated token is remembered until it would have expired. Presenting it again means two parties hold it, so it is refused and every token descended from the grant is revoked, per the [Security BCP](https://www.rfc-editor.org/rfc/rfc9700#section-4.14.2): a thief who redeemed it first loses their lineage the moment the rightful client returns. A refresh token presented by a different client is treated the same way. Rotation renews a refresh token's thirty days, but never past ninety days from the code's redemption, after which the person goes back through consent.
 
 ### Exact-Segment Routing
 
@@ -64,7 +64,7 @@ This is a uid boundary, not a sandbox. The child still shares tailgate's network
 
 - `ReadHeaderTimeout` bounds the header phase against Slowloris.
 - Bodies are buffered against a [size cap](deploying.md#limits) so overflow answers `413` cleanly.
-- Every in-memory table is capped. Token tables evict their oldest entry, and a full pending-authorization table refuses new consent pages rather than growing.
+- Every in-memory table is capped. Token tables evict their oldest entry, and a full pending-authorization table refuses new consent pages rather than growing. The record of rotated refresh tokens refuses new entries instead of evicting, since a lineage rotating in a loop would otherwise push out the entry that catches it, and each rotation it cannot record is logged at warn.
 - Per-exchange timeouts bound every response except the streams that are contractually open-ended.
 
 ### Header and Body Agreement
@@ -79,7 +79,7 @@ That error message names which validation the request failed. Each refusal at `4
 
 ## Token and Log Handling
 
-- Token, code, and pending-authorization tables key on SHA-256 digests of the value, never the value itself.
+- Token tables key on HMAC-SHA256 digests of the token, and code and pending-authorization tables on SHA-256 digests, never the value itself.
 - Every authorization decision is logged, denials at warn so a warn-filtered operator still sees every rejected caller. Claims are never logged.
 - `WWW-Authenticate` challenge values are sanitized to printable ASCII with quotes and backslashes escaped. A rejected request cannot smuggle header-splitting bytes into the response.
 - `/authorize` and `/token` cap form bodies at 64 KiB and answer with `Cache-Control: no-store`. The log records the client, subject, and resource of each grant and never a code or token.
@@ -87,8 +87,9 @@ That error message names which validation the request failed. Each refusal at `4
 
 ## Known Limitations
 
-- **Revocation is a restart.** There is no revocation endpoint. An access token lives an hour and a refresh token thirty days, and the only way to end one early is to restart tailgate, which forgets every token.
-- **A restart invalidates every outstanding token.** Tokens live in memory. This is an availability gap, and clients recover through the ordinary `401`, which sends the person back through consent.
+- **Revocation is per person.** `/grants` lets a person revoke a grant issued to them, which ends its access and refresh tokens at once. There is no RFC 7009 revocation endpoint for clients, and no view of other people's grants. To end every grant, stop tailgate, delete `tokens.json` from `state_dir`, and start it.
+- **A lost refresh response costs the grant.** A client that retries a refresh whose response never arrived presents a rotated token, which revokes its grant and sends the person back through consent. There is no grace window for the retry, since it would be one for a thief too.
+- **Grants persist beside the node key.** With `state_dir` set, the token tables are written to `state_dir/tokens.json` at `0600` and read back at startup, refused if readable beyond their owner. The file holds HMAC digests of tokens, so reading it yields no bearer. A keychain item holds the HMAC key and a generation counter, and its access list admits only the binary that created it, checked by code signature. The file carries a MAC over its tables and generation under a key derived from the same secret. A record added by anything but tailgate fails the MAC, and an older copy, such as `state_dir` restored from a backup, carries an older generation than the keychain and is refused, so it cannot bring back a revoked grant. A process that can read the keychain item as tailgate, or the node key beside the file, already is tailgate on the tailnet. When the keychain item cannot be read (Linux, a `go install` build, a locked keychain), the tables live in memory and a restart sends every client back through consent. A write that fails removes the file rather than leave an older one behind. Without `state_dir`, the tables live in memory as well.
 - **Any tailnet member can authorize a client for themselves.** The consent page is the only check at authorization. Policy is what gates upstreams, so a token for a person no rule allows reaches nothing, and every attempt is audited.
 - **A client is trusted at its own origin.** The document at the `client_id` URL is what binds a code to the client. Whoever controls that origin controls where the client's codes go, which is the draft's own trust model, and the consent page shows the person which host that is.
 - **Session bindings do not survive a restart or a reload.** The binding table is in memory and belongs to the router a reload replaces. Either forgets every session and answers `404`, the MCP signal to re-initialize. The failure is closed: a forgotten session can only be re-established by a caller whose token still verifies.
