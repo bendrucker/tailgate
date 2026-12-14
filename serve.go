@@ -53,6 +53,9 @@ type options struct {
 	OpenLoginURL bool
 	// ConfigPath is the file cfg was loaded from, which a SIGHUP loads again.
 	ConfigPath string
+	// Level is the logger's level. The file's log_level sets it, so a reload
+	// applies a new one. Nil leaves the level where the caller put it.
+	Level *slog.LevelVar
 }
 
 // serve runs tailgate on node until ctx is canceled or the listener fails.
@@ -92,7 +95,7 @@ func serve(ctx context.Context, logger *slog.Logger, node tsnetserver.Node, cfg 
 	// one through the reloader for its upstream check, which is why the
 	// reloader is built before the router it will serve.
 	tokens := auth.NewTokens()
-	routes := newReloader(opts.ConfigPath, cfg.Node, logger)
+	routes := newReloader(opts.ConfigPath, cfg.Node, opts.Level, logger)
 	defer routes.Close()
 
 	authServer, err := authserver.New(authserver.Options{
@@ -130,7 +133,7 @@ func serve(ctx context.Context, logger *slog.Logger, node tsnetserver.Node, cfg 
 		return err
 	}
 
-	server := router.Server(routes)
+	server := router.Server(logRequests(logger, routes))
 	serving := make(chan error, 1)
 	go func() { serving <- server.Serve(listener) }()
 

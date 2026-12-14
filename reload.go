@@ -33,6 +33,7 @@ type served interface {
 type reloader struct {
 	path   string
 	node   config.Node
+	level  *slog.LevelVar
 	logger *slog.Logger
 
 	// reloading serializes Reload, so two signals in quick succession build
@@ -57,8 +58,11 @@ type reloader struct {
 //
 // node is the section of the configuration fixed for the life of the process,
 // since the tailnet node it configures is joined once.
-func newReloader(path string, node config.Node, logger *slog.Logger) *reloader {
-	return &reloader{path: path, node: node, logger: logger}
+//
+// level is the logger's, which a reload sets from the file. Nil leaves it
+// alone.
+func newReloader(path string, node config.Node, level *slog.LevelVar, logger *slog.Logger) *reloader {
+	return &reloader{path: path, node: node, level: level, logger: logger}
 }
 
 // start puts the first router in service, built from cfg, which the caller
@@ -137,7 +141,12 @@ func (r *reloader) Reload() error {
 	}
 
 	previous := r.router.Swap(&next)
-	r.logger.Info("configuration reloaded", "path", r.path, "upstreams", len(cfg.Upstreams))
+	// The level changes last, so a reload refused above never leaves a
+	// level from a file that is not in service.
+	if r.level != nil {
+		r.level.Set(cfg.LogLevel)
+	}
+	r.logger.Info("configuration reloaded", "path", r.path, "upstreams", len(cfg.Upstreams), "log_level", cfg.LogLevel)
 
 	r.retiring.Add(1)
 	go func() {

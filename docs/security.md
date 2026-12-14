@@ -83,6 +83,7 @@ That error message names which validation the request failed. Each refusal at `4
 - Every authorization decision is logged, denials at warn so a warn-filtered operator still sees every rejected caller. Claims are never logged.
 - `WWW-Authenticate` challenge values are sanitized to printable ASCII with quotes and backslashes escaped. A rejected request cannot smuggle header-splitting bytes into the response.
 - `/authorize` and `/token` cap form bodies at 64 KiB and answer with `Cache-Control: no-store`. The log records the client, subject, and resource of each grant and never a code or token.
+- `log_level: "trace"` records request header values, but `Authorization`, `Proxy-Authorization`, and `Cookie` values appear only as a scheme or cookie name plus a 12-digit SHA-256 fingerprint, enough to tell tokens apart and nothing more. Any other header is logged as sent, so a client that puts a secret in a header of its own exposes it at trace. `debug` records header names only.
 
 ## Known Limitations
 

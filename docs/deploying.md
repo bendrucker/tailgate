@@ -144,7 +144,7 @@ TimeoutStopSec=60
 launchctl kill SIGHUP system/com.bendrucker.tailgate
 ```
 
-A reload rebuilds the routes from the file. Upstreams added appear, upstreams removed answer `404`, and every upstream gets a fresh transport while the previous ones drain in the background for up to 30 seconds. `policy` and `favicon` take effect on the next request.
+A reload rebuilds the routes from the file. Upstreams added appear, upstreams removed answer `404`, and every upstream gets a fresh transport while the previous ones drain in the background for up to 30 seconds. `policy`, `favicon`, and `log_level` take effect on the next request.
 
 Everything under `node` is fixed for the life of the process, since the tailnet node is joined once. A reload whose `node` section differs is refused, and so is a file that fails to load or a configuration whose routes fail to build. Each refusal is logged with its reason and leaves the running configuration in service, so a mistyped file never takes tailgate down.
 
@@ -217,6 +217,8 @@ Request bodies are capped at 1 MiB and session bindings expire after an hour. Ne
 ## Operating Notes
 
 The Funnel listener also accepts tailnet peers dialing the same port, which is how the consent page knows who is approving. An MCP request still needs a bearer token whichever way it arrives, since tailnet identity is used only to authorize a client, never in place of a token.
+
+An optional top-level `log_level` sets the least severe record tailgate writes: `trace`, `debug`, `info` (the default), `warn`, or `error`. A reload applies it, so a running tailgate can be inspected without a restart. At `debug`, every request logs its method, host, path, and header names, which shows what an unfamiliar client sends without recording anything it sent. At `trace`, the same record carries the header values. Credentials (`Authorization`, `Proxy-Authorization`, `Cookie`) show as their scheme or cookie names with a short SHA-256 fingerprint, so you can see which token a request used without the token. Other headers are logged as sent, so lower it for a look and raise it again afterwards. Neither level logs the query string.
 
 Setting `TAILGATE_TSNET_DEBUG` to any non-empty value routes the embedded node's internal logs to `slog`. Funnel ingress problems show up there.
 
