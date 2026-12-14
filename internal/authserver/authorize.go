@@ -53,10 +53,12 @@ func (s *Server) serveAuthorize(w http.ResponseWriter, r *http.Request) {
 }
 
 // serveConsent validates an authorization request and renders the consent
-// page. Failures before the redirect URI is validated are answered as pages,
-// since there is nowhere trustworthy to send the browser. Failures after it
-// go back to the client through the redirect URI, per RFC 6749 section
-// 4.1.2.1.
+// page. The person on the connection is identified before the client's
+// metadata document is fetched, so a node with no person behind it cannot
+// make tailgate fetch a URL of its choosing. Failures before the redirect
+// URI is validated are answered as pages, since there is nowhere trustworthy
+// to send the browser. Failures after it go back to the client through the
+// redirect URI, per RFC 6749 section 4.1.2.1.
 func (s *Server) serveConsent(w http.ResponseWriter, r *http.Request) {
 	peer := auth.PeerAddrFrom(r.Context())
 	if !peer.IsValid() {
@@ -77,6 +79,11 @@ func (s *Server) serveConsent(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		s.logger.Warn("refusing authorization request", "client_id", clientID, "err", err)
 		s.renderError(w, http.StatusBadRequest, "Unknown client", "The client_id is not a client metadata document URL, so tailgate cannot tell which application is asking.")
+		return
+	}
+	identity, err := s.identifyPeer(r, peer)
+	if err != nil {
+		s.renderError(w, http.StatusForbidden, "Not identified", "tailgate could not tell who is asking: "+err.Error()+".")
 		return
 	}
 	client, err := s.clients.Fetch(r.Context(), clientID)
@@ -117,12 +124,6 @@ func (s *Server) serveConsent(w http.ResponseWriter, r *http.Request) {
 	upstream, ok := s.upstreamFor(resourceURL)
 	if !ok {
 		redirectError(w, r, redirectURI, state, "invalid_target", "resource must be the canonical URL of a configured upstream")
-		return
-	}
-
-	identity, err := s.identifyPeer(r, peer)
-	if err != nil {
-		redirectError(w, r, redirectURI, state, "access_denied", err.Error())
 		return
 	}
 

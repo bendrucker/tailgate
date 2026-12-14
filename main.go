@@ -76,7 +76,10 @@ func main() {
 		refuse("tailgate: unexpected argument %q", flag.Arg(0))
 	}
 
-	logger := slog.New(slog.NewJSONHandler(os.Stderr, nil))
+	// The level starts at info for the load and then follows the file, which
+	// a reload can change on the running process.
+	level := new(slog.LevelVar)
+	logger := slog.New(slog.NewJSONHandler(os.Stderr, &slog.HandlerOptions{Level: level, ReplaceAttr: levelNames}))
 	slog.SetDefault(logger)
 
 	cfg, err := config.Load(*configPath)
@@ -84,6 +87,7 @@ func main() {
 		logger.Error("load config", "path", *configPath, "err", err)
 		os.Exit(1)
 	}
+	level.Set(cfg.LogLevel)
 
 	// The node is built here and handed to serve, which owns its lifecycle
 	// from the join through the shutdown that closes it.
@@ -103,7 +107,7 @@ func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
-	if err := serve(ctx, logger, node, cfg, options{OpenLoginURL: *openLogin, ConfigPath: *configPath}); err != nil {
+	if err := serve(ctx, logger, node, cfg, options{OpenLoginURL: *openLogin, ConfigPath: *configPath, Level: level}); err != nil {
 		// A canceled context is the signal that asked tailgate to stop, so it
 		// reports the shutdown it completed rather than a failure.
 		if errors.Is(err, context.Canceled) {
@@ -114,4 +118,15 @@ func main() {
 		os.Exit(1)
 	}
 	logger.Info("tailgate stopped")
+}
+
+// levelNames writes config.LevelTrace as TRACE, which slog would otherwise
+// spell DEBUG-4.
+func levelNames(_ []string, a slog.Attr) slog.Attr {
+	if a.Key == slog.LevelKey {
+		if level, ok := a.Value.Any().(slog.Level); ok && level == config.LevelTrace {
+			a.Value = slog.StringValue("TRACE")
+		}
+	}
+	return a
 }

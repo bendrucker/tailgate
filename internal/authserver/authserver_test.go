@@ -14,6 +14,7 @@ import (
 	"regexp"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -104,14 +105,17 @@ type fixture struct {
 	passkey    *authenticator
 	ceremonies map[string]pageCeremony
 	t          testing.TB
+	fetches    *atomic.Int64
 }
 
 func newFixture(t testing.TB) *fixture {
 	t.Helper()
 	clock := &testClock{now: time.Unix(1_800_000_000, 0)}
 
+	fetches := new(atomic.Int64)
 	var clientOrigin *httptest.Server
 	clientOrigin = httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		fetches.Add(1)
 		w.Header().Set("Content-Type", "application/json")
 		json.NewEncoder(w).Encode(map[string]any{
 			"client_id":     clientOrigin.URL + r.URL.Path,
@@ -149,6 +153,7 @@ func newFixture(t testing.TB) *fixture {
 		passkey:    newAuthenticator(t, server.origin),
 		ceremonies: map[string]pageCeremony{},
 		t:          t,
+		fetches:    fetches,
 	}
 }
 
@@ -461,6 +466,9 @@ func TestAuthorizeRefusalsBeforeRedirect(t *testing.T) {
 		edit   func(f *fixture, q url.Values)
 		status int
 		reason string
+		// identified says the refusal comes after the person was identified,
+		// once the request's own parameters passed.
+		identified bool
 	}{
 		{
 			name:   "client id missing",
@@ -475,28 +483,32 @@ func TestAuthorizeRefusalsBeforeRedirect(t *testing.T) {
 			reason: "Unknown client",
 		},
 		{
-			name:   "client document missing",
-			edit:   func(f *fixture, q url.Values) { q.Set("client_id", "https://client.invalid/client") },
-			status: http.StatusBadRequest,
-			reason: "Unknown client",
+			name:       "client document missing",
+			edit:       func(f *fixture, q url.Values) { q.Set("client_id", "https://client.invalid/client") },
+			status:     http.StatusBadRequest,
+			reason:     "Unknown client",
+			identified: true,
 		},
 		{
-			name:   "redirect uri not registered",
-			edit:   func(_ *fixture, q url.Values) { q.Set("redirect_uri", "https://client.example.com/other") },
-			status: http.StatusBadRequest,
-			reason: "Redirect not registered",
+			name:       "redirect uri not registered",
+			edit:       func(_ *fixture, q url.Values) { q.Set("redirect_uri", "https://client.example.com/other") },
+			status:     http.StatusBadRequest,
+			reason:     "Redirect not registered",
+			identified: true,
 		},
 		{
-			name:   "redirect uri differing by port",
-			edit:   func(_ *fixture, q url.Values) { q.Set("redirect_uri", "https://client.example.com:8443/callback") },
-			status: http.StatusBadRequest,
-			reason: "Redirect not registered",
+			name:       "redirect uri differing by port",
+			edit:       func(_ *fixture, q url.Values) { q.Set("redirect_uri", "https://client.example.com:8443/callback") },
+			status:     http.StatusBadRequest,
+			reason:     "Redirect not registered",
+			identified: true,
 		},
 		{
-			name:   "redirect uri omitted with several registered",
-			edit:   func(_ *fixture, q url.Values) { q.Del("redirect_uri") },
-			status: http.StatusBadRequest,
-			reason: "Redirect not registered",
+			name:       "redirect uri omitted with several registered",
+			edit:       func(_ *fixture, q url.Values) { q.Del("redirect_uri") },
+			status:     http.StatusBadRequest,
+			reason:     "Redirect not registered",
+			identified: true,
 		},
 		{
 			name:   "repeated parameter",
@@ -519,8 +531,12 @@ func TestAuthorizeRefusalsBeforeRedirect(t *testing.T) {
 			if !strings.Contains(rec.Body.String(), tc.reason) {
 				t.Errorf("page does not say %q:\n%s", tc.reason, rec.Body.String())
 			}
-			if got := f.identify.count(); got != 0 {
-				t.Errorf("identify called %d times for a request refused on its parameters", got)
+			want := 0
+			if tc.identified {
+				want = 1
+			}
+			if got := f.identify.count(); got != want {
+				t.Errorf("identify called %d times, want %d", got, want)
 			}
 		})
 	}
@@ -528,10 +544,9 @@ func TestAuthorizeRefusalsBeforeRedirect(t *testing.T) {
 
 func TestAuthorizeRefusalsThroughRedirect(t *testing.T) {
 	for _, tc := range []struct {
-		name     string
-		edit     func(q url.Values)
-		identify *fakeIdentify
-		want     string
+		name string
+		edit func(q url.Values)
+		want string
 	}{
 		{
 			name: "response type token",
@@ -578,33 +593,9 @@ func TestAuthorizeRefusalsThroughRedirect(t *testing.T) {
 			edit: func(q url.Values) { q.Set("resource", "https://other.example.ts.net/mcp/docs") },
 			want: "invalid_target",
 		},
-		{
-			name:     "peer cannot be identified",
-			edit:     func(url.Values) {},
-			identify: &fakeIdentify{err: errors.New("peer not found")},
-			want:     "access_denied",
-		},
-		{
-			name: "tagged node",
-			edit: func(url.Values) {},
-			identify: &fakeIdentify{who: &apitype.WhoIsResponse{
-				Node:        &tailcfg.Node{Name: "server.example.ts.net.", Tags: []string{"tag:server"}},
-				UserProfile: &tailcfg.UserProfile{ID: 1, LoginName: "tagged-devices"},
-			}},
-			want: "access_denied",
-		},
-		{
-			name:     "no user behind the node",
-			edit:     func(url.Values) {},
-			identify: &fakeIdentify{who: &apitype.WhoIsResponse{Node: &tailcfg.Node{}, UserProfile: &tailcfg.UserProfile{}}},
-			want:     "access_denied",
-		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newFixture(t)
-			if tc.identify != nil {
-				f.server.identify = tc.identify.identify
-			}
 			query := f.authorizeQuery()
 			tc.edit(query)
 			rec := f.get(AuthorizePath, query, true)
@@ -620,6 +611,50 @@ func TestAuthorizeRefusalsThroughRedirect(t *testing.T) {
 			}
 			if location.Get("code") != "" {
 				t.Error("an error redirect carries a code")
+			}
+		})
+	}
+}
+
+// A connection with no person behind it is refused before the client's
+// metadata document is fetched, so it cannot make tailgate fetch a URL of its
+// choosing. The redirect URI is not yet validated, so the refusal is a page.
+func TestAuthorizeRefusesUnidentifiedPeersBeforeFetching(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		identify *fakeIdentify
+	}{
+		{
+			name:     "peer cannot be identified",
+			identify: &fakeIdentify{err: errors.New("peer not found")},
+		},
+		{
+			name: "tagged node",
+			identify: &fakeIdentify{who: &apitype.WhoIsResponse{
+				Node:        &tailcfg.Node{Name: "server.example.ts.net.", Tags: []string{"tag:server"}},
+				UserProfile: &tailcfg.UserProfile{ID: 1, LoginName: "tagged-devices"},
+			}},
+		},
+		{
+			name:     "no user behind the node",
+			identify: &fakeIdentify{who: &apitype.WhoIsResponse{Node: &tailcfg.Node{}, UserProfile: &tailcfg.UserProfile{}}},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFixture(t)
+			f.server.identify = tc.identify.identify
+			rec := f.get(AuthorizePath, f.authorizeQuery(), true)
+			if rec.Code != http.StatusForbidden {
+				t.Fatalf("status = %d, want 403: %s", rec.Code, rec.Body.String())
+			}
+			if rec.Header().Get("Location") != "" {
+				t.Errorf("redirected to %q before the redirect_uri was validated", rec.Header().Get("Location"))
+			}
+			if !strings.Contains(rec.Body.String(), "Not identified") {
+				t.Errorf("page does not say the person was not identified:\n%s", rec.Body.String())
+			}
+			if got := f.fetches.Load(); got != 0 {
+				t.Errorf("fetched the client's metadata document %d times for an unidentified peer", got)
 			}
 		})
 	}

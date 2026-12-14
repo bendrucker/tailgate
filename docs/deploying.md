@@ -80,6 +80,20 @@ rm -rf "$dir"
 
 Replacing the certificate changes the designated requirement. Every keychain ACL that trusted the old one stops trusting the next release. For the token key, that means a release signed with a new certificate starts with grants in memory until the old item is deleted, and then every client consents again.
 
+## Unix-Socket Upstreams
+
+An HTTP upstream with `socket` set is reached over that Unix-domain socket instead of TCP. The path must be absolute and at most 103 bytes, the limit of macOS's `sun_path`, and the `url` must be `http`. Its host is sent only as the `Host` header.
+
+Put the socket in a directory only the server's user can open, `0700`, with tailgate running as that same user. tailgate does not authenticate the process listening on the socket, so the directory's permissions are what keep another user from standing in for the server.
+
+The server can authenticate tailgate. On macOS, `getsockopt` with `LOCAL_PEERTOKEN` returns the connecting process's audit token, and `SecCodeCreateWithAuditToken` with `SecCodeCheckValidity` checks it against tailgate's designated requirement:
+
+```text
+identifier "dev.bendrucker.tailgate" and certificate leaf = H"<SHA-1>"
+```
+
+`codesign -d -r - "$(mise which tailgate)"` prints it with the release certificate's SHA-1 filled in. The requirement names the certificate rather than a hash of the binary or its path, so every release signed with that certificate satisfies it, wherever it is installed. A `go install` build carries only an ad-hoc signature and fails the check. Record the requirement in a comment beside the upstream in the config, so the route and what its server demands of tailgate stay together.
+
 ## Tailnet Prerequisites
 
 Grant the `funnel` node attribute to tailgate's node in the tailnet policy. Without it, Funnel fails at the public edge.
@@ -136,7 +150,7 @@ TimeoutStopSec=60
 launchctl kill SIGHUP system/com.bendrucker.tailgate
 ```
 
-A reload rebuilds the routes from the file. Upstreams added appear, upstreams removed answer `404`, and every upstream gets a fresh transport while the previous ones drain in the background for up to 30 seconds. `policy` and `favicon` take effect on the next request.
+A reload rebuilds the routes from the file. Upstreams added appear, upstreams removed answer `404`, and every upstream gets a fresh transport while the previous ones drain in the background for up to 30 seconds. `policy`, `favicon`, and `log_level` take effect on the next request.
 
 Everything under `node` is fixed for the life of the process, since the tailnet node is joined once. A reload whose `node` section differs is refused, and so is a file that fails to load or a configuration whose routes fail to build. Each refusal is logged with its reason and leaves the running configuration in service, so a mistyped file never takes tailgate down.
 
@@ -179,7 +193,7 @@ sequenceDiagram
   T-->>C: authorization server metadata
   Note over P,T: the browser must be on the tailnet
   P->>T: GET /authorize with client_id=https://... and resource=.../mcp/github
-  T->>T: fetch the client's metadata document, identify the peer
+  T->>T: identify the peer, then fetch the client's metadata document
   T-->>P: consent page
   P->>T: POST /authorize, approve, signed with the person's passkey
   T-->>P: 303 to the client's redirect URI with a code
@@ -213,6 +227,8 @@ Request bodies are capped at 1 MiB and session bindings expire after an hour. Ne
 ## Operating Notes
 
 The Funnel listener also accepts tailnet peers dialing the same port, which is how the consent page knows who is approving. An MCP request still needs a bearer token whichever way it arrives, since tailnet identity is used only to authorize a client, never in place of a token.
+
+An optional top-level `log_level` sets the least severe record tailgate writes: `trace`, `debug`, `info` (the default), `warn`, or `error`. A reload applies it, so a running tailgate can be inspected without a restart. At `debug`, every request logs its method, host, path, and header names, which shows what an unfamiliar client sends without recording anything it sent. At `trace`, the same record carries the header values. Credentials (`Authorization`, `Proxy-Authorization`, `Cookie`) show as their scheme or cookie names with a short SHA-256 fingerprint, so you can see which token a request used without the token. Other headers are logged as sent, so lower it for a look and raise it again afterwards. Neither level logs the query string.
 
 Setting `TAILGATE_TSNET_DEBUG` to any non-empty value routes the embedded node's internal logs to `slog`. Funnel ingress problems show up there.
 
