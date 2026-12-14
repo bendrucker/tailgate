@@ -99,10 +99,16 @@ type fixture struct {
 	identify *fakeIdentify
 	clock    *testClock
 	clientID string
-	fetches  *atomic.Int64
+	// passkey is the person's, and ceremonies holds each consent page's
+	// passkey ceremony by request, so an approval the test does not answer
+	// itself is signed the way the person's browser would sign it.
+	passkey    *authenticator
+	ceremonies map[string]pageCeremony
+	t          testing.TB
+	fetches    *atomic.Int64
 }
 
-func newFixture(t *testing.T) *fixture {
+func newFixture(t testing.TB) *fixture {
 	t.Helper()
 	clock := &testClock{now: time.Unix(1_800_000_000, 0)}
 
@@ -139,12 +145,15 @@ func newFixture(t *testing.T) *fixture {
 		t.Fatalf("New: %v", err)
 	}
 	return &fixture{
-		server:   server,
-		tokens:   tokens,
-		identify: identify,
-		clock:    clock,
-		clientID: clientOrigin.URL + "/oauth/client",
-		fetches:  fetches,
+		server:     server,
+		tokens:     tokens,
+		identify:   identify,
+		clock:      clock,
+		clientID:   clientOrigin.URL + "/oauth/client",
+		passkey:    newAuthenticator(t, server.origin),
+		ceremonies: map[string]pageCeremony{},
+		t:          t,
+		fetches:    fetches,
 	}
 }
 
@@ -173,10 +182,22 @@ func (f *fixture) get(path string, query url.Values, tailnet bool) *httptest.Res
 	}
 	rec := httptest.NewRecorder()
 	f.server.ServeHTTP(rec, req)
+	if path == AuthorizePath && rec.Code == http.StatusOK {
+		page := rec.Body.String()
+		if match := requestField.FindStringSubmatch(page); match != nil {
+			f.ceremonies[match[1]] = ceremonyOf(f.t, page)
+		}
+	}
 	return rec
 }
 
+// post sends a form. An approval of a consent page that carries no
+// credential field is signed with the person's passkey first; a test that
+// means to send no passkey sends an empty credential.
 func (f *fixture) post(path string, form url.Values, tailnet bool) *httptest.ResponseRecorder {
+	if c, ok := f.ceremonies[form.Get("request")]; ok && path == AuthorizePath && form.Get("decision") == "approve" && !form.Has("credential") {
+		form.Set("credential", f.passkey.answer(f.t, c))
+	}
 	req := httptest.NewRequest(http.MethodPost, path, strings.NewReader(form.Encode()))
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	if tailnet {
@@ -307,7 +328,7 @@ func TestAuthorizationCodeFlow(t *testing.T) {
 		"Content-Type":            "text/html; charset=utf-8",
 		"Cache-Control":           "no-store",
 		"X-Content-Type-Options":  "nosniff",
-		"Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'",
+		"Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'; script-src " + consentScriptPolicy,
 		"Referrer-Policy":         "same-origin",
 	} {
 		if got := rec.Header().Get(header); got != want {

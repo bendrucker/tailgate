@@ -5,8 +5,9 @@
 // and no secret: the client is public, proves its request with PKCE, and is
 // bound to the redirect URIs its own origin publishes. The person authorizing
 // it is identified by the tailnet connection their browser arrives on, which
-// tsnet resolves to a user with WhoIs. Nothing here signs, parses, or stores
-// a credential beyond the opaque tokens auth.Tokens mints.
+// tsnet resolves to a user with WhoIs, and the approval itself is signed with
+// that person's passkey. Beyond the opaque tokens auth.Tokens mints, the only
+// credential here is that passkey's public key.
 //
 // # Reaching /authorize
 //
@@ -114,6 +115,7 @@ type Options struct {
 // Server is the authorization server. It is safe for concurrent use.
 type Server struct {
 	origin      string
+	rp          relyingParty
 	resources   *resource.URLs
 	hasUpstream func(name string) bool
 	tokens      *auth.Tokens
@@ -185,8 +187,14 @@ func New(opts Options) (*Server, error) {
 		return nil, fmt.Errorf("authserver: encode metadata: %w", err)
 	}
 
+	rp, err := newRelyingParty(origin)
+	if err != nil {
+		return nil, fmt.Errorf("authserver: passkey relying party: %w", err)
+	}
+
 	return &Server{
 		origin:      origin,
+		rp:          rp,
 		resources:   opts.Resources,
 		hasUpstream: opts.HasUpstream,
 		tokens:      opts.Tokens,

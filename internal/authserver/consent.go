@@ -2,7 +2,9 @@ package authserver
 
 import (
 	"bytes"
+	"crypto/sha256"
 	_ "embed"
+	"encoding/base64"
 	"html/template"
 	"net/http"
 	"strconv"
@@ -10,6 +12,20 @@ import (
 
 //go:embed consent.html
 var pagesHTML string
+
+// consentScript runs the passkey ceremony on the consent page. It is the only
+// script tailgate serves, and the consent page's policy allows it by digest,
+// so no other script runs there.
+//
+//go:embed consent.js
+var consentScript string
+
+var consentScriptPolicy = func() string {
+	sum := sha256.Sum256([]byte(consentScript))
+	return "'sha256-" + base64.StdEncoding.EncodeToString(sum[:]) + "'"
+}()
+
+const basePolicy = "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'"
 
 // pages holds the consent page and the error page. Both are rendered with
 // html/template, so every value the request supplied is escaped.
@@ -30,6 +46,11 @@ type consentPage struct {
 	Resource     string
 	Person       string
 	PersonName   string
+	// Ceremony is the passkey options as JSON, and Enroll whether they create
+	// the person's first passkey.
+	Ceremony string
+	Enroll   bool
+	Script   template.JS
 }
 
 type errorPage struct {
@@ -38,11 +59,12 @@ type errorPage struct {
 }
 
 func (s *Server) renderConsent(w http.ResponseWriter, page consentPage) {
-	s.renderPage(w, http.StatusOK, "consent", page)
+	page.Script = template.JS(consentScript)
+	s.renderPage(w, http.StatusOK, "consent", page, "script-src "+consentScriptPolicy)
 }
 
 func (s *Server) renderError(w http.ResponseWriter, status int, title, detail string) {
-	s.renderPage(w, status, "error", errorPage{Title: title, Detail: detail})
+	s.renderPage(w, status, "error", errorPage{Title: title, Detail: detail}, "")
 }
 
 // renderNotOnTailnet answers a browser that reached /authorize over
@@ -52,7 +74,9 @@ func (s *Server) renderNotOnTailnet(w http.ResponseWriter) {
 	s.renderError(w, http.StatusForbidden, "Open this page from your tailnet", "Authorizing a client requires knowing who you are, and only a connection from a device on the tailnet carries that. Open the same URL from a device signed in to the tailnet.")
 }
 
-func (s *Server) renderPage(w http.ResponseWriter, status int, name string, data any) {
+// renderPage writes a page under a policy that allows no script, unless
+// scripts names the ones this page may run.
+func (s *Server) renderPage(w http.ResponseWriter, status int, name string, data any, scripts string) {
 	var body bytes.Buffer
 	if err := pages.ExecuteTemplate(&body, name, data); err != nil {
 		s.logger.Error("rendering page", "page", name, "err", err)
@@ -64,7 +88,11 @@ func (s *Server) renderPage(w http.ResponseWriter, status int, name string, data
 	h.Set("Content-Type", "text/html; charset=utf-8")
 	h.Set("Content-Length", strconv.Itoa(body.Len()))
 	h.Set("X-Content-Type-Options", "nosniff")
-	h.Set("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'")
+	policy := basePolicy
+	if scripts != "" {
+		policy += "; " + scripts
+	}
+	h.Set("Content-Security-Policy", policy)
 	// same-origin rather than no-referrer, which this page cannot use. Under
 	// no-referrer a browser serializes the Origin of a non-GET navigation as
 	// the opaque "null" rather than omitting it, so the consent form's own

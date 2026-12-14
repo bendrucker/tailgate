@@ -29,12 +29,17 @@ button.revoke { color: #b91c1c; border-color: #b91c1c; }
 <dt>You</dt><dd>{{if .PersonName}}{{.PersonName}}, {{end}}{{.Person}}</dd>
 </dl>
 <p class="note">Approving issues the client a token for this upstream in your name. It keeps working until the client stops refreshing it, or you revoke it at <a href="/grants">/grants</a>.</p>
-<form method="post" action="/authorize">
+<p class="note">{{if .Enroll}}Approving creates a passkey for tailgate on this device. Every approval after this one asks for it.{{else}}Approving asks for your tailgate passkey.{{end}}</p>
+<form id="consent" method="post" action="/authorize" data-ceremony="{{.Ceremony}}">
 <input type="hidden" name="request" value="{{.Request}}">
+<input type="hidden" name="credential" value="">
 <button type="submit" name="decision" value="approve">Approve</button>
 <button type="submit" name="decision" value="deny">Deny</button>
 </form>
+<p class="note" id="passkey-status" role="status"></p>
+<noscript><p class="note">Approving needs JavaScript for the passkey check. Deny works without it.</p></noscript>
 </main>
+<script>{{.Script}}</script>
 </body>
 </html>
 {{end}}

@@ -61,6 +61,17 @@ type stateFile struct {
 	Refresh  []grantRecord    `json:"refresh"`
 	Consumed []consumedRecord `json:"consumed"`
 	Revoked  []revokedRecord  `json:"revoked"`
+	Passkeys []passkeyRecord  `json:"passkeys,omitempty"`
+}
+
+// passkeyRecord is one enrolled passkey. It holds a public key, so the
+// record is no secret; the file's MAC is what keeps a planted one out.
+type passkeyRecord struct {
+	Subject        string `json:"sub"`
+	ID             []byte `json:"id"`
+	PublicKey      []byte `json:"public_key"`
+	SignCount      uint32 `json:"sign_count"`
+	BackupEligible bool   `json:"backup_eligible,omitempty"`
 }
 
 // grantRecord is one access or refresh token's entry.
