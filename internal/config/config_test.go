@@ -1,6 +1,8 @@
 package config
 
 import (
+	"fmt"
+	"log/slog"
 	"math"
 	"net/url"
 	"os"
@@ -505,6 +507,136 @@ func TestFunnelPort(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			if err := FunnelPort(tc.port); (err != nil) != tc.wantErr {
 				t.Fatalf("FunnelPort error = %v, wantErr %v", err, tc.wantErr)
+			}
+		})
+	}
+}
+
+func TestParseLogLevel(t *testing.T) {
+	const base = `{"node": {"hostname": "tailgate", "port": 443}%s}`
+	cases := map[string]struct {
+		field string
+		want  slog.Level
+	}{
+		"omitted": {"", slog.LevelInfo},
+		"trace":   {`, "log_level": "trace"`, LevelTrace},
+		"debug":   {`, "log_level": "debug"`, slog.LevelDebug},
+		"warn":    {`, "log_level": "warn"`, slog.LevelWarn},
+		"error":   {`, "log_level": "error"`, slog.LevelError},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			cfg, err := LoadReader(strings.NewReader(fmt.Sprintf(base, tc.field)))
+			if err != nil {
+				t.Fatalf("LoadReader: %v", err)
+			}
+			if cfg.LogLevel != tc.want {
+				t.Errorf("LogLevel = %v, want %v", cfg.LogLevel, tc.want)
+			}
+		})
+	}
+
+	for _, value := range []string{"TRACE", "verbose", "DEBUG-4"} {
+		t.Run("rejects "+value, func(t *testing.T) {
+			_, err := LoadReader(strings.NewReader(fmt.Sprintf(base, fmt.Sprintf(`, "log_level": %q`, value))))
+			if err == nil || !strings.Contains(err.Error(), "log_level") {
+				t.Fatalf("LoadReader(%q) error = %v, want a log_level refusal", value, err)
+			}
+		})
+	}
+}
+
+func TestParseForwardIdentity(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		upstream upstream
+		expected bool
+		wantErr  bool
+	}{
+		{
+			name:     "http upstream opted in",
+			upstream: upstream{Name: "rex", Transport: TransportHTTP, URL: "http://127.0.0.1:9000/mcp", ForwardIdentity: true},
+			expected: true,
+		},
+		{
+			name:     "http upstream by default",
+			upstream: upstream{Name: "rex", Transport: TransportHTTP, URL: "http://127.0.0.1:9000/mcp"},
+		},
+		{
+			name:     "stdio upstream opted in",
+			upstream: upstream{Name: "files", Transport: TransportStdio, Command: "mcp-files", ForwardIdentity: true},
+			wantErr:  true,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			d := document{
+				Node:      Node{Hostname: "tailgate", Port: 443},
+				Upstreams: []upstream{tc.upstream},
+			}
+			cfg, err := d.parse()
+			if (err != nil) != tc.wantErr {
+				t.Fatalf("parse error = %v, wantErr %v", err, tc.wantErr)
+			}
+			if err != nil {
+				return
+			}
+			if got := cfg.Upstreams[0].ForwardIdentity; got != tc.expected {
+				t.Errorf("ForwardIdentity = %v, want %v", got, tc.expected)
+			}
+		})
+	}
+}
+
+// TestParseUpstreamSocket covers the Unix-domain sockets an HTTP upstream can
+// be reached through. Like a url, a socket no dial could succeed on has to fail
+// the load rather than every request.
+func TestParseUpstreamSocket(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		upstream upstream
+		wantErr  bool
+	}{
+		{
+			name:     "absolute path",
+			upstream: upstream{Name: "sqlite", Transport: TransportHTTP, URL: "http://sqlite/mcp", Socket: "/tmp/sqlite-mcp/mcp.sock"},
+		},
+		{
+			name:     "relative path",
+			upstream: upstream{Name: "sqlite", Transport: TransportHTTP, URL: "http://sqlite/mcp", Socket: "sqlite-mcp/mcp.sock"},
+			wantErr:  true,
+		},
+		{
+			name:     "longer than sun_path",
+			upstream: upstream{Name: "sqlite", Transport: TransportHTTP, URL: "http://sqlite/mcp", Socket: "/" + strings.Repeat("s", maxSocketPath)},
+			wantErr:  true,
+		},
+		{
+			name:     "tls over a local socket",
+			upstream: upstream{Name: "sqlite", Transport: TransportHTTP, URL: "https://sqlite/mcp", Socket: "/tmp/sqlite-mcp/mcp.sock"},
+			wantErr:  true,
+		},
+		{
+			name:     "a url is still required",
+			upstream: upstream{Name: "sqlite", Transport: TransportHTTP, Socket: "/tmp/sqlite-mcp/mcp.sock"},
+			wantErr:  true,
+		},
+		{
+			name:     "stdio upstream",
+			upstream: upstream{Name: "files", Transport: TransportStdio, Command: "mcp-files", Socket: "/tmp/sqlite-mcp/mcp.sock"},
+			wantErr:  true,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			d := document{
+				Node:      Node{Hostname: "tailgate", Port: 443},
+				Upstreams: []upstream{tc.upstream},
+			}
+			cfg, err := d.parse()
+			if (err != nil) != tc.wantErr {
+				t.Fatalf("parse error = %v, wantErr %v", err, tc.wantErr)
+			}
+			if err == nil && cfg.Upstreams[0].Socket != tc.upstream.Socket {
+				t.Errorf("Socket = %q, want %q", cfg.Upstreams[0].Socket, tc.upstream.Socket)
 			}
 		})
 	}

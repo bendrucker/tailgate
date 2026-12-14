@@ -6,6 +6,7 @@ tailgate is an internet-facing authorization boundary. A validation gap in its r
 
 - **The internet reaches tailgate through Funnel.** The Funnel edge relays encrypted TCP and TLS terminates inside tailgate. A Funnel connection carries no tailnet identity, since its remote address is the Tailscale ingress relay, so the bearer token is the only identity signal an MCP request has.
 - **tailgate is the sole issuer.** It mints opaque tokens and verifies them by looking up their digest, so nothing is signed and no dependency parses a credential. The only secret it keeps is the key that protects persisted grants, in the macOS keychain. A client identifies itself with a [Client ID Metadata Document](https://datatracker.ietf.org/doc/draft-ietf-oauth-client-id-metadata-document/) at an HTTPS URL. The redirect URIs that document lists, together with PKCE, are what bind an authorization code to the client.
+- **A Unix-socket upstream is authenticated by the filesystem.** tailgate dials whatever listens at the configured path, so the socket's directory must admit only the server's user. The server can authenticate tailgate in return by its code signature. See [Unix-Socket Upstreams](deploying.md#unix-socket-upstreams).
 - **Upstreams are trusted with request bodies, never with credentials.** stdio upstreams are third-party code running as tailgate's user. Their children inherit tailgate's environment scrubbed of the tailnet auth key.
 - **Authorization happens on the tailnet.** `/authorize` answers only a connection from a tailnet peer, whose address the node resolves to a user. A Funnel connection carries no peer address, because its remote address is the Tailscale ingress relay rather than the person, so a public browser is told to open the link from a tailnet device. The token endpoint and the metadata are public, since a client's backend has no tailnet identity.
 
@@ -19,13 +20,15 @@ Any verification or authorization error denies the request. A policy condition t
 
 `httputil.ReverseProxy` forwards inbound headers by default, so `proxy.StripCredentials` runs twice: the router strips before dispatch and each transport strips again on the way out. It removes `Authorization`, `Proxy-Authorization`, `Forwarded`, and anything prefixed `X-Forwarded-` or `X-Tailgate-`, so nothing an upstream could mistake for tailgate's own assertion about the caller survives. The caller's identity travels in the request context, which no caller can write.
 
+An HTTP upstream with `forward_identity` set receives the caller as `X-Tailgate-Subject`, `X-Tailgate-Email`, and `X-Tailgate-Client-Id`. The transport writes them after its own strip, from the context identity. The values an upstream reads are always tailgate's. The option is off by default because an HTTP upstream may be a third party, and it would otherwise learn every caller's tailnet login name.
+
 ### Audience Binding
 
 Every token carries an [RFC 8707](https://www.rfc-editor.org/rfc/rfc8707) resource audience, compared as an exact string against the requested upstream's canonical URI. Neither side normalizes: the `resource` a client names must equal a configured upstream's canonical URI to the byte, and two spellings of one URI must never pass different checks. The audience, expiry, and subject are checked on every request.
 
 ### Client Identification
 
-A `client_id` must be an HTTPS URL with a path, no userinfo, no fragment, and no dot segments, and the document fetched there must name exactly that URL. Fetching a URL a stranger chose is an egress path off an internet-facing process, so the fetch refuses every address that is not global unicast plus both tailnet ranges after DNS resolution, follows no redirects, caps the body at 16 KiB, and never caches a failure. A document that carries a secret or names a shared-secret authentication method is refused, and so is a token request carrying one.
+A `client_id` must be an HTTPS URL with a path, no userinfo, no fragment, and no dot segments, and the document fetched there must name exactly that URL. Fetching a URL a stranger chose is an egress path off an internet-facing process. Only a connection with a person behind it gets that far, since tailgate identifies the peer before it fetches. The fetch also refuses every address that is not global unicast plus both tailnet ranges after DNS resolution, follows no redirects, caps the body at 16 KiB, and never caches a failure. A document that carries a secret or names a shared-secret authentication method is refused, and so is a token request carrying one.
 
 The `redirect_uri` on an authorization request must exactly match an entry in the document, with the one exception [RFC 8252](https://www.rfc-editor.org/rfc/rfc8252#section-7.3) requires for a loopback port. The consent page shows the host publishing the document and the host the code will be sent to, because a hosted client naming a `localhost` redirect is the impersonation the draft warns about.
 
@@ -80,6 +83,7 @@ That error message names which validation the request failed. Each refusal at `4
 - Every authorization decision is logged, denials at warn so a warn-filtered operator still sees every rejected caller. Claims are never logged.
 - `WWW-Authenticate` challenge values are sanitized to printable ASCII with quotes and backslashes escaped. A rejected request cannot smuggle header-splitting bytes into the response.
 - `/authorize` and `/token` cap form bodies at 64 KiB and answer with `Cache-Control: no-store`. The log records the client, subject, and resource of each grant and never a code or token.
+- `log_level: "trace"` records request header values, but `Authorization`, `Proxy-Authorization`, and `Cookie` values appear only as a scheme or cookie name plus a 12-digit SHA-256 fingerprint, enough to tell tokens apart and nothing more. Any other header is logged as sent, so a client that puts a secret in a header of its own exposes it at trace. `debug` records header names only.
 
 ## Known Limitations
 

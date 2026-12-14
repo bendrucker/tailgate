@@ -16,6 +16,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/go-cmp/cmp"
+
+	"github.com/bendrucker/tailgate/internal/auth"
 	"github.com/bendrucker/tailgate/internal/proxy"
 )
 
@@ -744,6 +747,78 @@ func TestUpstreamResponseHeadersAreFiltered(t *testing.T) {
 			}
 			if !tc.stripped && got != tc.value {
 				t.Fatalf("%s = %q, want %q", tc.header, got, tc.value)
+			}
+		})
+	}
+}
+
+func TestIdentityHeaders(t *testing.T) {
+	caller := auth.Identity{
+		Subject: "12345",
+		Email:   "person@example.com",
+		Claims:  map[string]any{"client_id": "https://client.example/metadata.json"},
+	}
+	for _, tc := range []struct {
+		name     string
+		options  []Option
+		identity *auth.Identity
+		want     http.Header
+	}{
+		{
+			name:     "forwarded for an authorized caller",
+			options:  []Option{ForwardIdentity()},
+			identity: &caller,
+			want: http.Header{
+				SubjectHeader:  {"12345"},
+				EmailHeader:    {"person@example.com"},
+				ClientIDHeader: {"https://client.example/metadata.json"},
+			},
+		},
+		{
+			name:     "withheld when the upstream is not opted in",
+			identity: &caller,
+			want:     http.Header{},
+		},
+		{
+			name:    "absent without an identity in context",
+			options: []Option{ForwardIdentity()},
+			want:    http.Header{},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			seen := make(chan http.Header, 1)
+			origin := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				got := http.Header{}
+				for name, values := range r.Header {
+					if strings.HasPrefix(name, proxy.IdentityHeaderPrefix) {
+						got[name] = values
+					}
+				}
+				seen <- got
+				w.WriteHeader(http.StatusAccepted)
+			}))
+			defer origin.Close()
+
+			target, err := url.Parse(origin.URL)
+			if err != nil {
+				t.Fatalf("parse: %v", err)
+			}
+			transport := New(target, slog.New(slog.NewTextHandler(io.Discard, nil)), tc.options...)
+			defer transport.Close()
+			gateway := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if tc.identity != nil {
+					r = r.WithContext(auth.WithIdentity(r.Context(), *tc.identity))
+				}
+				transport.ServeHTTP(w, r)
+			}))
+			defer gateway.Close()
+
+			// postMessage sends a forged subject header, which must never
+			// reach the upstream in place of the verified one.
+			resp := postMessage(t, gateway.Client(), gateway.URL, "", `{"jsonrpc":"2.0","method":"notifications/initialized"}`)
+			resp.Body.Close()
+			if diff := cmp.Diff(tc.want, <-seen); diff != "" {
+				t.Errorf("identity headers mismatch (-want +got):\n%s", diff)
 			}
 		})
 	}

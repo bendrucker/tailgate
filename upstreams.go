@@ -37,9 +37,16 @@ func upstreamRoute(cfg config.Upstream, logger *slog.Logger, auditor *audit.Logg
 
 	switch cfg.Transport {
 	case config.TransportHTTP:
+		var options []httptransport.Option
+		if cfg.ForwardIdentity {
+			options = append(options, httptransport.ForwardIdentity())
+		}
+		if cfg.Socket != "" {
+			options = append(options, httptransport.Socket(cfg.Socket))
+		}
 		return router.Upstream{
 			Name:      cfg.Name,
-			Transport: httptransport.New(cfg.URL, logger),
+			Transport: httptransport.New(cfg.URL, logger, options...),
 		}, nil
 
 	case config.TransportStdio:

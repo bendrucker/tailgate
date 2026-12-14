@@ -49,6 +49,14 @@ tailgate reads a [HuJSON](https://github.com/tailscale/hujson) file, the same fo
   "upstreams": [
     { "name": "github", "transport": "http", "url": "http://127.0.0.1:9000/mcp" },
     {
+      // The server checks each connection's peer against tailgate's designated
+      // requirement: identifier "dev.bendrucker.tailgate" and certificate leaf = H"<SHA-1>"
+      "name": "sqlite",
+      "transport": "http",
+      "url": "http://sqlite/mcp",
+      "socket": "/Users/you/.local/state/sqlite-mcp/mcp.sock",
+    },
+    {
       "name": "files",
       "transport": "stdio",
       "command": "npx",
@@ -64,7 +72,7 @@ tailgate reads a [HuJSON](https://github.com/tailscale/hujson) file, the same fo
 }
 ```
 
-`node.port` must be a port Funnel supports: 443, 8443, or 10000. An upstream's `name` is both its path segment and its OAuth audience, so a token minted for `/mcp/github` cannot be replayed against `/mcp/files`. The struct in [`internal/config/config.go`](internal/config/config.go) is the schema for everything else.
+`node.port` must be a port Funnel supports: 443, 8443, or 10000. An upstream's `name` is both its path segment and its OAuth audience, so a token minted for `/mcp/github` cannot be replayed against `/mcp/files`. An HTTP upstream with a `socket` is dialed over that Unix-domain socket, and its `url` supplies only the request path and `Host` header. See [Unix-Socket Upstreams](docs/deploying.md#unix-socket-upstreams). An HTTP upstream with `"forward_identity": true` receives the caller's subject, email, and client ID in `X-Tailgate-` headers. See [Credential Stripping](docs/security.md#credential-stripping). The struct in [`internal/config/config.go`](internal/config/config.go) is the schema for everything else.
 
 ## Development
 
