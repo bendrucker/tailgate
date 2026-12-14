@@ -47,7 +47,7 @@ func (s *Server) serveGrants(w http.ResponseWriter, r *http.Request) {
 	}
 	identity, err := s.identifyPeer(r, peer)
 	if err != nil {
-		s.renderError(w, http.StatusForbidden, "Not identified", "tailgate could not tell who is asking: "+err.Error()+".")
+		s.renderFailure(w, http.StatusForbidden, "Not identified", "tailgate could not tell who is asking.", err)
 		return
 	}
 	if r.Method == http.MethodPost {
@@ -93,7 +93,7 @@ func (s *Server) serveRevoke(w http.ResponseWriter, r *http.Request, identity au
 	}
 	if err := s.tokens.RevokeGrant(id); err != nil {
 		s.logger.Error("grant revoked by its person, but the revocation was not saved", "client_id", grants[i].ClientID, "resource", grants[i].Resource, "sub", identity.Subject, "err", err)
-		s.renderError(w, http.StatusInternalServerError, "Revoked, but not saved", "The grant no longer works, but tailgate could not save the revocation: "+err.Error()+".")
+		s.renderFailure(w, http.StatusInternalServerError, "Revoked, but not saved", "The grant no longer works, but tailgate could not save the revocation.", err)
 		return
 	}
 	s.logger.Info("grant revoked by its person", "client_id", grants[i].ClientID, "resource", grants[i].Resource, "sub", identity.Subject)

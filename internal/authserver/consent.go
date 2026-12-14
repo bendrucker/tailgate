@@ -8,6 +8,7 @@ import (
 	"html/template"
 	"net/http"
 	"strconv"
+	"unicode/utf8"
 )
 
 //go:embed consent.html
@@ -27,9 +28,19 @@ var consentScriptPolicy = func() string {
 
 const basePolicy = "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'"
 
-// pages holds the consent page and the error page. Both are rendered with
+// pages holds the consent, grants and error pages. All are rendered with
 // html/template, so every value the request supplied is escaped.
-var pages = template.Must(template.New("pages").Parse(pagesHTML))
+var pages = template.Must(template.New("pages").Funcs(template.FuncMap{"initial": initial}).Parse(pagesHTML))
+
+// initial is the first character of s, for the client's monogram. Slicing
+// the string by byte would cut a multibyte character in half.
+func initial(s string) string {
+	r, size := utf8.DecodeRuneInString(s)
+	if r == utf8.RuneError {
+		return ""
+	}
+	return s[:size]
+}
 
 // consentPage is what the person sees before deciding. The client is shown by
 // the name its document claims and by the host that published the document,
@@ -53,9 +64,12 @@ type consentPage struct {
 	Script   template.JS
 }
 
+// errorPage says what went wrong in Detail. Technical, when set, is the
+// underlying error, shown folded away for whoever is debugging.
 type errorPage struct {
-	Title  string
-	Detail string
+	Title     string
+	Detail    string
+	Technical string
 }
 
 func (s *Server) renderConsent(w http.ResponseWriter, page consentPage) {
@@ -65,6 +79,12 @@ func (s *Server) renderConsent(w http.ResponseWriter, page consentPage) {
 
 func (s *Server) renderError(w http.ResponseWriter, status int, title, detail string) {
 	s.renderPage(w, status, "error", errorPage{Title: title, Detail: detail}, "")
+}
+
+// renderFailure is renderError for a failure with an underlying error,
+// which the page keeps out of the detail sentence.
+func (s *Server) renderFailure(w http.ResponseWriter, status int, title, detail string, err error) {
+	s.renderPage(w, status, "error", errorPage{Title: title, Detail: detail, Technical: err.Error()}, "")
 }
 
 // renderNotOnTailnet answers a browser that reached /authorize over

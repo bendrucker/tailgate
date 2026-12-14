@@ -51,7 +51,7 @@ func TestGrantsListAndRevoke(t *testing.T) {
 		t.Fatalf("listed grants = %v, want one", ids)
 	}
 	page := f.get(GrantsPath, nil, true).Body.String()
-	for _, want := range []string{"Clients with access in your name", "127.0.0.1", ">docs<", "You, you@example.com"} {
+	for _, want := range []string{"Connected clients", "127.0.0.1", ">docs<", "You, you@example.com"} {
 		if !strings.Contains(page, want) {
 			t.Errorf("grants page lacks %q:\n%s", want, page)
 		}

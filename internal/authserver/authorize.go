@@ -83,7 +83,7 @@ func (s *Server) serveConsent(w http.ResponseWriter, r *http.Request) {
 	}
 	identity, err := s.identifyPeer(r, peer)
 	if err != nil {
-		s.renderError(w, http.StatusForbidden, "Not identified", "tailgate could not tell who is asking: "+err.Error()+".")
+		s.renderFailure(w, http.StatusForbidden, "Not identified", "tailgate could not tell who is asking.", err)
 		return
 	}
 	client, err := s.clients.Fetch(r.Context(), clientID)
@@ -101,7 +101,7 @@ func (s *Server) serveConsent(w http.ResponseWriter, r *http.Request) {
 	}
 	redirectURL, err := url.Parse(redirectURI)
 	if err != nil {
-		s.renderError(w, http.StatusBadRequest, "Redirect not registered", err.Error())
+		s.renderFailure(w, http.StatusBadRequest, "Redirect not registered", "The redirect address could not be read, so tailgate will not send an authorization code to it.", err)
 		return
 	}
 
