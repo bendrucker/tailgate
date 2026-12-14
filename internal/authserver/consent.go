@@ -9,6 +9,8 @@ import (
 	"net/http"
 	"strconv"
 	"unicode/utf8"
+
+	"github.com/bendrucker/tailgate/internal/auth"
 )
 
 //go:embed consent.html
@@ -61,7 +63,27 @@ type consentPage struct {
 	// the person's first passkey.
 	Ceremony string
 	Enroll   bool
+	// Existing are the person's live grants for this client and upstream,
+	// one of which the approval may replace.
+	Existing []existingGrant
 	Script   template.JS
+}
+
+// existingGrant is a grant the consent page offers to replace, told apart by
+// when it was approved and last refreshed, since every account of a hosted
+// client looks the same otherwise.
+type existingGrant struct {
+	ID        string
+	Approved  string
+	Refreshed string
+}
+
+func existingRows(grants []auth.GrantInfo) []existingGrant {
+	rows := make([]existingGrant, 0, len(grants))
+	for _, g := range grants {
+		rows = append(rows, existingGrant{ID: g.ID, Approved: formatTime(g.Approved), Refreshed: formatTime(g.Refreshed)})
+	}
+	return rows
 }
 
 // errorPage says what went wrong in Detail. Technical, when set, is the

@@ -31,6 +31,9 @@ type pendingAuthorization struct {
 	subject     string
 	// passkey is the ceremony the page started, which the approval answers.
 	passkey passkeyCeremony
+	// replaceable are the person's live grants for this client and upstream
+	// that the page offered to replace.
+	replaceable []string
 }
 
 // authorizationCode is an approved grant waiting to be redeemed.
@@ -38,6 +41,9 @@ type authorizationCode struct {
 	grant       auth.Grant
 	redirectURI string
 	challenge   string
+	// replaces is the grant the person chose to replace, revoked once the
+	// code is redeemed, or empty to keep every earlier grant.
+	replaces string
 }
 
 func (s *Server) serveAuthorize(w http.ResponseWriter, r *http.Request) {
@@ -134,6 +140,7 @@ func (s *Server) serveConsent(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	existing := s.existingGrants(identity.Subject, clientID, resourceURL)
 	handle, ok := s.pending.put(pendingAuthorization{
 		clientID:    clientID,
 		redirectURI: redirectURI,
@@ -144,6 +151,7 @@ func (s *Server) serveConsent(w http.ResponseWriter, r *http.Request) {
 		resource:    resourceURL,
 		subject:     identity.Subject,
 		passkey:     passkey,
+		replaceable: grantIDs(existing),
 	})
 	if !ok {
 		redirectError(w, r, redirectURI, state, "temporarily_unavailable", "too many authorization requests are waiting on a decision")
@@ -163,6 +171,7 @@ func (s *Server) serveConsent(w http.ResponseWriter, r *http.Request) {
 		PersonName:   displayName(identity),
 		Ceremony:     string(options),
 		Enroll:       passkey.enroll,
+		Existing:     existingRows(existing),
 	})
 }
 
@@ -202,6 +211,12 @@ func (s *Server) serveDecision(w http.ResponseWriter, r *http.Request) {
 		redirectError(w, r, pending.redirectURI, pending.state, "access_denied", "the person declined the request")
 		return
 	}
+	replaces, ok := pending.replacement(r.PostForm.Get("replace"))
+	if !ok {
+		s.logger.Warn("refusing an approval that names a grant the page did not offer", "client_id", pending.clientID, "sub", identity.Subject)
+		redirectError(w, r, pending.redirectURI, pending.state, "access_denied", "the consent form named a grant to replace that it did not offer")
+		return
+	}
 
 	if err := s.finishPasskey(identity, pending.passkey, r.PostForm.Get("credential")); err != nil {
 		s.logger.Warn("refusing an approval the person's passkey did not sign", "client_id", pending.clientID, "sub", identity.Subject, "enroll", pending.passkey.enroll, "err", err)
@@ -221,19 +236,57 @@ func (s *Server) serveDecision(w http.ResponseWriter, r *http.Request) {
 		},
 		redirectURI: pending.redirectURI,
 		challenge:   pending.challenge,
+		replaces:    replaces,
 	})
 	if !ok {
 		redirectError(w, r, pending.redirectURI, pending.state, "temporarily_unavailable", "too many authorization codes are waiting to be redeemed")
 		return
 	}
 
-	s.logger.Info("authorization approved", "client_id", pending.clientID, "upstream", pending.upstream, "sub", identity.Subject)
+	s.logger.Info("authorization approved", "client_id", pending.clientID, "upstream", pending.upstream, "sub", identity.Subject, "replaces", replaces != "")
 	params := url.Values{"code": {code}}
 	if pending.state != "" {
 		params.Set("state", pending.state)
 	}
 	redirectWith(w, r, pending.redirectURI, params)
 }
+
+// existingGrants are the person's live grants for the client and upstream a
+// consent page is for. A hosted client sends nothing that tells one of its
+// accounts from another, and every account shares the client's ID, so the
+// person is the one who knows which of these the new approval replaces.
+func (s *Server) existingGrants(subject, clientID, resourceURL string) []auth.GrantInfo {
+	return slices.DeleteFunc(s.tokens.Grants(subject), func(g auth.GrantInfo) bool {
+		return g.ClientID != clientID || g.Resource != resourceURL
+	})
+}
+
+func grantIDs(grants []auth.GrantInfo) []string {
+	ids := make([]string, 0, len(grants))
+	for _, g := range grants {
+		ids = append(ids, g.ID)
+	}
+	return ids
+}
+
+// replacement reads the consent form's choice of grant to replace. "new"
+// keeps every earlier grant, and so does a form that names none, which is
+// what a page with nothing to replace sends. Any other value must be a grant
+// the page offered.
+func (p pendingAuthorization) replacement(choice string) (string, bool) {
+	switch {
+	case choice == "" || choice == keepGrants:
+		return "", true
+	case slices.Contains(p.replaceable, choice):
+		return choice, true
+	default:
+		return "", false
+	}
+}
+
+// keepGrants is the consent form's value for adding a grant beside the
+// person's earlier ones.
+const keepGrants = "new"
 
 // identifyPeer resolves the connection's tailnet peer to a person. The error
 // is safe to show the client: it names the category of refusal and nothing
