@@ -145,7 +145,7 @@ func (s *Server) refresh(w http.ResponseWriter, form url.Values, clientID string
 		return
 	case err != nil:
 		if errors.Is(err, auth.ErrRefreshTokenLeaked) {
-			s.logger.Warn("refresh token leaked, revoking the tokens its grant issued", "client_id", logValue(clientID), "err", err)
+			s.logger.Warn("refresh token leaked, revoking the tokens its grant issued", "client_id", logValue(clientID), "err", logError(err))
 		}
 		s.writeOAuthError(w, http.StatusBadRequest, "invalid_grant", "the refresh token is unknown, expired, already used, or belongs to another client")
 		return
@@ -157,7 +157,7 @@ func (s *Server) refresh(w http.ResponseWriter, form url.Values, clientID string
 
 	issued, err := s.tokens.Issue(grant)
 	if err != nil {
-		s.logger.Warn("refusing a refresh that raced its grant's revocation", "client_id", logValue(clientID), "err", err)
+		s.logger.Warn("refusing a refresh that raced its grant's revocation", "client_id", logValue(clientID), "err", logError(err))
 		s.writeOAuthError(w, http.StatusBadRequest, "invalid_grant", "the refresh token is unknown, expired, already used, or belongs to another client")
 		return
 	}

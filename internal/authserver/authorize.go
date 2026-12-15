@@ -79,7 +79,7 @@ func (s *Server) serveConsent(w http.ResponseWriter, r *http.Request) {
 	clientID := query.Get("client_id")
 	clientURL, err := cimd.ParseClientID(clientID)
 	if err != nil {
-		s.logger.Warn("refusing authorization request", "client_id", logValue(clientID), "err", err)
+		s.logger.Warn("refusing authorization request", "client_id", logValue(clientID), "err", logError(err))
 		s.renderError(w, http.StatusBadRequest, "Unknown client", "The client_id is not a client metadata document URL, so tailgate cannot tell which application is asking.")
 		return
 	}
@@ -90,7 +90,7 @@ func (s *Server) serveConsent(w http.ResponseWriter, r *http.Request) {
 	}
 	client, err := s.clients.Fetch(r.Context(), clientID)
 	if err != nil {
-		s.logger.Warn("refusing authorization request", "client_id", logValue(clientID), "err", err)
+		s.logger.Warn("refusing authorization request", "client_id", logValue(clientID), "err", logError(err))
 		s.renderError(w, http.StatusBadRequest, "Unknown client", "tailgate could not load a valid client metadata document from the client_id URL, so it cannot tell which application is asking.")
 		return
 	}
@@ -218,7 +218,7 @@ func (s *Server) serveDecision(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if err := s.finishPasskey(identity, pending.passkey, r.PostForm.Get("credential")); err != nil {
-		s.logger.Warn("refusing an approval the person's passkey did not sign", "client_id", logValue(pending.clientID), "sub", identity.Subject, "enroll", pending.passkey.enroll, "err", err)
+		s.logger.Warn("refusing an approval the person's passkey did not sign", "client_id", logValue(pending.clientID), "sub", identity.Subject, "enroll", pending.passkey.enroll, "err", logError(err))
 		redirectError(w, r, pending.redirectURI, pending.state, "access_denied", "the approval was not confirmed with the person's passkey")
 		return
 	}
@@ -301,12 +301,12 @@ const keepGrants = "new"
 func (s *Server) identifyPeer(r *http.Request, peer netip.AddrPort) (auth.Identity, error) {
 	who, err := s.identify(r.Context(), peer)
 	if err != nil {
-		s.logger.Warn("could not identify the authorizing person", "peer", peer, "err", err)
+		s.logger.Warn("could not identify the authorizing person", "peer", peer, "err", logError(err))
 		return auth.Identity{}, errors.New("the person authorizing could not be identified on the tailnet")
 	}
 	identity, err := identityOf(who)
 	if err != nil {
-		s.logger.Warn("refusing the authorizing peer", "peer", peer, "err", err)
+		s.logger.Warn("refusing the authorizing peer", "peer", peer, "err", logError(err))
 		return auth.Identity{}, err
 	}
 	return identity, nil

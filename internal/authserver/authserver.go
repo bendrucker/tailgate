@@ -298,3 +298,10 @@ func noStore(h http.Header) {
 func logValue(s string) string {
 	return strings.ReplaceAll(strings.ReplaceAll(s, "\n", ""), "\r", "")
 }
+
+// logError is logValue for an error that may quote what the client sent,
+// such as a client_id that failed to fetch or a passkey response that did not
+// verify.
+func logError(err error) string {
+	return logValue(err.Error())
+}
