@@ -79,7 +79,7 @@ func (s *Server) serveConsent(w http.ResponseWriter, r *http.Request) {
 	clientID := query.Get("client_id")
 	clientURL, err := cimd.ParseClientID(clientID)
 	if err != nil {
-		s.logger.Warn("refusing authorization request", "client_id", clientID, "err", err)
+		s.logger.Warn("refusing authorization request", "client_id", logValue(clientID), "err", err)
 		s.renderError(w, http.StatusBadRequest, "Unknown client", "The client_id is not a client metadata document URL, so tailgate cannot tell which application is asking.")
 		return
 	}
@@ -90,14 +90,14 @@ func (s *Server) serveConsent(w http.ResponseWriter, r *http.Request) {
 	}
 	client, err := s.clients.Fetch(r.Context(), clientID)
 	if err != nil {
-		s.logger.Warn("refusing authorization request", "client_id", clientID, "err", err)
+		s.logger.Warn("refusing authorization request", "client_id", logValue(clientID), "err", err)
 		s.renderError(w, http.StatusBadRequest, "Unknown client", "tailgate could not load a valid client metadata document from the client_id URL, so it cannot tell which application is asking.")
 		return
 	}
 
 	redirectURI, ok := resolveRedirectURI(query.Get("redirect_uri"), client.RedirectURIs)
 	if !ok {
-		s.logger.Warn("refusing authorization request", "client_id", clientID, "err", "redirect_uri is not registered in the client metadata document")
+		s.logger.Warn("refusing authorization request", "client_id", logValue(clientID), "err", "redirect_uri is not registered in the client metadata document")
 		s.renderError(w, http.StatusBadRequest, "Redirect not registered", "The redirect_uri is not one the client's metadata document registers, so tailgate will not send an authorization code there.")
 		return
 	}
@@ -124,7 +124,7 @@ func (s *Server) serveConsent(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if decision := s.allows(identity, clientID, resourceURL, upstream); !decision.Allow {
-		s.logger.Warn("refusing consent no policy would honor", "client_id", clientID, "upstream", upstream, "sub", identity.Subject, "reason", decision.Reason)
+		s.logger.Warn("refusing consent no policy would honor", "client_id", logValue(clientID), "upstream", logValue(upstream), "sub", identity.Subject, "reason", decision.Reason)
 		s.renderError(w, http.StatusForbidden, "No access to "+upstream, "No policy rule lets you reach "+upstream+" through this client, so tailgate will not issue a token for it. A rule for "+upstream+" in tailgate's config grants access.")
 		return
 	}
@@ -196,29 +196,29 @@ func (s *Server) serveDecision(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if identity.Subject != pending.subject {
-		s.logger.Warn("refusing consent from a different person", "client_id", pending.clientID, "sub", identity.Subject, "expected", pending.subject)
+		s.logger.Warn("refusing consent from a different person", "client_id", logValue(pending.clientID), "sub", identity.Subject, "expected", pending.subject)
 		redirectError(w, r, pending.redirectURI, pending.state, "access_denied", "the consent page was answered by a different person than it was shown to")
 		return
 	}
 	if r.PostForm.Get("decision") != "approve" {
-		s.logger.Info("authorization declined", "client_id", pending.clientID, "upstream", pending.upstream, "sub", identity.Subject)
+		s.logger.Info("authorization declined", "client_id", logValue(pending.clientID), "upstream", logValue(pending.upstream), "sub", identity.Subject)
 		redirectError(w, r, pending.redirectURI, pending.state, "access_denied", "the person declined the request")
 		return
 	}
 	if decision := s.allows(identity, pending.clientID, pending.resource, pending.upstream); !decision.Allow {
-		s.logger.Warn("refusing an approval no policy would honor", "client_id", pending.clientID, "upstream", pending.upstream, "sub", identity.Subject, "reason", decision.Reason)
+		s.logger.Warn("refusing an approval no policy would honor", "client_id", logValue(pending.clientID), "upstream", logValue(pending.upstream), "sub", identity.Subject, "reason", decision.Reason)
 		redirectError(w, r, pending.redirectURI, pending.state, "access_denied", "no policy rule lets the person reach this resource")
 		return
 	}
 	replaces, ok := pending.replacement(r.PostForm.Get("replace"))
 	if !ok {
-		s.logger.Warn("refusing an approval that names a grant the page did not offer", "client_id", pending.clientID, "sub", identity.Subject)
+		s.logger.Warn("refusing an approval that names a grant the page did not offer", "client_id", logValue(pending.clientID), "sub", identity.Subject)
 		redirectError(w, r, pending.redirectURI, pending.state, "access_denied", "the consent form named a grant to replace that it did not offer")
 		return
 	}
 
 	if err := s.finishPasskey(identity, pending.passkey, r.PostForm.Get("credential")); err != nil {
-		s.logger.Warn("refusing an approval the person's passkey did not sign", "client_id", pending.clientID, "sub", identity.Subject, "enroll", pending.passkey.enroll, "err", err)
+		s.logger.Warn("refusing an approval the person's passkey did not sign", "client_id", logValue(pending.clientID), "sub", identity.Subject, "enroll", pending.passkey.enroll, "err", err)
 		redirectError(w, r, pending.redirectURI, pending.state, "access_denied", "the approval was not confirmed with the person's passkey")
 		return
 	}
@@ -241,7 +241,7 @@ func (s *Server) serveDecision(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	s.logger.Info("authorization approved", "client_id", pending.clientID, "upstream", pending.upstream, "sub", identity.Subject, "replaces", replaces != "")
+	s.logger.Info("authorization approved", "client_id", logValue(pending.clientID), "upstream", logValue(pending.upstream), "sub", identity.Subject, "replaces", replaces != "")
 	params := url.Values{"code": {code}}
 	if pending.state != "" {
 		params.Set("state", pending.state)

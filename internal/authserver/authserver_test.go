@@ -1391,3 +1391,10 @@ func TestTableBoundsAndExpiry(t *testing.T) {
 		t.Error("take returned an unknown handle")
 	}
 }
+
+func TestLogValueKeepsOneLine(t *testing.T) {
+	got := logValue("https://client.example.com/a\r\n{\"level\":\"INFO\",\"msg\":\"forged\"}")
+	if want := `https://client.example.com/a{"level":"INFO","msg":"forged"}`; got != want {
+		t.Errorf("logValue = %q, want %q", got, want)
+	}
+}

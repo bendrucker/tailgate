@@ -64,9 +64,9 @@ func (s *Server) redeemCode(w http.ResponseWriter, form url.Values, clientID str
 	entry, ok := s.codes.take(code)
 	if !ok {
 		if grant, replayed := s.redeemed.take(code); replayed {
-			s.logger.Warn("authorization code replayed, revoking the tokens it issued", "client_id", clientID)
+			s.logger.Warn("authorization code replayed, revoking the tokens it issued", "client_id", logValue(clientID))
 			if err := s.tokens.RevokeGrant(grant); err != nil {
-				s.logger.Error("revocation of a replayed code's tokens was not saved", "client_id", clientID, "err", err)
+				s.logger.Error("revocation of a replayed code's tokens was not saved", "client_id", logValue(clientID), "err", err)
 			}
 		}
 		s.writeOAuthError(w, http.StatusBadRequest, "invalid_grant", "the authorization code is unknown, expired, or already redeemed")
@@ -93,9 +93,9 @@ func (s *Server) redeemCode(w http.ResponseWriter, form url.Values, clientID str
 		return
 	}
 	if !s.redeemed.set(code, issued.GrantID()) {
-		s.logger.Warn("redeemed code table is full, so a replay of this code cannot revoke its tokens", "client_id", clientID)
+		s.logger.Warn("redeemed code table is full, so a replay of this code cannot revoke its tokens", "client_id", logValue(clientID))
 	}
-	s.logger.Info("issued tokens", "client_id", clientID, "sub", entry.grant.Identity.Subject, "resource", entry.grant.Resource)
+	s.logger.Info("issued tokens", "client_id", logValue(clientID), "sub", entry.grant.Identity.Subject, "resource", logValue(entry.grant.Resource))
 	if entry.replaces != "" {
 		s.replaceGrant(entry)
 	}
@@ -108,7 +108,7 @@ func (s *Server) redeemCode(w http.ResponseWriter, form url.Values, clientID str
 // revocation that fails to save is logged rather than refused: it holds in
 // memory, and the failed write removed the file a restart would read.
 func (s *Server) replaceGrant(entry authorizationCode) {
-	attrs := []any{"client_id", entry.grant.ClientID, "sub", entry.grant.Identity.Subject, "resource", entry.grant.Resource}
+	attrs := []any{"client_id", logValue(entry.grant.ClientID), "sub", entry.grant.Identity.Subject, "resource", logValue(entry.grant.Resource)}
 	if err := s.tokens.RevokeGrant(entry.replaces); err != nil {
 		s.logger.Error("replaced grant revoked, but the revocation was not saved", append(attrs, "err", err)...)
 		return
@@ -145,23 +145,23 @@ func (s *Server) refresh(w http.ResponseWriter, form url.Values, clientID string
 		return
 	case err != nil:
 		if errors.Is(err, auth.ErrRefreshTokenLeaked) {
-			s.logger.Warn("refresh token leaked, revoking the tokens its grant issued", "client_id", clientID, "err", err)
+			s.logger.Warn("refresh token leaked, revoking the tokens its grant issued", "client_id", logValue(clientID), "err", err)
 		}
 		s.writeOAuthError(w, http.StatusBadRequest, "invalid_grant", "the refresh token is unknown, expired, already used, or belongs to another client")
 		return
 	}
 	if redemption.Untracked {
-		s.logger.Warn("consumed refresh token table is full, so a reuse of this token cannot revoke its grant", "client_id", clientID)
+		s.logger.Warn("consumed refresh token table is full, so a reuse of this token cannot revoke its grant", "client_id", logValue(clientID))
 	}
 	grant := redemption.Grant
 
 	issued, err := s.tokens.Issue(grant)
 	if err != nil {
-		s.logger.Warn("refusing a refresh that raced its grant's revocation", "client_id", clientID, "err", err)
+		s.logger.Warn("refusing a refresh that raced its grant's revocation", "client_id", logValue(clientID), "err", err)
 		s.writeOAuthError(w, http.StatusBadRequest, "invalid_grant", "the refresh token is unknown, expired, already used, or belongs to another client")
 		return
 	}
-	s.logger.Info("refreshed tokens", "client_id", clientID, "sub", grant.Identity.Subject, "resource", grant.Resource)
+	s.logger.Info("refreshed tokens", "client_id", logValue(clientID), "sub", grant.Identity.Subject, "resource", logValue(grant.Resource))
 	s.writeTokens(w, issued)
 }
 

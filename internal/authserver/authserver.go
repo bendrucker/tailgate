@@ -290,3 +290,11 @@ func noStore(h http.Header) {
 	h.Set("Cache-Control", "no-store")
 	h.Set("Pragma", "no-cache")
 }
+
+// logValue strips line breaks from a value a client chose, such as its
+// client_id or the resource it named, before it is logged. tailgate's JSON
+// handler escapes them anyway; stripping keeps the record one readable line
+// under any handler, so no client can make a log entry look like two.
+func logValue(s string) string {
+	return strings.ReplaceAll(strings.ReplaceAll(s, "\n", ""), "\r", "")
+}
