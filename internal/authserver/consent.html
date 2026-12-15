@@ -35,6 +35,12 @@ button[value=approve]{order:2;background:var(--accent);border-color:var(--accent
 button[value=approve]:hover{background:#1d4ed8}
 button:focus-visible,summary:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
 #passkey-status:empty{display:none}
+fieldset{grid-column:1/-1;margin:0;padding:0;border:0;min-width:0}
+legend{font-weight:600;padding:0;margin-bottom:.375rem}
+fieldset label{display:flex;gap:.625rem;align-items:flex-start;padding:.625rem .75rem;border:1px solid var(--line);border-radius:10px;margin-top:.375rem;cursor:pointer}
+fieldset label:has(input:checked){border-color:var(--accent);background:#eff6ff}
+fieldset input{margin:.2rem 0 0;accent-color:var(--accent);flex:none}
+fieldset label small{display:block;font-size:.8125rem;color:var(--muted)}
 .fine{font-size:.75rem;color:var(--muted);margin:1rem .25rem 0;line-height:1.5}
 .fine a{color:inherit}
 .grant{padding:.875rem 0;border-top:1px solid var(--line)}
@@ -74,13 +80,17 @@ p.detail{margin:.5rem 0 0;color:#374151;overflow-wrap:anywhere}
 <form id="consent" class="decide" method="post" action="/authorize" data-ceremony="{{.Ceremony}}">
 <input type="hidden" name="request" value="{{.Request}}">
 <input type="hidden" name="credential" value="">
+{{if .Existing}}<fieldset><legend>{{.ClientName}} already has {{if eq (len .Existing) 1}}a token{{else}}{{len .Existing}} tokens{{end}} for {{.Upstream}}</legend>
+{{range .Existing}}<label><input type="radio" name="replace" value="{{.ID}}" required><span>Replace the one approved {{.Approved}}<small>Last refreshed {{.Refreshed}}</small></span></label>
+{{end}}<label><input type="radio" name="replace" value="new" required><span>Keep {{if eq (len .Existing) 1}}both{{else}}them all{{end}}<small>For another account, or a client that still uses its token</small></span></label>
+</fieldset>{{end}}
 <button type="submit" name="decision" value="approve">Approve</button>
-<button type="submit" name="decision" value="deny">Deny</button>
+<button type="submit" name="decision" value="deny" formnovalidate>Deny</button>
 </form>
 <p class="callout key" id="passkey-status" role="status"></p>
 <noscript><p class="fine">Approving needs JavaScript for the passkey check. Deny works without it.</p></noscript>
 </main>
-<p class="fine">Approving gives {{.ClientName}} a token for {{.Upstream}} in your name. It keeps working until the client stops refreshing it, or you revoke it on <a href="/grants">your grants</a>.</p>
+<p class="fine">Approving gives {{.ClientName}} a token for {{.Upstream}} in your name. It keeps working until the client stops refreshing it, or you revoke it on <a href="/grants">your grants</a>.{{if .Existing}} A token you replace stops working once {{.ClientName}} collects the new one.{{end}}</p>
 </div>
 <script>{{.Script}}</script>
 </body>

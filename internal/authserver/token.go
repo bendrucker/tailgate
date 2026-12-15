@@ -99,7 +99,24 @@ func (s *Server) redeemCode(w http.ResponseWriter, form url.Values, clientID str
 		s.logger.Warn("redeemed code table is full, so a replay of this code cannot revoke its tokens", "client_id", clientID)
 	}
 	s.logger.Info("issued tokens", "client_id", clientID, "sub", entry.grant.Identity.Subject, "resource", entry.grant.Resource)
+	if entry.replaces != "" {
+		s.replaceGrant(entry)
+	}
 	s.writeTokens(w, issued, entry.grant.Scopes)
+}
+
+// replaceGrant revokes the grant the person chose to replace on the consent
+// page. It waits for the redemption so a client that never redeems its code
+// leaves the earlier grant working. The new pair is already issued, so a
+// revocation that fails to save is logged rather than refused: it holds in
+// memory, and the failed write removed the file a restart would read.
+func (s *Server) replaceGrant(entry authorizationCode) {
+	attrs := []any{"client_id", entry.grant.ClientID, "sub", entry.grant.Identity.Subject, "resource", entry.grant.Resource}
+	if err := s.tokens.RevokeGrant(entry.replaces); err != nil {
+		s.logger.Error("replaced grant revoked, but the revocation was not saved", append(attrs, "err", err)...)
+		return
+	}
+	s.logger.Info("replaced grant revoked", attrs...)
 }
 
 // refusal is an OAuth error the token endpoint raises for a refresh request's
