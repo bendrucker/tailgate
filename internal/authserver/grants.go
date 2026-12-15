@@ -92,11 +92,11 @@ func (s *Server) serveRevoke(w http.ResponseWriter, r *http.Request, identity au
 		return
 	}
 	if err := s.tokens.RevokeGrant(id); err != nil {
-		s.logger.Error("grant revoked by its person, but the revocation was not saved", "client_id", grants[i].ClientID, "resource", grants[i].Resource, "sub", identity.Subject, "err", err)
+		s.logger.Error("grant revoked by its person, but the revocation was not saved", "client_id", logValue(grants[i].ClientID), "resource", logValue(grants[i].Resource), "sub", identity.Subject, "err", err)
 		s.renderFailure(w, http.StatusInternalServerError, "Revoked, but not saved", "The grant no longer works, but tailgate could not save the revocation.", err)
 		return
 	}
-	s.logger.Info("grant revoked by its person", "client_id", grants[i].ClientID, "resource", grants[i].Resource, "sub", identity.Subject)
+	s.logger.Info("grant revoked by its person", "client_id", logValue(grants[i].ClientID), "resource", logValue(grants[i].Resource), "sub", identity.Subject)
 	http.Redirect(w, r, GrantsPath, http.StatusSeeOther)
 }
 

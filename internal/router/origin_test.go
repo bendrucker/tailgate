@@ -94,7 +94,6 @@ func (a *recordingAuthServer) ServeHTTP(w http.ResponseWriter, r *http.Request) 
 func TestOriginRefusesDiscoveryBeforeItIsServed(t *testing.T) {
 	facade := &recordingAuthServer{paths: map[string]bool{
 		"/.well-known/oauth-authorization-server": true,
-		"/.well-known/openid-configuration":       true,
 	}}
 	h := newHarness(t, func(o *Options) { o.AuthServer = facade })
 
@@ -103,7 +102,6 @@ func TestOriginRefusesDiscoveryBeforeItIsServed(t *testing.T) {
 		path string
 	}{
 		{name: "authorization server metadata", path: "/.well-known/oauth-authorization-server"},
-		{name: "openid configuration", path: "/.well-known/openid-configuration"},
 		{name: "protected resource metadata", path: h.urls.MetadataPath(httpUpstream)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

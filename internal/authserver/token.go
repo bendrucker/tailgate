@@ -5,9 +5,7 @@ import (
 	"errors"
 	"net/http"
 	"net/url"
-	"slices"
 	"strconv"
-	"strings"
 
 	"github.com/bendrucker/tailgate/internal/auth"
 	"github.com/bendrucker/tailgate/internal/cimd"
@@ -19,7 +17,6 @@ type tokenResponse struct {
 	TokenType    string `json:"token_type"`
 	ExpiresIn    int64  `json:"expires_in"`
 	RefreshToken string `json:"refresh_token"`
-	Scope        string `json:"scope"`
 }
 
 // serveToken redeems an authorization code or a refresh token. Every client
@@ -67,9 +64,9 @@ func (s *Server) redeemCode(w http.ResponseWriter, form url.Values, clientID str
 	entry, ok := s.codes.take(code)
 	if !ok {
 		if grant, replayed := s.redeemed.take(code); replayed {
-			s.logger.Warn("authorization code replayed, revoking the tokens it issued", "client_id", clientID)
+			s.logger.Warn("authorization code replayed, revoking the tokens it issued", "client_id", logValue(clientID))
 			if err := s.tokens.RevokeGrant(grant); err != nil {
-				s.logger.Error("revocation of a replayed code's tokens was not saved", "client_id", clientID, "err", err)
+				s.logger.Error("revocation of a replayed code's tokens was not saved", "client_id", logValue(clientID), "err", err)
 			}
 		}
 		s.writeOAuthError(w, http.StatusBadRequest, "invalid_grant", "the authorization code is unknown, expired, or already redeemed")
@@ -96,13 +93,13 @@ func (s *Server) redeemCode(w http.ResponseWriter, form url.Values, clientID str
 		return
 	}
 	if !s.redeemed.set(code, issued.GrantID()) {
-		s.logger.Warn("redeemed code table is full, so a replay of this code cannot revoke its tokens", "client_id", clientID)
+		s.logger.Warn("redeemed code table is full, so a replay of this code cannot revoke its tokens", "client_id", logValue(clientID))
 	}
-	s.logger.Info("issued tokens", "client_id", clientID, "sub", entry.grant.Identity.Subject, "resource", entry.grant.Resource)
+	s.logger.Info("issued tokens", "client_id", logValue(clientID), "sub", entry.grant.Identity.Subject, "resource", logValue(entry.grant.Resource))
 	if entry.replaces != "" {
 		s.replaceGrant(entry)
 	}
-	s.writeTokens(w, issued, entry.grant.Scopes)
+	s.writeTokens(w, issued)
 }
 
 // replaceGrant revokes the grant the person chose to replace on the consent
@@ -111,7 +108,7 @@ func (s *Server) redeemCode(w http.ResponseWriter, form url.Values, clientID str
 // revocation that fails to save is logged rather than refused: it holds in
 // memory, and the failed write removed the file a restart would read.
 func (s *Server) replaceGrant(entry authorizationCode) {
-	attrs := []any{"client_id", entry.grant.ClientID, "sub", entry.grant.Identity.Subject, "resource", entry.grant.Resource}
+	attrs := []any{"client_id", logValue(entry.grant.ClientID), "sub", entry.grant.Identity.Subject, "resource", logValue(entry.grant.Resource)}
 	if err := s.tokens.RevokeGrant(entry.replaces); err != nil {
 		s.logger.Error("replaced grant revoked, but the revocation was not saved", append(attrs, "err", err)...)
 		return
@@ -129,18 +126,13 @@ type refusal struct {
 func (r *refusal) Error() string { return r.code + ": " + r.description }
 
 // refresh rotates a refresh token. The token is single use, and it is consumed
-// only once the request's scope and resource are accepted, so a client that
-// mistyped either keeps its token and can retry. A token presented again after
+// only once the request's resource is accepted, so a client that mistyped it
+// keeps its token and can retry. tailgate has no scopes, so a scope parameter
+// is ignored, as RFC 6749 section 3.3 allows. A token presented again after
 // rotation, or by another client, has leaked, and redeeming it revokes every
 // token its grant produced.
 func (s *Server) refresh(w http.ResponseWriter, form url.Values, clientID string) {
-	requested := strings.Fields(form.Get("scope"))
 	redemption, err := s.tokens.Redeem(form.Get("refresh_token"), clientID, func(grant auth.Grant) error {
-		for _, name := range requested {
-			if !slices.Contains(grant.Scopes, name) {
-				return &refusal{code: "invalid_scope", description: "scope " + strconv.Quote(name) + " was not granted"}
-			}
-		}
 		if form.Has("resource") && form.Get("resource") != grant.Resource {
 			return &refusal{code: "invalid_target", description: "resource does not match the grant"}
 		}
@@ -153,36 +145,32 @@ func (s *Server) refresh(w http.ResponseWriter, form url.Values, clientID string
 		return
 	case err != nil:
 		if errors.Is(err, auth.ErrRefreshTokenLeaked) {
-			s.logger.Warn("refresh token leaked, revoking the tokens its grant issued", "client_id", clientID, "err", err)
+			s.logger.Warn("refresh token leaked, revoking the tokens its grant issued", "client_id", logValue(clientID), "err", logError(err))
 		}
 		s.writeOAuthError(w, http.StatusBadRequest, "invalid_grant", "the refresh token is unknown, expired, already used, or belongs to another client")
 		return
 	}
 	if redemption.Untracked {
-		s.logger.Warn("consumed refresh token table is full, so a reuse of this token cannot revoke its grant", "client_id", clientID)
+		s.logger.Warn("consumed refresh token table is full, so a reuse of this token cannot revoke its grant", "client_id", logValue(clientID))
 	}
 	grant := redemption.Grant
-	if len(requested) > 0 {
-		grant.Scopes = requested
-	}
 
 	issued, err := s.tokens.Issue(grant)
 	if err != nil {
-		s.logger.Warn("refusing a refresh that raced its grant's revocation", "client_id", clientID, "err", err)
+		s.logger.Warn("refusing a refresh that raced its grant's revocation", "client_id", logValue(clientID), "err", logError(err))
 		s.writeOAuthError(w, http.StatusBadRequest, "invalid_grant", "the refresh token is unknown, expired, already used, or belongs to another client")
 		return
 	}
-	s.logger.Info("refreshed tokens", "client_id", clientID, "sub", grant.Identity.Subject, "resource", grant.Resource)
-	s.writeTokens(w, issued, grant.Scopes)
+	s.logger.Info("refreshed tokens", "client_id", logValue(clientID), "sub", grant.Identity.Subject, "resource", logValue(grant.Resource))
+	s.writeTokens(w, issued)
 }
 
-func (s *Server) writeTokens(w http.ResponseWriter, issued auth.Issued, scopes []string) {
+func (s *Server) writeTokens(w http.ResponseWriter, issued auth.Issued) {
 	payload, err := json.Marshal(tokenResponse{
 		AccessToken:  issued.AccessToken,
 		TokenType:    "Bearer",
 		ExpiresIn:    int64(issued.ExpiresIn.Seconds()),
 		RefreshToken: issued.RefreshToken,
-		Scope:        strings.Join(scopes, " "),
 	})
 	if err != nil {
 		s.logger.Error("encoding token response", "err", err)

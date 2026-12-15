@@ -175,7 +175,7 @@ When you already hold a token from the same client for the same upstream, the pa
 
 Approving asks for a passkey, so the browser needs JavaScript and a passkey: iCloud Keychain, a password manager, or a security key. Your first approval creates one for tailgate's hostname, and every approval after it asks for that one. A synced passkey works from your other devices. To start over with a new passkey, delete `tokens.json` from `state_dir` (or the keychain item), which also ends every grant, and approve again. Deny never asks for one.
 
-Policy is allow-only, so an upstream with no rule is reachable by nobody. A `sub` match is your bare decimal Tailscale user ID, and an `email` match is your tailnet login name. A `claim` map matches the rest of what a token carries: `name`, `scope`, `client_id`, and `aud`.
+Policy is allow-only, so an upstream with no rule is reachable by nobody. A `sub` match is your bare decimal Tailscale user ID, and an `email` match is your tailnet login name. A `claim` map matches the rest of what a token carries: `name` (your Tailscale display name), `client_id`, and `aud` (the upstream's canonical URI). A config naming any other claim, or an empty value, is refused. Consent checks the same policy, so a person no rule allows is told so instead of being offered a token.
 
 ## Getting a Token
 
@@ -188,7 +188,7 @@ sequenceDiagram
   participant U as upstream
 
   C->>T: POST /mcp/github, no token
-  T-->>C: 401, WWW-Authenticate names metadata and scopes
+  T-->>C: 401, WWW-Authenticate names the metadata
   C->>T: GET /.well-known/oauth-protected-resource/mcp/github
   T-->>C: authorization server is tailgate's origin
   C->>T: GET /.well-known/oauth-authorization-server

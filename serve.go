@@ -102,6 +102,7 @@ func serve(ctx context.Context, logger *slog.Logger, node tsnetserver.Node, cfg 
 	authServer, err := authserver.New(authserver.Options{
 		Resources:   urls,
 		HasUpstream: routes.HasUpstream,
+		Authorize:   routes.Authorize,
 		Tokens:      tokens,
 		Identify:    node.WhoIs,
 		Clients:     cimd.NewFetcher(cimd.NewClient()),

@@ -53,7 +53,7 @@ func TestRecord(t *testing.T) {
 				Identity: auth.Identity{
 					Subject: "12345",
 					Email:   "user@example.com",
-					Claims:  map[string]any{"scope": "openid email", "username": "user"},
+					Claims:  map[string]any{"name": "User", "client_id": "https://client.example.com/metadata.json"},
 				},
 				Upstream: "files",
 				Allow:    true,
@@ -115,7 +115,7 @@ func TestRecord(t *testing.T) {
 			},
 		},
 		{
-			name: "allow without email scope",
+			name: "allow without an email",
 			decision: auth.Decision{
 				Identity: auth.Identity{Subject: "12345"},
 				Upstream: "notes",

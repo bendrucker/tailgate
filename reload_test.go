@@ -38,6 +38,10 @@ func (s *fakeServed) ServeHTTP(w http.ResponseWriter, _ *http.Request) {
 
 func (s *fakeServed) HasUpstream(name string) bool { return name == s.name }
 
+func (s *fakeServed) Authorize(id auth.Identity, upstream string) auth.Decision {
+	return auth.Decision{Identity: id, Upstream: upstream, Allow: upstream == s.name}
+}
+
 func (s *fakeServed) Shutdown(context.Context) error {
 	s.steps.record(s.name + " shutdown")
 	return s.shutdownErr
@@ -103,6 +107,10 @@ func TestReloadSwapsAndRetires(t *testing.T) {
 	if !routes.HasUpstream("router-1") || routes.HasUpstream("router-2") {
 		t.Error("HasUpstream does not reflect the first router")
 	}
+	caller := auth.Identity{Subject: "1"}
+	if !routes.Authorize(caller, "router-1").Allow || routes.Authorize(caller, "router-2").Allow {
+		t.Error("Authorize does not reflect the first router's policy")
+	}
 
 	if err := routes.Reload(); err != nil {
 		t.Fatalf("Reload: %v", err)
@@ -112,6 +120,9 @@ func TestReloadSwapsAndRetires(t *testing.T) {
 	}
 	if routes.HasUpstream("router-1") || !routes.HasUpstream("router-2") {
 		t.Error("HasUpstream does not reflect the reloaded router")
+	}
+	if routes.Authorize(caller, "router-1").Allow || !routes.Authorize(caller, "router-2").Allow {
+		t.Error("Authorize does not reflect the reloaded router's policy")
 	}
 
 	// The replaced router drains in the background alongside the current
@@ -281,6 +292,7 @@ func realReloader(t *testing.T, path string) (*reloader, *auth.Tokens, *resource
 	authServer, err := authserver.New(authserver.Options{
 		Resources:   urls,
 		HasUpstream: routes.HasUpstream,
+		Authorize:   routes.Authorize,
 		Tokens:      tokens,
 		Identify: func(context.Context, netip.AddrPort) (*apitype.WhoIsResponse, error) {
 			return nil, errors.New("no tailnet in this test")
@@ -361,7 +373,6 @@ func TestReloadKeepsTokens(t *testing.T) {
 		Identity: auth.Identity{Subject: "1", Email: "you@example.ts.net"},
 		ClientID: "https://client.example.com/oauth/client",
 		Resource: urls.ResourceURL(testUpstream),
-		Scopes:   resource.SupportedScopes(),
 	})
 	if err != nil {
 		t.Fatalf("Issue: %v", err)
@@ -413,6 +424,9 @@ func TestReloaderBeforeItStarts(t *testing.T) {
 
 	if routes.HasUpstream(testUpstream) {
 		t.Error("HasUpstream named an upstream before a router was built")
+	}
+	if routes.Authorize(auth.Identity{Subject: "1"}, testUpstream).Allow {
+		t.Error("Authorize allowed a caller before a router was built")
 	}
 	rec := httptest.NewRecorder()
 	routes.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/", nil))

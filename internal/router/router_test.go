@@ -320,7 +320,6 @@ func TestRouteServesMetadataWithoutAuth(t *testing.T) {
 		Resource:               h.urls.ResourceURL(httpUpstream),
 		AuthorizationServers:   []string{testIssuer},
 		BearerMethodsSupported: []string{"header"},
-		ScopesSupported:        []string{"openid", "email"},
 	}
 	if diff := cmp.Diff(want, doc); diff != "" {
 		t.Errorf("metadata mismatch (-want +got):\n%s", diff)

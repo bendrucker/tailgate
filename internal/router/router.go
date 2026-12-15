@@ -105,7 +105,6 @@ const (
 	ReasonNoToken                = "no bearer token presented"
 	ReasonMalformedAuthorization = "malformed Authorization header"
 	ReasonInvalidToken           = "token rejected by the issuer"
-	ReasonInsufficientScope      = "token lacks a required scope"
 	ReasonVerifierUnavailable    = "token verification unavailable"
 	ReasonOriginNotAllowed       = "origin not allowed"
 	ReasonSessionBound           = "session bound to a different identity"
@@ -381,6 +380,12 @@ func (rt *Router) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	rec := newResponseRecorder(w)
 	defer rt.recoverPanic(rec, r)
 	rt.route(rec, r)
+}
+
+// Authorize evaluates the router's policy, so consent can refuse a person
+// that no rule would let reach the upstream before issuing them a token.
+func (rt *Router) Authorize(id auth.Identity, upstream string) auth.Decision {
+	return rt.authorizer.Authorize(id, upstream)
 }
 
 func (rt *Router) HasUpstream(name string) bool {

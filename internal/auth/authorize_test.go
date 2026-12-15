@@ -53,7 +53,7 @@ func TestAuthorize(t *testing.T) {
 			reason:   ReasonMatched,
 		},
 		{
-			name:     "token without the email scope denies an email rule",
+			name:     "identity without an email denies an email rule",
 			identity: Identity{Subject: "54321"},
 			upstream: "github",
 			reason:   ReasonNoMatch,

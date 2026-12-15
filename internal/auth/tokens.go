@@ -12,8 +12,6 @@ import (
 	"strings"
 	"sync"
 	"time"
-
-	"github.com/bendrucker/tailgate/internal/resource"
 )
 
 var (
@@ -21,13 +19,6 @@ var (
 	// expired, or not issued for the requested resource. Handlers map it to
 	// 401 with a WWW-Authenticate challenge.
 	ErrInvalidToken = errors.New("auth: invalid token")
-	// ErrInsufficientScope means the token verified but was not granted a scope
-	// tailgate requires. RFC 6750 section 3.1 answers it with 403: the
-	// credential is good, and re-authenticating under the same grant yields
-	// the same token. It deliberately does not wrap ErrInvalidToken: a
-	// handler that tested for the wrapped sentinel first would answer 401 to
-	// an insufficiently scoped token.
-	ErrInsufficientScope = errors.New("auth: insufficient scope")
 	// ErrUnavailable means verification could not run at all: the caller's
 	// token may be fine, tailgate just cannot prove it. Handlers map it to
 	// 503, never to a 401 challenge and never to an allow.
@@ -82,7 +73,6 @@ type Grant struct {
 	// Resource is the audience, minted by resource.URLs, and the only resource
 	// the access token verifies against.
 	Resource string
-	Scopes   []string
 	// family names every token pair descended from one authorization code,
 	// through any number of refreshes. Issue mints it for a grant that has
 	// none, and a redeemed grant carries it forward, so revoking a family
@@ -147,7 +137,6 @@ type Tokens struct {
 	accessTTL      time.Duration
 	refreshTTL     time.Duration
 	familyLifetime time.Duration
-	required       []string
 	access         *tokenCache[grantEntry]
 	refresh        *tokenCache[grantEntry]
 	// consumed maps a rotated refresh token's digest to its family, so a
@@ -259,7 +248,6 @@ func NewTokens(opts ...TokensOption) *Tokens {
 		accessTTL:      o.accessTTL,
 		refreshTTL:     o.refreshTTL,
 		familyLifetime: o.familyLifetime,
-		required:       resource.RequiredScopes(),
 		access:         newTokenCache[grantEntry](o.accessTokens),
 		refresh:        newTokenCache[grantEntry](o.refreshTokens),
 		consumed:       newTokenCache[string](o.consumedRefreshTokens),
@@ -523,9 +511,7 @@ func (t *Tokens) Grants(subject string) []GrantInfo {
 // audience comparison is byte-exact against what the client requested and
 // the person approved.
 //
-// Any verification failure returns ErrInvalidToken, except a token granted
-// without a scope tailgate requires, which returns ErrInsufficientScope. A
-// call with no resource to check against returns ErrUnavailable, since that
+// Any verification failure returns ErrInvalidToken. A call with no resource to check against returns ErrUnavailable, since that
 // is a wiring fault rather than a bad credential.
 func (t *Tokens) Verify(_ context.Context, token, resourceURL string) (Identity, error) {
 	if err := validateTokenSyntax(token); err != nil {
@@ -541,32 +527,39 @@ func (t *Tokens) Verify(_ context.Context, token, resourceURL string) (Identity,
 	if entry.grant.Resource != resourceURL {
 		return Identity{}, fmt.Errorf("%w: audience does not include %s", ErrInvalidToken, resourceURL)
 	}
-	if missing := missingScopes(entry.grant.Scopes, t.required); len(missing) > 0 {
-		return Identity{}, fmt.Errorf("%w: token was not granted %s", ErrInsufficientScope, strings.Join(missing, " "))
-	}
 	return entry.identity(), nil
 }
 
-// identity builds the caller's identity from the grant. The claim set is
-// rebuilt per call from the stored grant, so policy can match on any of it
-// and no request shares a map with another.
-func (e grantEntry) identity() Identity {
-	claims := cloneClaims(e.grant.Identity.Claims)
-	claims["sub"] = e.grant.Identity.Subject
-	if e.grant.Identity.Email != "" {
-		claims["email"] = e.grant.Identity.Email
+// Caller is the identity a token issued under g presents to policy, which
+// lets consent check policy before any token exists. Its claims are sub,
+// email, and config.MatchClaims, rebuilt per call so no request
+// shares a map with another. Anything else a stored grant carries, such as
+// a node name recorded before tailgate stopped keeping one, is left out.
+func (g Grant) Caller() Identity {
+	claims := map[string]any{
+		"sub":       g.Identity.Subject,
+		"client_id": g.ClientID,
+		"aud":       g.Resource,
 	}
-	claims["scope"] = strings.Join(e.grant.Scopes, " ")
-	claims["client_id"] = e.grant.ClientID
-	claims["aud"] = e.grant.Resource
-	claims["iat"] = e.issued.Unix()
-	claims["exp"] = e.expires.Unix()
-	return Identity{Subject: e.grant.Identity.Subject, Email: e.grant.Identity.Email, Claims: claims}
+	if g.Identity.Email != "" {
+		claims["email"] = g.Identity.Email
+	}
+	if name, ok := g.Identity.Claims["name"].(string); ok && name != "" {
+		claims["name"] = name
+	}
+	return Identity{Subject: g.Identity.Subject, Email: g.Identity.Email, Claims: claims}
+}
+
+// identity is the caller's identity with the token's issue and expiry times.
+func (e grantEntry) identity() Identity {
+	id := e.grant.Caller()
+	id.Claims["iat"] = e.issued.Unix()
+	id.Claims["exp"] = e.expires.Unix()
+	return id
 }
 
 func cloneGrant(g Grant) Grant {
 	g.Identity.Claims = cloneClaims(g.Identity.Claims)
-	g.Scopes = slices.Clone(g.Scopes)
 	return g
 }
 
@@ -594,16 +587,6 @@ func cloneClaimValue(value any) any {
 	default:
 		return v
 	}
-}
-
-func missingScopes(granted, required []string) []string {
-	var missing []string
-	for _, scope := range required {
-		if !slices.Contains(granted, scope) {
-			missing = append(missing, scope)
-		}
-	}
-	return missing
 }
 
 // newToken returns a fresh random token. crypto/rand.Read cannot fail on the

@@ -10,6 +10,7 @@ import (
 	"sync"
 	"sync/atomic"
 
+	"github.com/bendrucker/tailgate/internal/auth"
 	"github.com/bendrucker/tailgate/internal/config"
 )
 
@@ -18,6 +19,7 @@ import (
 type served interface {
 	http.Handler
 	HasUpstream(name string) bool
+	Authorize(id auth.Identity, upstream string) auth.Decision
 	// Shutdown stops accepting work and waits out in-flight requests.
 	Shutdown(ctx context.Context) error
 	// Close tears down whatever Shutdown left.
@@ -106,6 +108,16 @@ func (r *reloader) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 func (r *reloader) HasUpstream(name string) bool {
 	current := r.current()
 	return current != nil && current.HasUpstream(name)
+}
+
+// Authorize evaluates the current router's policy, so a reload's policy
+// change reaches consent when it reaches requests. Before there is a router,
+// nobody is allowed.
+func (r *reloader) Authorize(id auth.Identity, upstream string) auth.Decision {
+	if current := r.current(); current != nil {
+		return current.Authorize(id, upstream)
+	}
+	return (*auth.Authorizer)(nil).Authorize(id, upstream)
 }
 
 // Reload loads the file again and swaps in a router built from it. A file

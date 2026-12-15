@@ -31,7 +31,7 @@ func (s authenticateStep) check(ex *exchange) *refusal {
 			reason = ReasonMalformedAuthorization
 			opts = resource.ChallengeOptions{Error: "invalid_request"}
 		}
-		return s.challenge(ex.up, http.StatusUnauthorized, opts, reason)
+		return s.challenge(ex.up, opts, reason)
 	}
 
 	id, err := s.rt.verifier.Verify(ex.r.Context(), token, ex.up.resourceURL)
@@ -39,16 +39,8 @@ func (s authenticateStep) check(ex *exchange) *refusal {
 	case err == nil:
 		ex.identity = id
 		return nil
-	case errors.Is(err, auth.ErrInsufficientScope):
-		// RFC 6750 section 3.1: the credential is good, so re-authenticating
-		// under the same grant would produce the same token. The challenge still
-		// rides along because a client reading only the status learns nothing
-		// about which scope to ask for next time.
-		return s.challenge(ex.up, http.StatusForbidden,
-			resource.ChallengeOptions{Error: "insufficient_scope"}, ReasonInsufficientScope)
 	case errors.Is(err, auth.ErrInvalidToken):
-		return s.challenge(ex.up, http.StatusUnauthorized,
-			resource.ChallengeOptions{Error: "invalid_token"}, ReasonInvalidToken)
+		return s.challenge(ex.up, resource.ChallengeOptions{Error: "invalid_token"}, ReasonInvalidToken)
 	default:
 		// auth.ErrUnavailable and anything unclassified: tailgate cannot prove
 		// the token either way, so it never challenges the client to
@@ -61,11 +53,9 @@ func (s authenticateStep) check(ex *exchange) *refusal {
 
 // challenge builds the refusal that points the client at the upstream's
 // protected-resource metadata, which is how a client with no prior
-// configuration discovers where to obtain a token. The status is a parameter
-// because RFC 6750 answers a scope failure with 403 while every other refusal
-// here is a 401.
-func (s authenticateStep) challenge(up *upstream, status int, opts resource.ChallengeOptions, reason string) *refusal {
-	return deny(status, strings.ToLower(http.StatusText(status)),
+// configuration discovers where to obtain a token.
+func (s authenticateStep) challenge(up *upstream, opts resource.ChallengeOptions, reason string) *refusal {
+	return deny(http.StatusUnauthorized, "unauthorized",
 		denied(auth.Identity{}, up.name, reason)).
 		withHeader("WWW-Authenticate", s.rt.resources.Challenge(up.name, opts))
 }

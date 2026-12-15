@@ -7,37 +7,20 @@ import "strings"
 // error parameters, which is what a request carrying no credentials gets: the
 // error parameters describe a token that was presented and rejected.
 type ChallengeOptions struct {
-	// Error is an RFC 6750 error code, such as invalid_token or
-	// insufficient_scope.
+	// Error is an RFC 6750 error code, such as invalid_token.
 	Error string
 	// ErrorDescription is human-readable detail for the developer of the
 	// calling client. It must not restate the credential that failed.
 	ErrorDescription string
-	// Scope overrides the scopes the challenge asks for. Empty asks for the
-	// ones tailgate always needs.
-	Scope []string
 }
 
 // Challenge builds the WWW-Authenticate value for a 401 on the named upstream.
 // The resource_metadata parameter points at that upstream's metadata document
 // per RFC 9728 section 5.1, which is how an MCP client discovers the
 // authorization server with no prior configuration.
-//
-// The scope parameter states what the client must ask for, which a client
-// otherwise has to be told out of band. It matters here beyond the
-// specification's SHOULD: the shipped email-allowlist policy matches on the
-// email claim, and naming the scope in the challenge turns requesting it from
-// an onboarding step into something a client discovers from the refusal
-// itself.
+// It names no scope, since tailgate has none.
 func (u *URLs) Challenge(name string, opts ChallengeOptions) string {
-	scope := opts.Scope
-	if len(scope) == 0 {
-		scope = scopesSupported
-	}
-	params := []string{
-		"resource_metadata=" + quoteParam(u.MetadataURL(name)),
-		"scope=" + quoteParam(strings.Join(scope, " ")),
-	}
+	params := []string{"resource_metadata=" + quoteParam(u.MetadataURL(name))}
 	if opts.Error != "" {
 		params = append(params, "error="+quoteParam(opts.Error))
 	}

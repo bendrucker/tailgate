@@ -82,7 +82,6 @@ type grantRecord struct {
 	Claims     map[string]any `json:"claims,omitempty"`
 	ClientID   string         `json:"client_id"`
 	Resource   string         `json:"resource"`
-	Scopes     []string       `json:"scopes"`
 	Grant      string         `json:"grant"`
 	GrantStart time.Time      `json:"grant_start"`
 	Issued     time.Time      `json:"issued"`
@@ -345,7 +344,6 @@ func grantRecordOf(digest string, e grantEntry) grantRecord {
 		Claims:     e.grant.Identity.Claims,
 		ClientID:   e.grant.ClientID,
 		Resource:   e.grant.Resource,
-		Scopes:     e.grant.Scopes,
 		Grant:      e.grant.family,
 		GrantStart: e.grant.familyStart,
 		Issued:     e.issued,
@@ -370,7 +368,6 @@ func (r grantRecord) entry() (string, grantEntry, error) {
 			Identity:    Identity{Subject: r.Subject, Email: r.Email, Claims: claims},
 			ClientID:    r.ClientID,
 			Resource:    r.Resource,
-			Scopes:      r.Scopes,
 			family:      r.Grant,
 			familyStart: r.GrantStart,
 		},

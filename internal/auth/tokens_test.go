@@ -21,7 +21,6 @@ func testGrant() Grant {
 		},
 		ClientID: "https://client.example.com/oauth/client",
 		Resource: testResource,
-		Scopes:   []string{"openid", "email"},
 	}
 }
 
@@ -75,10 +74,8 @@ func TestTokensIssueAndVerify(t *testing.T) {
 		Email:   "person@example.com",
 		Claims: map[string]any{
 			"name":      "A Person",
-			"groups":    []any{"admins"},
 			"sub":       "12345",
 			"email":     "person@example.com",
-			"scope":     "openid email",
 			"client_id": "https://client.example.com/oauth/client",
 			"aud":       testResource,
 			"iat":       clock.now.Unix(),
@@ -163,9 +160,6 @@ func TestTokensVerifyRefusals(t *testing.T) {
 			_, err := tokens.Verify(t.Context(), tc.token(tokens, issued), tc.resource)
 			if !errors.Is(err, tc.want) {
 				t.Errorf("Verify error = %v, want %v", err, tc.want)
-			}
-			if tc.want == ErrInvalidToken && errors.Is(err, ErrInsufficientScope) {
-				t.Error("a rejected token must not also read as insufficiently scoped")
 			}
 		})
 	}
@@ -388,7 +382,7 @@ func TestTokensRedeemRefusedByCallerKeepsTheToken(t *testing.T) {
 	tokens := NewTokens()
 	grant := testGrant()
 	issued := mustIssue(t, tokens, grant)
-	refusal := errors.New("scope not granted")
+	refusal := errors.New("resource not granted")
 
 	_, err := tokens.Redeem(issued.RefreshToken, grant.ClientID, func(Grant) error { return refusal })
 	if !errors.Is(err, refusal) {
@@ -456,14 +450,13 @@ func TestTokensIsolateCallersFromTheTables(t *testing.T) {
 	tokens := NewTokens()
 	grant := testGrant()
 	issued := mustIssue(t, tokens, grant)
-	grant.Scopes[0] = "tampered"
 	grant.Identity.Claims["name"] = "tampered"
 
 	first, err := tokens.Verify(t.Context(), issued.AccessToken, testResource)
 	if err != nil {
 		t.Fatalf("first Verify: %v", err)
 	}
-	first.Claims["groups"].([]any)[0] = "tampered"
+	first.Claims["name"] = "tampered"
 	first.Claims["sub"] = "tampered"
 
 	second, err := tokens.Verify(t.Context(), issued.AccessToken, testResource)
@@ -471,10 +464,8 @@ func TestTokensIsolateCallersFromTheTables(t *testing.T) {
 		t.Fatalf("second Verify: %v", err)
 	}
 	for claim, want := range map[string]any{
-		"groups": []any{"admins"},
-		"sub":    "12345",
-		"name":   "A Person",
-		"scope":  "openid email",
+		"sub":  "12345",
+		"name": "A Person",
 	} {
 		if diff := cmp.Diff(want, second.Claims[claim]); diff != "" {
 			t.Errorf("claim %q reached another caller's write (-want +got):\n%s", claim, diff)
@@ -581,5 +572,30 @@ func TestTokensGrants(t *testing.T) {
 	}
 	if diff := cmp.Diff(want, tokens.Grants(grant.Identity.Subject)); diff != "" {
 		t.Errorf("Grants (-want +got):\n%s", diff)
+	}
+}
+
+// A grant's identity reaches policy only through the claims a rule can name,
+// so whatever else the sign-in recorded, such as the node it came from or a
+// scope an older build stored, never becomes a condition policy could match.
+func TestGrantCallerKeepsOnlyMatchableClaims(t *testing.T) {
+	grant := testGrant()
+	grant.Identity.Claims["node"] = "laptop"
+	grant.Identity.Claims["scope"] = "openid email"
+
+	got := grant.Caller()
+	want := Identity{
+		Subject: "12345",
+		Email:   "person@example.com",
+		Claims: map[string]any{
+			"sub":       "12345",
+			"email":     "person@example.com",
+			"name":      "A Person",
+			"client_id": "https://client.example.com/oauth/client",
+			"aud":       testResource,
+		},
+	}
+	if diff := cmp.Diff(want, got); diff != "" {
+		t.Errorf("Caller mismatch (-want +got):\n%s", diff)
 	}
 }

@@ -2,19 +2,16 @@ package authserver
 
 import (
 	"errors"
-	"fmt"
 	"net/http"
 	"net/netip"
 	"net/url"
 	"slices"
 	"strconv"
-	"strings"
 
 	"tailscale.com/client/tailscale/apitype"
 
 	"github.com/bendrucker/tailgate/internal/auth"
 	"github.com/bendrucker/tailgate/internal/cimd"
-	"github.com/bendrucker/tailgate/internal/resource"
 )
 
 // pendingAuthorization is a validated authorization request waiting on the
@@ -25,7 +22,6 @@ type pendingAuthorization struct {
 	redirectURI string
 	state       string
 	challenge   string
-	scopes      []string
 	upstream    string
 	resource    string
 	subject     string
@@ -73,7 +69,7 @@ func (s *Server) serveConsent(w http.ResponseWriter, r *http.Request) {
 	}
 
 	query := r.URL.Query()
-	for _, key := range []string{"client_id", "redirect_uri", "response_type", "state", "code_challenge", "code_challenge_method", "scope", "resource"} {
+	for _, key := range []string{"client_id", "redirect_uri", "response_type", "state", "code_challenge", "code_challenge_method", "resource"} {
 		if len(query[key]) > 1 {
 			s.renderError(w, http.StatusBadRequest, "Invalid authorization request", "The request repeats the "+key+" parameter.")
 			return
@@ -83,7 +79,7 @@ func (s *Server) serveConsent(w http.ResponseWriter, r *http.Request) {
 	clientID := query.Get("client_id")
 	clientURL, err := cimd.ParseClientID(clientID)
 	if err != nil {
-		s.logger.Warn("refusing authorization request", "client_id", clientID, "err", err)
+		s.logger.Warn("refusing authorization request", "client_id", logValue(clientID), "err", logError(err))
 		s.renderError(w, http.StatusBadRequest, "Unknown client", "The client_id is not a client metadata document URL, so tailgate cannot tell which application is asking.")
 		return
 	}
@@ -94,14 +90,14 @@ func (s *Server) serveConsent(w http.ResponseWriter, r *http.Request) {
 	}
 	client, err := s.clients.Fetch(r.Context(), clientID)
 	if err != nil {
-		s.logger.Warn("refusing authorization request", "client_id", clientID, "err", err)
+		s.logger.Warn("refusing authorization request", "client_id", logValue(clientID), "err", logError(err))
 		s.renderError(w, http.StatusBadRequest, "Unknown client", "tailgate could not load a valid client metadata document from the client_id URL, so it cannot tell which application is asking.")
 		return
 	}
 
 	redirectURI, ok := resolveRedirectURI(query.Get("redirect_uri"), client.RedirectURIs)
 	if !ok {
-		s.logger.Warn("refusing authorization request", "client_id", clientID, "err", "redirect_uri is not registered in the client metadata document")
+		s.logger.Warn("refusing authorization request", "client_id", logValue(clientID), "err", "redirect_uri is not registered in the client metadata document")
 		s.renderError(w, http.StatusBadRequest, "Redirect not registered", "The redirect_uri is not one the client's metadata document registers, so tailgate will not send an authorization code there.")
 		return
 	}
@@ -121,15 +117,15 @@ func (s *Server) serveConsent(w http.ResponseWriter, r *http.Request) {
 		redirectError(w, r, redirectURI, state, "invalid_request", "PKCE with the S256 code_challenge_method is required")
 		return
 	}
-	scopes, err := requestedScopes(query.Get("scope"))
-	if err != nil {
-		redirectError(w, r, redirectURI, state, "invalid_scope", err.Error())
-		return
-	}
 	resourceURL := query.Get("resource")
 	upstream, ok := s.upstreamFor(resourceURL)
 	if !ok {
 		redirectError(w, r, redirectURI, state, "invalid_target", "resource must be the canonical URL of a configured upstream")
+		return
+	}
+	if decision := s.allows(identity, clientID, resourceURL, upstream); !decision.Allow {
+		s.logger.Warn("refusing consent no policy would honor", "client_id", logValue(clientID), "upstream", logValue(upstream), "sub", identity.Subject, "reason", decision.Reason)
+		s.renderError(w, http.StatusForbidden, "No access to "+upstream, "No policy rule lets you reach "+upstream+" through this client, so tailgate will not issue a token for it. A rule for "+upstream+" in tailgate's config grants access.")
 		return
 	}
 
@@ -146,7 +142,6 @@ func (s *Server) serveConsent(w http.ResponseWriter, r *http.Request) {
 		redirectURI: redirectURI,
 		state:       state,
 		challenge:   challenge,
-		scopes:      scopes,
 		upstream:    upstream,
 		resource:    resourceURL,
 		subject:     identity.Subject,
@@ -164,7 +159,6 @@ func (s *Server) serveConsent(w http.ResponseWriter, r *http.Request) {
 		ClientHost:   clientURL.Host,
 		ClientURI:    client.ClientURI,
 		RedirectHost: redirectURL.Host,
-		Scopes:       scopes,
 		Upstream:     upstream,
 		Resource:     resourceURL,
 		Person:       identity.Email,
@@ -202,24 +196,29 @@ func (s *Server) serveDecision(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if identity.Subject != pending.subject {
-		s.logger.Warn("refusing consent from a different person", "client_id", pending.clientID, "sub", identity.Subject, "expected", pending.subject)
+		s.logger.Warn("refusing consent from a different person", "client_id", logValue(pending.clientID), "sub", identity.Subject, "expected", pending.subject)
 		redirectError(w, r, pending.redirectURI, pending.state, "access_denied", "the consent page was answered by a different person than it was shown to")
 		return
 	}
 	if r.PostForm.Get("decision") != "approve" {
-		s.logger.Info("authorization declined", "client_id", pending.clientID, "upstream", pending.upstream, "sub", identity.Subject)
+		s.logger.Info("authorization declined", "client_id", logValue(pending.clientID), "upstream", logValue(pending.upstream), "sub", identity.Subject)
 		redirectError(w, r, pending.redirectURI, pending.state, "access_denied", "the person declined the request")
+		return
+	}
+	if decision := s.allows(identity, pending.clientID, pending.resource, pending.upstream); !decision.Allow {
+		s.logger.Warn("refusing an approval no policy would honor", "client_id", logValue(pending.clientID), "upstream", logValue(pending.upstream), "sub", identity.Subject, "reason", decision.Reason)
+		redirectError(w, r, pending.redirectURI, pending.state, "access_denied", "no policy rule lets the person reach this resource")
 		return
 	}
 	replaces, ok := pending.replacement(r.PostForm.Get("replace"))
 	if !ok {
-		s.logger.Warn("refusing an approval that names a grant the page did not offer", "client_id", pending.clientID, "sub", identity.Subject)
+		s.logger.Warn("refusing an approval that names a grant the page did not offer", "client_id", logValue(pending.clientID), "sub", identity.Subject)
 		redirectError(w, r, pending.redirectURI, pending.state, "access_denied", "the consent form named a grant to replace that it did not offer")
 		return
 	}
 
 	if err := s.finishPasskey(identity, pending.passkey, r.PostForm.Get("credential")); err != nil {
-		s.logger.Warn("refusing an approval the person's passkey did not sign", "client_id", pending.clientID, "sub", identity.Subject, "enroll", pending.passkey.enroll, "err", err)
+		s.logger.Warn("refusing an approval the person's passkey did not sign", "client_id", logValue(pending.clientID), "sub", identity.Subject, "enroll", pending.passkey.enroll, "err", logError(err))
 		redirectError(w, r, pending.redirectURI, pending.state, "access_denied", "the approval was not confirmed with the person's passkey")
 		return
 	}
@@ -232,7 +231,6 @@ func (s *Server) serveDecision(w http.ResponseWriter, r *http.Request) {
 			Identity: identity,
 			ClientID: pending.clientID,
 			Resource: pending.resource,
-			Scopes:   pending.scopes,
 		},
 		redirectURI: pending.redirectURI,
 		challenge:   pending.challenge,
@@ -243,12 +241,21 @@ func (s *Server) serveDecision(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	s.logger.Info("authorization approved", "client_id", pending.clientID, "upstream", pending.upstream, "sub", identity.Subject, "replaces", replaces != "")
+	s.logger.Info("authorization approved", "client_id", logValue(pending.clientID), "upstream", logValue(pending.upstream), "sub", identity.Subject, "replaces", replaces != "")
 	params := url.Values{"code": {code}}
 	if pending.state != "" {
 		params.Set("state", pending.state)
 	}
 	redirectWith(w, r, pending.redirectURI, params)
+}
+
+// allows evaluates policy against the identity a token for this approval
+// would carry. Consent checks it on the page and again on the decision, since
+// a reload can change policy in between, so a person no rule lets reach the
+// upstream is refused before a token exists rather than on every request
+// after.
+func (s *Server) allows(identity auth.Identity, clientID, resourceURL, upstream string) auth.Decision {
+	return s.authorize(auth.Grant{Identity: identity, ClientID: clientID, Resource: resourceURL}.Caller(), upstream)
 }
 
 // existingGrants are the person's live grants for the client and upstream a
@@ -294,12 +301,12 @@ const keepGrants = "new"
 func (s *Server) identifyPeer(r *http.Request, peer netip.AddrPort) (auth.Identity, error) {
 	who, err := s.identify(r.Context(), peer)
 	if err != nil {
-		s.logger.Warn("could not identify the authorizing person", "peer", peer, "err", err)
+		s.logger.Warn("could not identify the authorizing person", "peer", peer, "err", logError(err))
 		return auth.Identity{}, errors.New("the person authorizing could not be identified on the tailnet")
 	}
 	identity, err := identityOf(who)
 	if err != nil {
-		s.logger.Warn("refusing the authorizing peer", "peer", peer, "err", err)
+		s.logger.Warn("refusing the authorizing peer", "peer", peer, "err", logError(err))
 		return auth.Identity{}, err
 	}
 	return identity, nil
@@ -319,31 +326,11 @@ func identityOf(who *apitype.WhoIsResponse) (auth.Identity, error) {
 	return auth.Identity{
 		Subject: strconv.FormatInt(int64(who.UserProfile.ID), 10),
 		Email:   who.UserProfile.LoginName,
-		Claims: map[string]any{
-			"name": who.UserProfile.DisplayName,
-			"node": who.Node.Name,
-		},
+		Claims:  map[string]any{"name": who.UserProfile.DisplayName},
 	}, nil
 }
 
 func displayName(id auth.Identity) string {
 	name, _ := id.Claims["name"].(string)
 	return name
-}
-
-// requestedScopes parses a scope parameter against the supported set. A
-// request naming no scope gets every supported one, which RFC 6749 section
-// 3.3 allows as the server's default.
-func requestedScopes(scope string) ([]string, error) {
-	supported := resource.SupportedScopes()
-	if scope == "" {
-		return supported, nil
-	}
-	requested := strings.Fields(scope)
-	for _, s := range requested {
-		if !slices.Contains(supported, s) {
-			return nil, fmt.Errorf("scope %q is not supported", s)
-		}
-	}
-	return requested, nil
 }
