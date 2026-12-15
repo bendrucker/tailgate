@@ -93,10 +93,38 @@ func (c *testClock) Advance(d time.Duration) {
 	c.now = c.now.Add(d)
 }
 
+// fakePolicy allows every caller unless a test denies an upstream, and keeps
+// the identity of the last check so a test can see what policy was shown.
+type fakePolicy struct {
+	mu     sync.Mutex
+	denied map[string]bool
+	last   auth.Identity
+}
+
+func (p *fakePolicy) deny(upstream string) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.denied == nil {
+		p.denied = map[string]bool{}
+	}
+	p.denied[upstream] = true
+}
+
+func (p *fakePolicy) authorize(id auth.Identity, upstream string) auth.Decision {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.last = id
+	if p.denied[upstream] {
+		return auth.Decision{Identity: id, Upstream: upstream, Reason: "no matching rule"}
+	}
+	return auth.Decision{Identity: id, Upstream: upstream, Allow: true, Rule: "policy[0].allow[0]"}
+}
+
 type fixture struct {
 	server   *Server
 	tokens   *auth.Tokens
 	identify *fakeIdentify
+	policy   *fakePolicy
 	clock    *testClock
 	clientID string
 	// passkey is the person's, and ceremonies holds each consent page's
@@ -132,9 +160,11 @@ func newFixture(t testing.TB) *fixture {
 	}
 	tokens := auth.NewTokens(auth.WithClock(clock.Now))
 	identify := &fakeIdentify{who: person()}
+	policy := &fakePolicy{}
 	server, err := New(Options{
 		Resources:   urls,
 		HasUpstream: func(name string) bool { return name == testUpstream || name == "other" },
+		Authorize:   policy.authorize,
 		Tokens:      tokens,
 		Identify:    identify.identify,
 		Clients:     cimd.NewFetcher(clientOrigin.Client(), cimd.WithClock(clock.Now)),
@@ -148,6 +178,7 @@ func newFixture(t testing.TB) *fixture {
 		server:     server,
 		tokens:     tokens,
 		identify:   identify,
+		policy:     policy,
 		clock:      clock,
 		clientID:   clientOrigin.URL + "/oauth/client",
 		passkey:    newAuthenticator(t, server.origin),
@@ -166,7 +197,6 @@ func (f *fixture) authorizeQuery() url.Values {
 		"state":                 {"xyz"},
 		"code_challenge":        {challenge},
 		"code_challenge_method": {"S256"},
-		"scope":                 {"openid email"},
 		"resource":              {testResource},
 	}
 }
@@ -316,7 +346,7 @@ func TestAuthorizationCodeFlow(t *testing.T) {
 		t.Fatalf("GET /authorize = %d: %s", rec.Code, rec.Body.String())
 	}
 	page := rec.Body.String()
-	for _, want := range []string{"Claude", "127.0.0.1", "client.example.com", testUpstream, testResource, "openid", "email", "you@example.com", "You"} {
+	for _, want := range []string{"Claude", "127.0.0.1", "client.example.com", testUpstream, testResource, "you@example.com", "You"} {
 		if !strings.Contains(page, want) {
 			t.Errorf("consent page does not show %q", want)
 		}
@@ -357,7 +387,7 @@ func TestAuthorizationCodeFlow(t *testing.T) {
 	}
 
 	issued := f.redeem(t, f.codeForm(code))
-	if issued.TokenType != "Bearer" || issued.ExpiresIn != int64(auth.DefaultAccessTokenTTL.Seconds()) || issued.Scope != "openid email" {
+	if issued.TokenType != "Bearer" || issued.ExpiresIn != int64(auth.DefaultAccessTokenTTL.Seconds()) || issued.Scope != "" {
 		t.Errorf("token response = %+v", issued)
 	}
 
@@ -372,8 +402,6 @@ func TestAuthorizationCodeFlow(t *testing.T) {
 			"sub":       "12345",
 			"email":     "you@example.com",
 			"name":      "You",
-			"node":      "laptop.example.ts.net.",
-			"scope":     "openid email",
 			"client_id": f.clientID,
 			"aud":       testResource,
 			"iat":       f.clock.Now().Unix(),
@@ -569,11 +597,6 @@ func TestAuthorizeRefusalsThroughRedirect(t *testing.T) {
 			want: "invalid_request",
 		},
 		{
-			name: "unsupported scope",
-			edit: func(q url.Values) { q.Set("scope", "openid admin") },
-			want: "invalid_scope",
-		},
-		{
 			name: "no resource",
 			edit: func(q url.Values) { q.Del("resource") },
 			want: "invalid_target",
@@ -663,7 +686,6 @@ func TestAuthorizeRefusesUnidentifiedPeersBeforeFetching(t *testing.T) {
 func TestAuthorizeDefaultsAndLoopback(t *testing.T) {
 	f := newFixture(t)
 	query := f.authorizeQuery()
-	query.Del("scope")
 	query.Del("state")
 	query.Set("redirect_uri", "http://127.0.0.1:53421/cb")
 
@@ -678,18 +700,56 @@ func TestAuthorizeDefaultsAndLoopback(t *testing.T) {
 	}
 	form := f.codeForm(location.Get("code"))
 	form.Set("redirect_uri", "http://127.0.0.1:53421/cb")
-	issued := f.redeem(t, form)
-	if issued.Scope != "openid email" {
-		t.Errorf("scope = %q, want every supported scope by default", issued.Scope)
+	if issued := f.redeem(t, form); issued.AccessToken == "" {
+		t.Error("token response carries no access token")
+	}
+}
+
+// Consent asks policy before it offers the person a grant, so an approval
+// never mints a token that every request would then refuse. The check sees
+// the identity the token would carry, client and audience included.
+func TestConsentRefusedWithoutPolicy(t *testing.T) {
+	f := newFixture(t)
+	f.policy.deny(testUpstream)
+
+	rec := f.get(AuthorizePath, f.authorizeQuery(), true)
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("GET /authorize = %d, want 403: %s", rec.Code, rec.Body.String())
+	}
+	if !strings.Contains(rec.Body.String(), testUpstream) {
+		t.Errorf("refusal does not name %q:\n%s", testUpstream, rec.Body.String())
+	}
+	if requestField.MatchString(rec.Body.String()) {
+		t.Error("refusal page carries a request a person could approve")
+	}
+	if got := f.server.pending.len(); got != 0 {
+		t.Errorf("refusal left %d pending requests", got)
+	}
+	want := auth.Identity{
+		Subject: "12345",
+		Email:   "you@example.com",
+		Claims: map[string]any{
+			"sub":       "12345",
+			"email":     "you@example.com",
+			"name":      "You",
+			"client_id": f.clientID,
+			"aud":       testResource,
+		},
+	}
+	if diff := cmp.Diff(want, f.policy.last); diff != "" {
+		t.Errorf("policy saw (-want +got):\n%s", diff)
 	}
 }
 
 func TestDecisionRefusals(t *testing.T) {
 	for _, tc := range []struct {
-		name      string
-		form      func(f *fixture, request string) url.Values
-		identify  *fakeIdentify
-		advance   time.Duration
+		name     string
+		form     func(f *fixture, request string) url.Values
+		identify *fakeIdentify
+		advance  time.Duration
+		// revoke denies the upstream after the consent page was served, as
+		// a policy reload between the page and the person's answer would.
+		revoke    bool
 		status    int
 		wantError string
 		// keepsPending marks a refusal that never reached the pending
@@ -749,6 +809,15 @@ func TestDecisionRefusals(t *testing.T) {
 			status:    http.StatusSeeOther,
 			wantError: "access_denied",
 		},
+		{
+			name: "policy no longer allows the upstream",
+			form: func(_ *fixture, request string) url.Values {
+				return url.Values{"request": {request}, "decision": {"approve"}}
+			},
+			revoke:    true,
+			status:    http.StatusSeeOther,
+			wantError: "access_denied",
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newFixture(t)
@@ -757,6 +826,9 @@ func TestDecisionRefusals(t *testing.T) {
 				f.server.identify = tc.identify.identify
 			}
 			f.clock.Advance(tc.advance)
+			if tc.revoke {
+				f.policy.deny(testUpstream)
+			}
 
 			rec := f.post(AuthorizePath, tc.form(f, request), true)
 			if rec.Code != tc.status {
@@ -948,11 +1020,6 @@ func TestRefreshRefusals(t *testing.T) {
 			want: "invalid_grant",
 		},
 		{
-			name: "scope not granted",
-			edit: func(_ *fixture, form url.Values) { form.Set("scope", "openid profile") },
-			want: "invalid_scope",
-		},
-		{
 			name: "resource differs",
 			edit: func(_ *fixture, form url.Values) { form.Set("resource", origin+"/mcp/other") },
 			want: "invalid_target",
@@ -972,18 +1039,18 @@ func TestRefreshRefusals(t *testing.T) {
 	}
 }
 
-// A refresh refused for its own scope or resource leaves the token in place,
-// so a client that mistyped a parameter corrects it instead of starting over.
+// A refresh refused for its own resource leaves the token in place, so a
+// client that mistyped a parameter corrects it instead of starting over.
 func TestRefreshRefusedForItsParametersKeepsTheToken(t *testing.T) {
 	f := newFixture(t)
 	issued := f.redeem(t, f.codeForm(f.authorize(t)))
 	form := url.Values{"grant_type": {"refresh_token"}, "client_id": {f.clientID}, "refresh_token": {issued.RefreshToken}}
 
-	form.Set("scope", "openid profile")
+	form.Set("resource", origin+"/mcp/other")
 	if rec := f.post(TokenPath, form, false); rec.Code != http.StatusBadRequest {
-		t.Fatalf("refresh with an ungranted scope = %d, want 400", rec.Code)
+		t.Fatalf("refresh for another resource = %d, want 400", rec.Code)
 	}
-	form.Set("scope", "openid")
+	form.Set("resource", testResource)
 	if refreshed := f.redeem(t, form); refreshed.RefreshToken == issued.RefreshToken {
 		t.Error("the retried refresh did not rotate the token")
 	}
@@ -1052,30 +1119,44 @@ func TestRefreshReuseRevokesRotatedTokens(t *testing.T) {
 	}
 }
 
-func TestRefreshNarrowsScope(t *testing.T) {
+// Tailgate has no scopes, so a client that asks for some, at authorization or
+// at refresh, gets the same grant it would without them and a token response
+// that names none (RFC 6749 section 3.3 lets a server ignore the parameter).
+func TestScopeParameterIsIgnored(t *testing.T) {
 	f := newFixture(t)
-	issued := f.redeem(t, f.codeForm(f.authorize(t)))
-	narrowed := f.redeem(t, url.Values{
+	query := f.authorizeQuery()
+	query.Set("scope", "openid email admin")
+	request := f.consent(t, query)
+	rec := f.post(AuthorizePath, url.Values{"request": {request}, "decision": {"approve"}}, true)
+	if rec.Code != http.StatusSeeOther {
+		t.Fatalf("POST /authorize = %d: %s", rec.Code, rec.Body.String())
+	}
+	issued := f.redeem(t, f.codeForm(redirectQuery(t, rec, callback).Get("code")))
+	if issued.Scope != "" {
+		t.Errorf("token response names scope %q", issued.Scope)
+	}
+
+	refreshed := f.redeem(t, url.Values{
 		"grant_type":    {"refresh_token"},
 		"client_id":     {f.clientID},
 		"refresh_token": {issued.RefreshToken},
-		"scope":         {"openid"},
+		"scope":         {"anything"},
 	})
-	if narrowed.Scope != "openid" {
-		t.Errorf("scope = %q, want openid", narrowed.Scope)
+	if refreshed.Scope != "" {
+		t.Errorf("refresh response names scope %q", refreshed.Scope)
 	}
-	id, err := f.tokens.Verify(t.Context(), narrowed.AccessToken, testResource)
+	id, err := f.tokens.Verify(t.Context(), refreshed.AccessToken, testResource)
 	if err != nil {
 		t.Fatalf("Verify: %v", err)
 	}
-	if got := id.Claims["scope"]; got != "openid" {
-		t.Errorf("scope claim = %v, want openid", got)
+	if _, ok := id.Claims["scope"]; ok {
+		t.Errorf("identity carries a scope claim: %v", id.Claims)
 	}
 }
 
 func TestMetadata(t *testing.T) {
 	f := newFixture(t)
-	for _, path := range []string{MetadataPath, OpenIDMetadataPath, MetadataPath + "/mcp/docs", OpenIDMetadataPath + "/mcp/docs"} {
+	for _, path := range []string{MetadataPath, MetadataPath + "/mcp/docs"} {
 		t.Run(path, func(t *testing.T) {
 			rec := f.get(path, nil, false)
 			if rec.Code != http.StatusOK {
@@ -1092,7 +1173,6 @@ func TestMetadata(t *testing.T) {
 				"issuer":                                origin,
 				"authorization_endpoint":                origin + AuthorizePath,
 				"token_endpoint":                        origin + TokenPath,
-				"scopes_supported":                      []any{"openid", "email"},
 				"response_types_supported":              []any{"code"},
 				"grant_types_supported":                 []any{"authorization_code", "refresh_token"},
 				"token_endpoint_auth_methods_supported": []any{"none"},
@@ -1116,10 +1196,11 @@ func TestHandles(t *testing.T) {
 		{path: AuthorizePath, want: true},
 		{path: TokenPath, want: true},
 		{path: MetadataPath, want: true},
-		{path: OpenIDMetadataPath, want: true},
+		{path: "/.well-known/openid-configuration"},
 		{path: GrantsPath, want: true},
 		{path: MetadataPath + "/mcp/docs", want: true},
-		{path: OpenIDMetadataPath + "/mcp/other", want: true},
+		{path: MetadataPath + "/mcp/other", want: true},
+		{path: "/.well-known/openid-configuration/mcp/other"},
 		{path: MetadataPath + "/mcp/missing"},
 		{path: MetadataPath + "/mcp/"},
 		{path: "/register"},
@@ -1184,6 +1265,7 @@ func TestNewRequiresCollaborators(t *testing.T) {
 		Identify:    (&fakeIdentify{}).identify,
 		Clients:     cimd.NewFetcher(http.DefaultClient),
 		HasUpstream: func(string) bool { return true },
+		Authorize:   (&fakePolicy{}).authorize,
 	}
 	for _, tc := range []struct {
 		name string
@@ -1194,6 +1276,7 @@ func TestNewRequiresCollaborators(t *testing.T) {
 		{name: "identify", edit: func(o *Options) { o.Identify = nil }},
 		{name: "clients", edit: func(o *Options) { o.Clients = nil }},
 		{name: "upstream check", edit: func(o *Options) { o.HasUpstream = nil }},
+		{name: "policy check", edit: func(o *Options) { o.Authorize = nil }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			opts := complete

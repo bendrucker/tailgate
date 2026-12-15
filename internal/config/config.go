@@ -17,6 +17,7 @@ import (
 	"log/slog"
 	"os"
 	"regexp"
+	"slices"
 	"strings"
 
 	"github.com/tailscale/hujson"
@@ -161,10 +162,15 @@ type Rule struct {
 	Allow    []Match `json:"allow"`
 }
 
+// MatchClaims are the claims a Match's Claim map may name: the person's
+// tailnet display name, the client the person approved, and the upstream's
+// canonical resource URL. Each is fixed when the person approves, so nothing
+// the client sends later changes what a condition sees.
+var MatchClaims = []string{"name", "client_id", "aud"}
+
 // Match is a single allow condition. An identity matches when every non-empty
-// field equals the corresponding claim on the token. A token carries sub (the
-// tailnet user's decimal ID), email (the login name), name, scope, client_id,
-// and aud, so arbitrary claim matches are limited to those.
+// field equals the corresponding claim on the token: sub is the tailnet user's
+// decimal ID, email the login name, and Claim names any of MatchClaims.
 type Match struct {
 	Subject string            `json:"sub,omitempty"`
 	Email   string            `json:"email,omitempty"`
@@ -185,17 +191,20 @@ func (m *Match) empty() bool {
 	return true
 }
 
-// unevaluable reports whether the match states a claim condition authorization
-// cannot evaluate. An empty name or value matches no identity, so a rule
+// unevaluable reports a claim condition authorization cannot evaluate. An
+// empty value, or a name outside MatchClaims, matches no identity, so a rule
 // carrying one is dead policy: it reads as a granted allowance and denies
 // everyone it names.
-func (m *Match) unevaluable() bool {
+func (m *Match) unevaluable() (string, bool) {
 	for k, v := range m.Claim {
-		if k == "" || v == "" {
-			return true
+		if !slices.Contains(MatchClaims, k) {
+			return fmt.Sprintf("a condition on %q, which is not one of %s", k, strings.Join(MatchClaims, ", ")), true
+		}
+		if v == "" {
+			return fmt.Sprintf("a condition on %q with an empty value", k), true
 		}
 	}
-	return false
+	return "", false
 }
 
 // Load reads, parses, and validates the config file at path.
@@ -279,8 +288,8 @@ func (d *document) parse() (*Config, error) {
 			if m.empty() {
 				return nil, fmt.Errorf("config: policy for %q has an empty allow condition, which would match every identity", r.Upstream)
 			}
-			if m.unevaluable() {
-				return nil, fmt.Errorf("config: policy for %q has a claim condition with an empty name or value, which no identity can match", r.Upstream)
+			if why, ok := m.unevaluable(); ok {
+				return nil, fmt.Errorf("config: policy for %q has %s, which no identity can match", r.Upstream, why)
 			}
 		}
 	}

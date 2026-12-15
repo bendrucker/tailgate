@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
-	"slices"
 	"strconv"
 	"strings"
 )
@@ -16,42 +15,6 @@ import (
 // for them.
 var bearerMethodsSupported = []string{"header"}
 
-// scopesSupported are the scopes a client may request. Both are advertised so
-// a client that mirrors the challenge asks for what the shipped email-allowlist
-// policy matches on.
-var scopesSupported = []string{"openid", "email"}
-
-// scopesRequired are the scopes a token must carry to reach any upstream. It is
-// empty, and adding to it excludes clients rather than protecting anything.
-//
-// Requiring a scope is not an access boundary here. The authorization server
-// grants any supported scope to any client the person approves, with no
-// per-user or per-client narrowing, so the only thing a requirement buys is a
-// refusal that names what the caller lacks.
-//
-// It costs more than that. A policy matching on sub works against a client that
-// requests no scope at all, since every token carries sub, and that is the
-// shape a policy takes precisely to avoid depending on a client's scope
-// request. Requiring email would deny those callers at the verifier, below the
-// policy that was written to accommodate them.
-//
-// Whatever is added here must also be in scopesSupported. Advertising less than
-// is enforced refuses a client that did exactly what the challenge told it to.
-var scopesRequired []string
-
-// RequiredScopes returns the scopes a token must carry, as a copy so a caller
-// cannot edit what the metadata documents advertise.
-func RequiredScopes() []string {
-	return slices.Clone(scopesRequired)
-}
-
-// SupportedScopes returns the scopes a client may request, as a copy. The
-// authorization server grants no scope outside this set, and the
-// protected-resource metadata advertises exactly it.
-func SupportedScopes() []string {
-	return slices.Clone(scopesSupported)
-}
-
 // Metadata is one upstream's RFC 9728 protected-resource metadata document.
 // Resource is the byte-exact canonical URI from URLs.ResourceURL, which is
 // also the resource value the client sends on the token request and the aud
@@ -60,7 +23,6 @@ type Metadata struct {
 	Resource               string   `json:"resource"`
 	AuthorizationServers   []string `json:"authorization_servers"`
 	BearerMethodsSupported []string `json:"bearer_methods_supported"`
-	ScopesSupported        []string `json:"scopes_supported"`
 }
 
 // Handler serves the protected-resource metadata for the configured upstreams
@@ -100,7 +62,6 @@ func NewHandler(urls *URLs, server string, upstreams []string) (*Handler, error)
 			Resource:               urls.ResourceURL(name),
 			AuthorizationServers:   []string{authorizationServer},
 			BearerMethodsSupported: bearerMethodsSupported,
-			ScopesSupported:        scopesSupported,
 		})
 		if err != nil {
 			return nil, fmt.Errorf("resource: encode metadata for %q: %w", name, err)

@@ -51,11 +51,6 @@ import (
 const (
 	// MetadataPath is the RFC 8414 authorization-server metadata location.
 	MetadataPath = "/.well-known/oauth-authorization-server"
-	// OpenIDMetadataPath is the OpenID Connect discovery location. Clients
-	// probe one or the other with no reliable preference, and the document
-	// answering both is the same, so serving only one leaves the difference to
-	// chance.
-	OpenIDMetadataPath = "/.well-known/openid-configuration"
 	// AuthorizePath is the authorization endpoint: the consent page on GET,
 	// the decision on POST.
 	AuthorizePath = "/authorize"
@@ -100,6 +95,10 @@ type Options struct {
 	// upstream set changes under a configuration reload while the server,
 	// which holds every live token, does not.
 	HasUpstream func(name string) bool
+	// Authorize evaluates policy, which consent consults so it never issues a
+	// token no rule lets reach its upstream. Like HasUpstream it is consulted
+	// per request, since a reload replaces the policy.
+	Authorize func(id auth.Identity, upstream string) auth.Decision
 	// Tokens issues the access and refresh tokens.
 	Tokens *auth.Tokens
 	// Identify resolves the person behind a tailnet connection.
@@ -118,6 +117,7 @@ type Server struct {
 	rp          relyingParty
 	resources   *resource.URLs
 	hasUpstream func(name string) bool
+	authorize   func(id auth.Identity, upstream string) auth.Decision
 	tokens      *auth.Tokens
 	identify    Identify
 	clients     *cimd.Fetcher
@@ -137,7 +137,6 @@ type metadata struct {
 	Issuer                            string   `json:"issuer"`
 	AuthorizationEndpoint             string   `json:"authorization_endpoint"`
 	TokenEndpoint                     string   `json:"token_endpoint"`
-	ScopesSupported                   []string `json:"scopes_supported"`
 	ResponseTypesSupported            []string `json:"response_types_supported"`
 	GrantTypesSupported               []string `json:"grant_types_supported"`
 	TokenEndpointAuthMethodsSupported []string `json:"token_endpoint_auth_methods_supported"`
@@ -160,6 +159,8 @@ func New(opts Options) (*Server, error) {
 		return nil, errors.New("authserver: nil client fetcher")
 	case opts.HasUpstream == nil:
 		return nil, errors.New("authserver: nil upstream check")
+	case opts.Authorize == nil:
+		return nil, errors.New("authserver: nil policy check")
 	}
 	logger := opts.Logger
 	if logger == nil {
@@ -175,7 +176,6 @@ func New(opts Options) (*Server, error) {
 		Issuer:                            origin,
 		AuthorizationEndpoint:             origin + AuthorizePath,
 		TokenEndpoint:                     origin + TokenPath,
-		ScopesSupported:                   resource.SupportedScopes(),
 		ResponseTypesSupported:            []string{"code"},
 		GrantTypesSupported:               []string{"authorization_code", "refresh_token"},
 		TokenEndpointAuthMethodsSupported: []string{"none"},
@@ -197,6 +197,7 @@ func New(opts Options) (*Server, error) {
 		rp:          rp,
 		resources:   opts.Resources,
 		hasUpstream: opts.HasUpstream,
+		authorize:   opts.Authorize,
 		tokens:      opts.Tokens,
 		identify:    opts.Identify,
 		clients:     opts.Clients,
@@ -211,15 +212,11 @@ func New(opts Options) (*Server, error) {
 
 func (s *Server) Handles(path string) bool {
 	switch path {
-	case AuthorizePath, TokenPath, GrantsPath, MetadataPath, OpenIDMetadataPath:
+	case AuthorizePath, TokenPath, GrantsPath, MetadataPath:
 		return true
 	}
-	for _, prefix := range []string{MetadataPath, OpenIDMetadataPath} {
-		if name, ok := strings.CutPrefix(path, prefix+upstreamPathPrefix); ok && s.hasUpstream(name) {
-			return true
-		}
-	}
-	return false
+	name, ok := strings.CutPrefix(path, MetadataPath+upstreamPathPrefix)
+	return ok && s.hasUpstream(name)
 }
 
 // ServeHTTP dispatches by path. A path whose escaped form differs from its

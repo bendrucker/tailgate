@@ -74,7 +74,6 @@ p.detail{margin:.5rem 0 0;color:#374151;overflow-wrap:anywhere}
 <details><summary>Request details</summary><dl>
 <div><dt>Returns to</dt><dd>{{.RedirectHost}}</dd></div>
 <div><dt>Resource</dt><dd><code>{{.Resource}}</code></dd></div>
-<div><dt>Scopes</dt><dd>{{range $i, $s := .Scopes}}{{if $i}}, {{end}}{{$s}}{{end}}</dd></div>
 {{if .ClientURI}}<div><dt>Client site</dt><dd><code>{{.ClientURI}}</code></dd></div>{{end}}
 </dl></details>
 <form id="consent" class="decide" method="post" action="/authorize" data-ceremony="{{.Ceremony}}">

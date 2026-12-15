@@ -54,7 +54,6 @@ type consentPage struct {
 	ClientHost   string
 	ClientURI    string
 	RedirectHost string
-	Scopes       []string
 	Upstream     string
 	Resource     string
 	Person       string

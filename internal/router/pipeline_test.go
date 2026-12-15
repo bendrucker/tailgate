@@ -3,7 +3,6 @@ package router
 import (
 	"encoding/json"
 	"errors"
-	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -182,15 +181,6 @@ func TestRefusals(t *testing.T) {
 			},
 			status:  http.StatusUnauthorized,
 			audited: []string{audit.OutcomeDeny + ":" + ReasonInvalidToken},
-		},
-		{
-			name:  "token missing a required scope",
-			setup: func(h *harness) { h.verifier.err = fmt.Errorf("%w: no email", auth.ErrInsufficientScope) },
-			request: func(h *harness) *http.Request {
-				return post("/mcp/"+httpUpstream, "good")
-			},
-			status:  http.StatusForbidden,
-			audited: []string{audit.OutcomeDeny + ":" + ReasonInsufficientScope},
 		},
 		{
 			name:  "verification tailgate cannot complete",

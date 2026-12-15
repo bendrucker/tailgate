@@ -445,3 +445,58 @@ func TestTokensUnrecordedGenerationRemovesFile(t *testing.T) {
 		t.Errorf("state file after an unrecorded generation: %v, want it removed", err)
 	}
 }
+
+// A file written by a build that recorded scopes and the approving node still
+// loads under the same key: the fields it no longer knows are ignored, and
+// the identity a token verifies to carries only the claims policy can match.
+func TestTokensStateFileFromEarlierBuildLoads(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "tokens.json")
+	clock := newTestClock()
+	var log errorLog
+	issued := mustIssue(t, stateTokens(t, path, clock, &log), testGrant())
+
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read state file: %v", err)
+	}
+	var env envelope
+	if err := json.Unmarshal(raw, &env); err != nil {
+		t.Fatalf("parse state file: %v", err)
+	}
+	var tables map[string][]map[string]any
+	if err := json.Unmarshal(env.Tables, &tables); err != nil {
+		t.Fatalf("parse tables: %v", err)
+	}
+	for _, name := range []string{"access", "refresh"} {
+		for _, record := range tables[name] {
+			record["scopes"] = []string{"openid", "email"}
+			record["claims"].(map[string]any)["node"] = "laptop.example.ts.net."
+			record["claims"].(map[string]any)["scope"] = "openid email"
+		}
+	}
+	if env.Tables, err = json.Marshal(tables); err != nil {
+		t.Fatalf("encode tables: %v", err)
+	}
+	store := newStateStore(path, anchorFor(path), nil)
+	env.MAC = base64.RawStdEncoding.EncodeToString(store.mac(env.Version, env.Generation, env.Tables))
+	if raw, err = json.Marshal(env); err != nil {
+		t.Fatalf("encode state file: %v", err)
+	}
+	if err := os.WriteFile(path, raw, 0o600); err != nil {
+		t.Fatalf("write state file: %v", err)
+	}
+
+	after := stateTokens(t, path, clock, &log)
+	if len(log.errs) > 0 {
+		t.Fatalf("state errors: %v", log.errs)
+	}
+	id, err := after.Verify(t.Context(), issued.AccessToken, testResource)
+	if err != nil {
+		t.Fatalf("Verify after loading an earlier file: %v", err)
+	}
+	for _, claim := range []string{"node", "scope", "groups"} {
+		if _, ok := id.Claims[claim]; ok {
+			t.Errorf("identity carries %q from the earlier file: %v", claim, id.Claims)
+		}
+	}
+}

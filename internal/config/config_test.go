@@ -220,7 +220,7 @@ func TestParseRejectsFailOpenPolicy(t *testing.T) {
 		},
 		{
 			name:  "claim with empty value only",
-			allow: []Match{{Claim: map[string]string{"scope": ""}}},
+			allow: []Match{{Claim: map[string]string{"name": ""}}},
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -237,8 +237,9 @@ func TestParseRejectsFailOpenPolicy(t *testing.T) {
 }
 
 // TestParseRejectsUnevaluableClaimCondition covers a claim condition that sits
-// beside a real one, so the rule reads as an allowance while the empty name or
-// value it carries matches no identity.
+// beside a real one, so the rule reads as an allowance while the name or value
+// it carries matches no identity: an empty one, or a claim tailgate never
+// records on a grant.
 func TestParseRejectsUnevaluableClaimCondition(t *testing.T) {
 	for _, tc := range []struct {
 		name  string
@@ -250,7 +251,15 @@ func TestParseRejectsUnevaluableClaimCondition(t *testing.T) {
 		},
 		{
 			name:  "empty claim value beside an email",
-			match: Match{Email: "ben@example.com", Claim: map[string]string{"username": ""}},
+			match: Match{Email: "ben@example.com", Claim: map[string]string{"client_id": ""}},
+		},
+		{
+			name:  "node claim, which tailgate does not record",
+			match: Match{Email: "ben@example.com", Claim: map[string]string{"node": "laptop"}},
+		},
+		{
+			name:  "scope claim, which tailgate does not issue",
+			match: Match{Email: "ben@example.com", Claim: map[string]string{"scope": "openid"}},
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -261,6 +270,21 @@ func TestParseRejectsUnevaluableClaimCondition(t *testing.T) {
 			}
 			if _, err := d.parse(); err == nil {
 				t.Fatal("expected error for a claim condition no identity can match")
+			}
+		})
+	}
+}
+
+func TestParseAcceptsMatchableClaims(t *testing.T) {
+	for _, claim := range MatchClaims {
+		t.Run(claim, func(t *testing.T) {
+			d := document{
+				Node:      Node{Hostname: "tailgate", Port: 443},
+				Upstreams: []upstream{{Name: "github", Transport: "http", URL: "http://127.0.0.1:9000/mcp"}},
+				Policy:    []Rule{{Upstream: "github", Allow: []Match{{Email: "ben@example.com", Claim: map[string]string{claim: "value"}}}}},
+			}
+			if _, err := d.parse(); err != nil {
+				t.Fatalf("parse: %v", err)
 			}
 		})
 	}

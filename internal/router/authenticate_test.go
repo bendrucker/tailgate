@@ -20,7 +20,7 @@ func TestMissingCredentialGetsBareChallenge(t *testing.T) {
 	if resp.StatusCode != http.StatusUnauthorized {
 		t.Fatalf("status = %d, want 401", resp.StatusCode)
 	}
-	want := `Bearer resource_metadata="https://` + testFQDN + `/.well-known/oauth-protected-resource/mcp/` + httpUpstream + `", scope="openid email"`
+	want := `Bearer resource_metadata="https://` + testFQDN + `/.well-known/oauth-protected-resource/mcp/` + httpUpstream + `"`
 	if got := resp.Header.Get("WWW-Authenticate"); got != want {
 		t.Errorf("WWW-Authenticate = %q, want %q", got, want)
 	}
@@ -42,7 +42,7 @@ func TestMissingCredentialGetsBareChallenge(t *testing.T) {
 }
 
 func TestAuthorizationHeaderParsing(t *testing.T) {
-	bearer := `Bearer resource_metadata="https://` + testFQDN + `/.well-known/oauth-protected-resource/mcp/` + httpUpstream + `", scope="openid email"`
+	bearer := `Bearer resource_metadata="https://` + testFQDN + `/.well-known/oauth-protected-resource/mcp/` + httpUpstream + `"`
 
 	for _, tc := range []struct {
 		name      string
@@ -159,37 +159,5 @@ func TestVerifierOutageIsUnavailableWithoutChallenge(t *testing.T) {
 				t.Errorf("audit mismatch (-want +got):\n%s", diff)
 			}
 		})
-	}
-}
-
-// RFC 6750 section 3.1 answers a scope failure with 403: the credential is
-// good, so challenging the client to re-authenticate under the same grant
-// would only produce the same token. The challenge still rides along, because
-// a client reading only the status learns nothing about what to request.
-func TestInsufficientScopeIsForbiddenWithAChallenge(t *testing.T) {
-	h := newHarness(t)
-	h.grant("good", "42", "user@example.com", httpUpstream)
-	h.verifier.err = fmt.Errorf("%w: token was not granted email", auth.ErrInsufficientScope)
-
-	resp := h.serve(post("/mcp/"+httpUpstream, "good"))
-	if resp.StatusCode != http.StatusForbidden {
-		t.Fatalf("status = %d, want 403", resp.StatusCode)
-	}
-	want := `Bearer resource_metadata="https://` + testFQDN + `/.well-known/oauth-protected-resource/mcp/` + httpUpstream +
-		`", scope="openid email", error="insufficient_scope"`
-	if got := resp.Header.Get("WWW-Authenticate"); got != want {
-		t.Errorf("WWW-Authenticate = %q, want %q", got, want)
-	}
-	if h.httpUp.count() != 0 {
-		t.Error("an insufficiently scoped request reached the transport")
-	}
-	wantAudit := []auditRecord{{
-		Level:    slog.LevelWarn.String(),
-		Outcome:  audit.OutcomeDeny,
-		Upstream: httpUpstream,
-		Reason:   ReasonInsufficientScope,
-	}}
-	if diff := cmp.Diff(wantAudit, h.audit.decisions()); diff != "" {
-		t.Errorf("audit mismatch (-want +got):\n%s", diff)
 	}
 }

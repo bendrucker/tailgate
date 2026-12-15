@@ -10,8 +10,8 @@ package auth
 
 // Identity is the person a token was issued to. Subject is the bare decimal
 // tailnet user ID and Email the tailnet login name. Claims carries both plus
-// the grant's scope, client, and audience, so policy can match on any of them
-// without changing this contract.
+// the person's display name and the grant's client and audience, which a
+// policy's claim conditions match.
 type Identity struct {
 	Subject string
 	Email   string

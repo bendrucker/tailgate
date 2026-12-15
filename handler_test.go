@@ -105,7 +105,10 @@ func testHandler(t *testing.T, respond http.HandlerFunc) (http.Handler, *fakeVer
 	authServer, err := authserver.New(authserver.Options{
 		Resources:   urls,
 		HasUpstream: func(name string) bool { return name == testUpstream },
-		Tokens:      auth.NewTokens(),
+		Authorize: func(id auth.Identity, upstream string) auth.Decision {
+			return auth.Decision{Identity: id, Upstream: upstream, Allow: upstream == testUpstream}
+		},
+		Tokens: auth.NewTokens(),
 		Identify: func(context.Context, netip.AddrPort) (*apitype.WhoIsResponse, error) {
 			return nil, errors.New("no tailnet in this test")
 		},
