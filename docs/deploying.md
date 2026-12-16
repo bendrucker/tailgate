@@ -301,4 +301,4 @@ At `trace`, `Authorization`, `Proxy-Authorization`, and `Cookie` show only a sch
 
 A non-empty `TAILGATE_TSNET_DEBUG` routes the embedded node's logs to `slog`, where Funnel ingress problems show up.
 
-[architecture.md](architecture.md) maps the internals. [security.md](security.md) covers trust boundaries and known limitations, including revocation lag.
+[architecture.md](architecture.md) maps the internals. [security.md](security.md) covers trust boundaries and known limitations.
