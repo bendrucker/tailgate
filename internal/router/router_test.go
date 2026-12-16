@@ -28,7 +28,6 @@ import (
 const (
 	testFQDN      = "tailgate.example.ts.net"
 	testPort      = 443
-	testIssuer    = "https://idp.example.ts.net"
 	testOrigin    = "https://tailgate.example.ts.net"
 	httpUpstream  = "docs"
 	stdioUpstream = "files"
@@ -202,7 +201,7 @@ func newHarness(t *testing.T, configure ...func(*Options)) *harness {
 	if err != nil {
 		t.Fatalf("NewURLs: %v", err)
 	}
-	metadata, err := resource.NewHandler(urls, testIssuer, []string{httpUpstream, stdioUpstream})
+	metadata, err := resource.NewHandler(urls, []string{httpUpstream, stdioUpstream})
 	if err != nil {
 		t.Fatalf("NewHandler: %v", err)
 	}
@@ -318,7 +317,7 @@ func TestRouteServesMetadataWithoutAuth(t *testing.T) {
 	}
 	want := resource.Metadata{
 		Resource:               h.urls.ResourceURL(httpUpstream),
-		AuthorizationServers:   []string{testIssuer},
+		AuthorizationServers:   []string{testOrigin},
 		BearerMethodsSupported: []string{"header"},
 	}
 	if diff := cmp.Diff(want, doc); diff != "" {

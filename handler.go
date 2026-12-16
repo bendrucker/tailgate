@@ -32,7 +32,7 @@ func handler(cfg *config.Config, urls *resource.URLs, verifier router.Verifier, 
 
 	// The metadata names tailgate itself as the authorization server, since
 	// tailgate issues the tokens its upstreams accept.
-	metadata, err := resource.NewHandler(urls, urls.Origin(), upstreamNames(cfg))
+	metadata, err := resource.NewHandler(urls, upstreamNames(cfg))
 	if err != nil {
 		return nil, errors.Join(err, closeUpstreams(routes))
 	}

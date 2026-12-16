@@ -16,7 +16,7 @@ func testHandler(t *testing.T) (*URLs, *Handler) {
 	if err != nil {
 		t.Fatalf("NewURLs: %v", err)
 	}
-	handler, err := NewHandler(urls, "https://idp.tail1234.ts.net", []string{"github", "linear"})
+	handler, err := NewHandler(urls, []string{"github", "linear"})
 	if err != nil {
 		t.Fatalf("NewHandler: %v", err)
 	}
@@ -36,7 +36,7 @@ func TestHandlerServesMetadata(t *testing.T) {
 			path: "/.well-known/oauth-protected-resource/mcp/github",
 			expected: Metadata{
 				Resource:               "https://tailgate.tail1234.ts.net/mcp/github",
-				AuthorizationServers:   []string{"https://idp.tail1234.ts.net"},
+				AuthorizationServers:   []string{"https://tailgate.tail1234.ts.net"},
 				BearerMethodsSupported: []string{"header"},
 			},
 		},
@@ -45,7 +45,7 @@ func TestHandlerServesMetadata(t *testing.T) {
 			path: "/.well-known/oauth-protected-resource/mcp/linear",
 			expected: Metadata{
 				Resource:               "https://tailgate.tail1234.ts.net/mcp/linear",
-				AuthorizationServers:   []string{"https://idp.tail1234.ts.net"},
+				AuthorizationServers:   []string{"https://tailgate.tail1234.ts.net"},
 				BearerMethodsSupported: []string{"header"},
 			},
 		},
@@ -83,7 +83,7 @@ func TestHandlerServesOnlyDocumentFields(t *testing.T) {
 	}
 	expected := map[string]any{
 		"resource":                 "https://tailgate.tail1234.ts.net/mcp/github",
-		"authorization_servers":    []any{"https://idp.tail1234.ts.net"},
+		"authorization_servers":    []any{"https://tailgate.tail1234.ts.net"},
 		"bearer_methods_supported": []any{"header"},
 	}
 	if diff := cmp.Diff(expected, got); diff != "" {
@@ -211,46 +211,19 @@ func TestNewHandlerRejects(t *testing.T) {
 
 	for _, tc := range []struct {
 		name      string
-		issuer    string
 		upstreams []string
 	}{
-		{name: "empty issuer", issuer: "", upstreams: []string{"github"}},
-		{name: "relative issuer", issuer: "idp.tail1234.ts.net", upstreams: []string{"github"}},
-		{name: "issuer with query", issuer: "https://idp.tail1234.ts.net?x=1", upstreams: []string{"github"}},
-		{name: "issuer with fragment", issuer: "https://idp.tail1234.ts.net#x", upstreams: []string{"github"}},
-		{name: "empty upstream name", issuer: "https://idp.tail1234.ts.net", upstreams: []string{""}},
-		{name: "upstream name with slash", issuer: "https://idp.tail1234.ts.net", upstreams: []string{"a/b"}},
-		{name: "upstream name traversal", issuer: "https://idp.tail1234.ts.net", upstreams: []string{".."}},
-		{name: "upstream name needing escape", issuer: "https://idp.tail1234.ts.net", upstreams: []string{"a b"}},
-		{name: "duplicate upstream", issuer: "https://idp.tail1234.ts.net", upstreams: []string{"github", "github"}},
+		{name: "empty upstream name", upstreams: []string{""}},
+		{name: "upstream name with slash", upstreams: []string{"a/b"}},
+		{name: "upstream name traversal", upstreams: []string{".."}},
+		{name: "upstream name needing escape", upstreams: []string{"a b"}},
+		{name: "duplicate upstream", upstreams: []string{"github", "github"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			if _, err := NewHandler(urls, tc.issuer, tc.upstreams); err == nil {
-				t.Errorf("expected error for issuer %q upstreams %v", tc.issuer, tc.upstreams)
+			if _, err := NewHandler(urls, tc.upstreams); err == nil {
+				t.Errorf("expected error for upstreams %v", tc.upstreams)
 			}
 		})
-	}
-}
-
-func TestNewHandlerTrimsIssuerSlash(t *testing.T) {
-	urls, err := NewURLs("tailgate.tail1234.ts.net", 443)
-	if err != nil {
-		t.Fatalf("NewURLs: %v", err)
-	}
-	handler, err := NewHandler(urls, "https://idp.tail1234.ts.net/", []string{"github"})
-	if err != nil {
-		t.Fatalf("NewHandler: %v", err)
-	}
-
-	rec := httptest.NewRecorder()
-	handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/.well-known/oauth-protected-resource/mcp/github", nil))
-
-	var got Metadata
-	if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
-		t.Fatalf("decode body %q: %v", rec.Body.String(), err)
-	}
-	if diff := cmp.Diff([]string{"https://idp.tail1234.ts.net"}, got.AuthorizationServers); diff != "" {
-		t.Errorf("authorization_servers mismatch (-want +got):\n%s", diff)
 	}
 }
 
@@ -291,7 +264,7 @@ func TestDiscoveryFollowsChallenge(t *testing.T) {
 	if doc.Resource != urls.ResourceURL("github") {
 		t.Errorf("expected resource %s, got %s", urls.ResourceURL("github"), doc.Resource)
 	}
-	if diff := cmp.Diff([]string{"https://idp.tail1234.ts.net"}, doc.AuthorizationServers); diff != "" {
+	if diff := cmp.Diff([]string{"https://tailgate.tail1234.ts.net"}, doc.AuthorizationServers); diff != "" {
 		t.Errorf("authorization_servers mismatch (-want +got):\n%s", diff)
 	}
 }

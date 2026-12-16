@@ -38,17 +38,12 @@ type Handler struct {
 }
 
 // NewHandler builds the metadata documents for the named upstreams, naming
-// server as where clients obtain tokens. It must be an origin that answers RFC
-// 8414 discovery and serves the endpoints that discovery advertises, since a
-// client trusting this document goes there and looks no further.
-func NewHandler(urls *URLs, server string, upstreams []string) (*Handler, error) {
+// tailgate's own origin as where clients obtain tokens.
+func NewHandler(urls *URLs, upstreams []string) (*Handler, error) {
 	if urls == nil {
 		return nil, fmt.Errorf("resource: nil URLs")
 	}
-	authorizationServer, err := canonicalIssuer(server)
-	if err != nil {
-		return nil, err
-	}
+	authorizationServer := urls.Origin()
 
 	documents := make(map[string][]byte, len(upstreams))
 	for _, name := range upstreams {
@@ -104,27 +99,6 @@ func (h *Handler) document(u *url.URL) ([]byte, bool) {
 	}
 	doc, ok := h.documents[name]
 	return doc, ok
-}
-
-// canonicalIssuer normalizes the issuer identifier the same way the verifier
-// does, so the authorization server a client discovers here is the one that
-// issued the token the verifier will accept.
-func canonicalIssuer(issuer string) (string, error) {
-	trimmed := strings.TrimSuffix(strings.TrimSpace(issuer), "/")
-	parsed, err := url.Parse(trimmed)
-	if err != nil {
-		return "", fmt.Errorf("resource: parse issuer %q: %w", issuer, err)
-	}
-	if parsed.Scheme != "https" && parsed.Scheme != "http" {
-		return "", fmt.Errorf("resource: issuer %q must be an http or https URL", issuer)
-	}
-	if parsed.Host == "" {
-		return "", fmt.Errorf("resource: issuer %q has no host", issuer)
-	}
-	if parsed.RawQuery != "" || parsed.Fragment != "" {
-		return "", fmt.Errorf("resource: issuer %q must have no query or fragment", issuer)
-	}
-	return trimmed, nil
 }
 
 // ValidateName reports whether an upstream name is a single path segment that

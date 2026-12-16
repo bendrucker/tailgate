@@ -15,7 +15,6 @@ const notificationBuffer = 64
 
 // listener is one open subscriptions/listen stream.
 type listener struct {
-	key int64
 	// notifications carries the child's messages to the HTTP handler serving
 	// the stream. Sends never block the child's reader: a full channel closes
 	// the stream instead.
@@ -46,19 +45,18 @@ func (s *session) listen(max int) (*listener, func(), error) {
 	if len(s.listeners) >= max {
 		return nil, nil, fmt.Errorf("%w: %d subscription streams", proxy.ErrCapExceeded, max)
 	}
-	s.nextKey++
-	l := &listener{key: s.nextKey, notifications: make(chan []byte, notificationBuffer)}
-	s.listeners[l.key] = l
+	l := &listener{notifications: make(chan []byte, notificationBuffer)}
+	s.listeners[l] = struct{}{}
 	return l, func() { s.unlisten(l) }, nil
 }
 
 func (s *session) unlisten(l *listener) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if _, ok := s.listeners[l.key]; !ok {
+	if _, ok := s.listeners[l]; !ok {
 		return
 	}
-	delete(s.listeners, l.key)
+	delete(s.listeners, l)
 	s.closeLocked(l)
 }
 
@@ -75,7 +73,7 @@ func (s *session) broadcast(line []byte) {
 		s.logger.Debug("dropping notification with no open subscription stream")
 		return
 	}
-	for _, l := range s.listeners {
+	for l := range s.listeners {
 		if l.closed {
 			continue
 		}
@@ -84,7 +82,7 @@ func (s *session) broadcast(line []byte) {
 		default:
 			s.logger.Warn("subscription stream fell behind, closing it")
 			l.overflowed = true
-			delete(s.listeners, l.key)
+			delete(s.listeners, l)
 			s.closeLocked(l)
 		}
 	}
@@ -95,8 +93,8 @@ func (s *session) broadcast(line []byte) {
 func (s *session) closeAllListeners() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	for key, l := range s.listeners {
-		delete(s.listeners, key)
+	for l := range s.listeners {
+		delete(s.listeners, l)
 		s.closeLocked(l)
 	}
 }

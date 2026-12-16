@@ -181,10 +181,6 @@ func WithClock(now func() time.Time) TokensOption {
 	return func(o *tokensOptions) { o.now = now }
 }
 
-func WithAccessTokenTTL(d time.Duration) TokensOption {
-	return func(o *tokensOptions) { o.accessTTL = d }
-}
-
 func WithRefreshTokenTTL(d time.Duration) TokensOption {
 	return func(o *tokensOptions) { o.refreshTTL = d }
 }

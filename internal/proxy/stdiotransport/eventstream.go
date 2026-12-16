@@ -58,10 +58,6 @@ func (s *eventStream) write(raw []byte) error {
 	if _, err := s.w.Write(raw); err != nil {
 		return errStreamClosed
 	}
-	return s.flush()
-}
-
-func (s *eventStream) flush() error {
 	if err := s.control.Flush(); err != nil {
 		return errStreamClosed
 	}

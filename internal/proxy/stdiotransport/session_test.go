@@ -18,7 +18,7 @@ func newTestSession() *session {
 		logger:    testLogger(),
 		exited:    make(chan struct{}),
 		pending:   make(map[string]chan []byte),
-		listeners: make(map[int64]*listener),
+		listeners: make(map[*listener]struct{}),
 	}
 }
 
