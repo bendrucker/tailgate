@@ -10,13 +10,13 @@ tailgate works end to end and fronts the author's own MCP servers for Claude and
 
 ```mermaid
 flowchart LR
-  client[MCP client] -->|HTTPS via Funnel| edge[Tailscale edge]
-  edge -->|relayed TCP| tg
-  person[browser on the tailnet] -->|"approves at /authorize<br/>with a passkey"| tg
   subgraph tg[tailgate node]
     as[authorization server]
     rs[token lookup, audience, policy]
   end
+  client[MCP client] -->|HTTPS via Funnel| edge[Tailscale edge]
+  edge -->|relayed TCP| tg
+  person[browser on the tailnet] -->|"approves at /authorize<br/>with a passkey"| tg
   as -->|fetches the client's metadata document| origin[client's origin]
   as -->|digests and passkeys| state[(tokens.json)]
   keychain[(keychain item)] -.->|keys and generation| state
