@@ -55,8 +55,8 @@ Dispatch clones the request with the identity in its context, strips credentials
 
 | Table | Entries live | Cap | When full |
 |---|---|---|---|
-| Access tokens | 1 hour | 16,384 | Evicts the oldest |
-| Refresh tokens | 30 days, renewed on each rotation up to 90 days from the code's redemption | 16,384 | Evicts the oldest |
+| Access tokens | 1 hour | 16,384 | Evicts the least recently used |
+| Refresh tokens | 30 days, renewed on each rotation up to 90 days from the code's redemption | 16,384 | Evicts the least recently used |
 | Rotated refresh tokens | Until each would have expired | 65,536 | Refuses new entries |
 | Revoked grants | Until their last token could have been issued | 4,096 | Refuses new entries |
 
@@ -64,7 +64,7 @@ Dispatch clones the request with the identity in its context, strips credentials
 
 Without `state_dir`, the tables live in memory and a restart sends every client back through consent. With it:
 
-- The tables and enrolled passkeys are written to `state_dir/tokens.json`, as digests, after every issue and revocation, and read at startup.
+- The tables, with each token as its HMAC digest, and the enrolled passkeys' public records are written to `state_dir/tokens.json` after every issue and revocation, and read at startup.
 - A redemption is written with the pair its refresh issues, so a crash cannot record a client's only refresh token as spent.
 - A failed write removes the file, so it is current or absent. An unreadable file is renamed to `tokens.json.unreadable` and the tables start empty.
 - A keychain item (service `dev.bendrucker.tailgate`, account the absolute `state_dir`) holds 32 random bytes, from which the digest and MAC keys derive, and an 8-byte generation. When it cannot be opened, the tables live in memory.

@@ -168,7 +168,7 @@ The OAuth endpoints answer in OAuth's grammar, since no client probes them for a
 With `state_dir` set and the keychain readable, grants and passkeys persist in `state_dir/tokens.json`:
 
 - Written at `0600`, and refused at startup if readable beyond its owner.
-- Holds HMAC digests only, so reading it yields no bearer.
+- Holds each token only as its HMAC digest, beside grant metadata and public passkey records, so reading it yields no bearer.
 - A keychain item, restricted by code signature to the binary that created it, holds the HMAC key and a generation counter.
 - A MAC over tables and generation rejects any record tailgate did not write. An older generation, such as a restored backup, is refused so it cannot revive a revoked grant.
 - A failed write removes the file rather than leave a stale one.
