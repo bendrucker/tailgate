@@ -39,7 +39,7 @@ func (s *eventStream) send(message []byte) error {
 	// A message spanning lines would frame as several events, and the child's
 	// output is newline-delimited only by convention on the way in.
 	var event bytes.Buffer
-	for _, line := range bytes.Split(bytes.TrimRight(message, "\r\n"), []byte("\n")) {
+	for line := range bytes.SplitSeq(bytes.TrimRight(message, "\r\n"), []byte("\n")) {
 		event.WriteString("data: ")
 		event.Write(bytes.TrimSuffix(line, []byte("\r")))
 		event.WriteString("\n")

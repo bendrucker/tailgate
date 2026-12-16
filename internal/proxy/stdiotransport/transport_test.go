@@ -426,9 +426,7 @@ func TestConcurrentRequestsCorrelateByID(t *testing.T) {
 	var wg sync.WaitGroup
 	results := make([]map[string]any, requests)
 	for i := range requests {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
+		wg.Go(func() {
 			id := i + 100
 			response := h.do(t, call{
 				subject: "alice",
@@ -441,7 +439,7 @@ func TestConcurrentRequestsCorrelateByID(t *testing.T) {
 				return
 			}
 			results[i] = decodeMessage(t, response)
-		}()
+		})
 	}
 
 	inflight := make([]message, 0, requests)
@@ -696,9 +694,7 @@ func TestSessionCapIsPerIdentity(t *testing.T) {
 	sessions := make([]string, attempts)
 	refusals := make(chan struct{}, attempts)
 	for i := range attempts {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
+		wg.Go(func() {
 			response := h.do(t, call{subject: "alice", body: initializeBody})
 			defer response.Body.Close()
 			statuses[i] = response.StatusCode
@@ -706,7 +702,7 @@ func TestSessionCapIsPerIdentity(t *testing.T) {
 			if response.StatusCode == http.StatusTooManyRequests {
 				refusals <- struct{}{}
 			}
-		}()
+		})
 	}
 	for range attempts - 2 {
 		select {
@@ -1506,9 +1502,7 @@ func TestRequestsRacingTheReaperAreNeverBadGateway(t *testing.T) {
 
 	var wg sync.WaitGroup
 	for range 8 {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
+		wg.Go(func() {
 			for range 20 {
 				response := h.do(t, call{subject: "alice", body: initializeBody})
 				session := response.Header.Get(sessionHeader)
@@ -1529,7 +1523,7 @@ func TestRequestsRacingTheReaperAreNeverBadGateway(t *testing.T) {
 					return
 				}
 			}
-		}()
+		})
 	}
 	wg.Wait()
 }
@@ -1550,7 +1544,7 @@ func TestSessionLogTagsUpstreamOnce(t *testing.T) {
 	if written == "" {
 		t.Fatal("expected the established session to be logged")
 	}
-	for _, line := range strings.Split(written, "\n") {
+	for line := range strings.SplitSeq(written, "\n") {
 		if count := strings.Count(line, `"upstream"`); count != 1 {
 			t.Errorf("expected 1 upstream attribute, got %d in %s", count, line)
 		}

@@ -1,7 +1,6 @@
 package router
 
 import (
-	"encoding/json"
 	"log/slog"
 	"net/http"
 	"strconv"
@@ -463,14 +462,12 @@ func TestSessionBindingsAreConcurrencySafe(t *testing.T) {
 
 	var wg sync.WaitGroup
 	for i := range 32 {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
+		wg.Go(func() {
 			key := sessionKey("docs", strconv.Itoa(i%8))
 			bindings.bind(key, strconv.Itoa(i))
 			bindings.holds(key, strconv.Itoa(i))
 			bindings.release(key)
-		}()
+		})
 	}
 	wg.Wait()
 }
@@ -506,25 +503,7 @@ func TestRepeatedSessionHeaderIsRefused(t *testing.T) {
 			if resp.StatusCode != http.StatusBadRequest {
 				t.Fatalf("status = %d, want 400", resp.StatusCode)
 			}
-			if contentType := resp.Header.Get("Content-Type"); contentType != "application/json" {
-				t.Errorf("Content-Type = %q, want application/json", contentType)
-			}
-
-			var body struct {
-				JSONRPC string `json:"jsonrpc"`
-				Error   struct {
-					Code int `json:"code"`
-				} `json:"error"`
-			}
-			if err := json.NewDecoder(resp.Body).Decode(&body); err != nil {
-				t.Fatalf("decode: %v", err)
-			}
-			if body.JSONRPC != "2.0" {
-				t.Errorf("jsonrpc = %q, want 2.0", body.JSONRPC)
-			}
-			if body.Error.Code != protocol.CodeInvalidRequest {
-				t.Errorf("error code = %d, want %d", body.Error.Code, protocol.CodeInvalidRequest)
-			}
+			assertRPCError(t, resp, protocol.CodeInvalidRequest)
 			if got := h.httpUp.count() + h.stdioUp.count(); got != served {
 				t.Error("ambiguous session request reached a transport")
 			}

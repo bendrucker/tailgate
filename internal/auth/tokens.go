@@ -134,7 +134,6 @@ type Tokens struct {
 	// digestKey keys tokenDigest. It comes from the state file's anchor, or
 	// is random for tables that live in memory only.
 	digestKey      []byte
-	accessTTL      time.Duration
 	refreshTTL     time.Duration
 	familyLifetime time.Duration
 	access         *tokenCache[grantEntry]
@@ -161,7 +160,6 @@ type TokensOption func(*tokensOptions)
 
 type tokensOptions struct {
 	now                   func() time.Time
-	accessTTL             time.Duration
 	refreshTTL            time.Duration
 	familyLifetime        time.Duration
 	accessTokens          int
@@ -216,7 +214,6 @@ func withConsumedTableSize(n int) TokensOption {
 func NewTokens(opts ...TokensOption) *Tokens {
 	o := tokensOptions{
 		now:                   time.Now,
-		accessTTL:             DefaultAccessTokenTTL,
 		refreshTTL:            DefaultRefreshTokenTTL,
 		familyLifetime:        DefaultRefreshFamilyLifetime,
 		accessTokens:          defaultAccessTokens,
@@ -229,9 +226,6 @@ func NewTokens(opts ...TokensOption) *Tokens {
 	if o.now == nil {
 		o.now = time.Now
 	}
-	if o.accessTTL <= 0 {
-		o.accessTTL = DefaultAccessTokenTTL
-	}
 	if o.refreshTTL <= 0 {
 		o.refreshTTL = DefaultRefreshTokenTTL
 	}
@@ -241,7 +235,6 @@ func NewTokens(opts ...TokensOption) *Tokens {
 	t := &Tokens{
 		now:            o.now,
 		digestKey:      randomKey(),
-		accessTTL:      o.accessTTL,
 		refreshTTL:     o.refreshTTL,
 		familyLifetime: o.familyLifetime,
 		access:         newTokenCache[grantEntry](o.accessTokens),
@@ -361,7 +354,7 @@ func (t *Tokens) Issue(g Grant) (Issued, error) {
 		g.family = newToken()
 		g.familyStart = now
 	}
-	entry := grantEntry{grant: cloneGrant(g), issued: now, expires: now.Add(t.accessTTL)}
+	entry := grantEntry{grant: cloneGrant(g), issued: now, expires: now.Add(DefaultAccessTokenTTL)}
 	access := newToken()
 	t.access.put(t.tokenDigest(access), entry, entry.expires, now)
 
@@ -377,7 +370,7 @@ func (t *Tokens) Issue(g Grant) (Issued, error) {
 		return Issued{}, fmt.Errorf("%w: the grant was revoked", ErrInvalidToken)
 	}
 	_ = t.persist()
-	return Issued{AccessToken: access, RefreshToken: refresh, ExpiresIn: t.accessTTL, family: g.family}, nil
+	return Issued{AccessToken: access, RefreshToken: refresh, ExpiresIn: DefaultAccessTokenTTL, family: g.family}, nil
 }
 
 // Redeem consumes a refresh token and returns the grant it carried, so the

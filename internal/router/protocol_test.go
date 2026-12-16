@@ -1,7 +1,6 @@
 package router
 
 import (
-	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -120,25 +119,7 @@ func TestProtocolRefusalsAreJSONRPC(t *testing.T) {
 			if resp.StatusCode != http.StatusBadRequest {
 				t.Fatalf("status = %d, want 400", resp.StatusCode)
 			}
-			if contentType := resp.Header.Get("Content-Type"); contentType != "application/json" {
-				t.Errorf("Content-Type = %q, want application/json", contentType)
-			}
-
-			var body struct {
-				JSONRPC string `json:"jsonrpc"`
-				Error   struct {
-					Code int `json:"code"`
-				} `json:"error"`
-			}
-			if err := json.NewDecoder(resp.Body).Decode(&body); err != nil {
-				t.Fatalf("decode: %v", err)
-			}
-			if body.JSONRPC != "2.0" {
-				t.Errorf("jsonrpc = %q, want 2.0", body.JSONRPC)
-			}
-			if body.Error.Code != tc.code {
-				t.Errorf("error code = %d, want %d", body.Error.Code, tc.code)
-			}
+			assertRPCError(t, resp, tc.code)
 		})
 	}
 }

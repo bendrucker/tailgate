@@ -98,9 +98,7 @@ func TestStatelessConcurrentRequestsReuseOneID(t *testing.T) {
 	var wait sync.WaitGroup
 	echoes := make([]string, requests)
 	for i := range requests {
-		wait.Add(1)
-		go func() {
-			defer wait.Done()
+		wait.Go(func() {
 			body := statelessBody(1, "tools/call", fmt.Sprintf(`{"echo":"echo-%d"}`, i))
 			response := h.do(t, call{subject: "alice", protocol: stateless, body: body})
 			defer response.Body.Close()
@@ -114,7 +112,7 @@ func TestStatelessConcurrentRequestsReuseOneID(t *testing.T) {
 			}
 			result, _ := message["result"].(map[string]any)
 			echoes[i], _ = result["echo"].(string)
-		}()
+		})
 	}
 
 	child := h.children.next(t)
@@ -621,11 +619,9 @@ func TestSubscriptionStreamsAreCappedPerChild(t *testing.T) {
 	responses := make([]*http.Response, attempts)
 	var wait sync.WaitGroup
 	for i := range attempts {
-		wait.Add(1)
-		go func() {
-			defer wait.Done()
+		wait.Go(func() {
 			responses[i] = listen(i + 1)
-		}()
+		})
 	}
 	wait.Wait()
 

@@ -1,7 +1,6 @@
 package router
 
 import (
-	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
@@ -295,24 +294,7 @@ func TestRefusals(t *testing.T) {
 				}
 				return
 			}
-			if contentType := resp.Header.Get("Content-Type"); contentType != "application/json" {
-				t.Errorf("Content-Type = %q, want application/json", contentType)
-			}
-			var body struct {
-				JSONRPC string `json:"jsonrpc"`
-				Error   struct {
-					Code int `json:"code"`
-				} `json:"error"`
-			}
-			if err := json.NewDecoder(resp.Body).Decode(&body); err != nil {
-				t.Fatalf("decode: %v", err)
-			}
-			if body.JSONRPC != "2.0" {
-				t.Errorf("jsonrpc = %q, want 2.0", body.JSONRPC)
-			}
-			if body.Error.Code != tc.code {
-				t.Errorf("error code = %d, want %d", body.Error.Code, tc.code)
-			}
+			assertRPCError(t, resp, tc.code)
 		})
 	}
 }
@@ -364,26 +346,7 @@ func TestRefusalFormatFollowsStatus(t *testing.T) {
 				}
 				return
 			}
-			if contentType := resp.Header.Get("Content-Type"); contentType != "application/json" {
-				t.Errorf("Content-Type = %q, want application/json", contentType)
-			}
-			var body struct {
-				JSONRPC string `json:"jsonrpc"`
-				Error   struct {
-					Code    int    `json:"code"`
-					Message string `json:"message"`
-				} `json:"error"`
-			}
-			if err := json.NewDecoder(resp.Body).Decode(&body); err != nil {
-				t.Fatalf("decode: %v", err)
-			}
-			if body.JSONRPC != "2.0" {
-				t.Errorf("jsonrpc = %q, want 2.0", body.JSONRPC)
-			}
-			if body.Error.Code != tc.code {
-				t.Errorf("error code = %d, want %d", body.Error.Code, tc.code)
-			}
-			if body.Error.Message == "" {
+			if assertRPCError(t, resp, tc.code) == "" {
 				t.Error("error message is empty")
 			}
 		})

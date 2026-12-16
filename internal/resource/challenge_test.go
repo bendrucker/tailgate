@@ -110,7 +110,7 @@ func challengeParam(challenge, key string) (string, bool) {
 	if !ok {
 		return "", false
 	}
-	for _, param := range strings.Split(rest, ", ") {
+	for param := range strings.SplitSeq(rest, ", ") {
 		name, value, ok := strings.Cut(param, "=")
 		if !ok || name != key {
 			continue
