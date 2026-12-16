@@ -11,14 +11,25 @@ tailgate works end to end and fronts the author's own MCP servers for Claude and
 ```mermaid
 flowchart LR
   client[MCP client] -->|HTTPS via Funnel| edge[Tailscale edge]
-  edge -->|relayed TCP| tg[tailgate node]
-  person[browser on the tailnet] -->|/authorize| tg
-  tg -->|fetches client metadata| origin[client's origin]
-  tg -->|/mcp/github| u1[HTTP MCP server]
-  tg -->|/mcp/files| u2[stdio MCP server]
+  edge -->|relayed TCP| tg
+  person[browser on the tailnet] -->|"approves at /authorize<br/>with a passkey"| tg
+  subgraph tg[tailgate node]
+    as[authorization server]
+    rs[token lookup, audience, policy]
+  end
+  as -->|fetches the client's metadata document| origin[client's origin]
+  as -->|digests and passkeys| state[(tokens.json)]
+  keychain[(keychain item)] -.->|keys and generation| state
+  rs -->|/mcp/github| u1[HTTP MCP server]
+  rs -->|/mcp/sqlite| u2[MCP server on a Unix socket]
+  rs -->|/mcp/files| u3[stdio MCP server]
 ```
 
-The Funnel edge relays encrypted TCP and TLS terminates inside tailgate, on a listener whose certificate `tsnet` obtains for the node. tailgate answers an unauthenticated request with a `401` naming the metadata the client needs, and it is the authorization server that metadata points at. A client identifies itself with a Client ID Metadata Document, so nothing is registered and no secret exists anywhere. The person approving the client does so on a consent page reached from a device on the tailnet, where the connection itself says who they are. tailgate keeps only an HMAC-SHA256 digest of each token it issues, in memory and, with `state_dir` set, on disk. Consent is refused to a person no policy rule allows. On every request it looks the bearer token up, checks that the token's audience names the requested upstream, and applies the configured policy. It logs every allow and deny, and strips the client's token before forwarding.
+The Funnel edge relays encrypted TCP and TLS terminates inside tailgate, on a listener whose certificate `tsnet` obtains for the node. tailgate answers an unauthenticated request with a `401` naming its [RFC 9728](https://www.rfc-editor.org/rfc/rfc9728) metadata, and it is the authorization server that metadata points at. A client identifies itself with a Client ID Metadata Document, an HTTPS URL tailgate fetches through a guard that refuses private and tailnet addresses, so nothing is registered and no secret exists anywhere.
+
+The person approving a client does so on a consent page reached from a device on the tailnet, where the connection itself says who they are. Policy must allow that person, the client, and the upstream before the page offers anything, and again when the decision arrives. The tailnet names the device, not who is at it, so the approval is signed with the person's passkey, and the first approval enrolls one. The code it mints is bound to the client, its redirect URI, a PKCE challenge, and one upstream.
+
+tailgate keeps only an HMAC-SHA256 digest of each token it issues, in memory and, with `state_dir` set on macOS, in `tokens.json`. A keychain item that only tailgate's signed binary can read holds the key for those digests and for a MAC over the file, plus a generation that refuses an older copy. On every request tailgate looks the bearer token up, checks that the token's audience names the requested upstream, and applies the configured policy. It logs every allow and deny, and strips the client's token before forwarding.
 
 tailgate speaks every MCP revision from [2024-11-05](https://modelcontextprotocol.io/specification/2024-11-05) through [2026-07-28](https://modelcontextprotocol.io/specification/2026-07-28), resolving each request's revision from its `MCP-Protocol-Version` header, because it controls neither the clients it serves nor the servers it fronts.
 
