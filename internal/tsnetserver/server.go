@@ -71,9 +71,6 @@ type Config struct {
 	// Tags are the ACL tags the node advertises on join. The control server
 	// decides whether the node may adopt them.
 	Tags []string
-	// AuthKey authenticates the node on first join. When empty, tsnet falls
-	// back to TS_AUTHKEY and then to an interactive login URL.
-	AuthKey string
 	// Logger, when set, receives tsnet's user-facing messages, which include
 	// the interactive login URL printed on an unauthenticated first join.
 	Logger *slog.Logger
@@ -113,7 +110,6 @@ func New(cfg Config) (*Server, error) {
 	srv := &tsnet.Server{
 		Hostname:      cfg.Hostname,
 		Dir:           cfg.StateDir,
-		AuthKey:       cfg.AuthKey,
 		AdvertiseTags: cfg.Tags,
 	}
 	if cfg.Logger != nil {

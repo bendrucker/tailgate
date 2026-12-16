@@ -9,9 +9,6 @@ import "strings"
 type ChallengeOptions struct {
 	// Error is an RFC 6750 error code, such as invalid_token.
 	Error string
-	// ErrorDescription is human-readable detail for the developer of the
-	// calling client. It must not restate the credential that failed.
-	ErrorDescription string
 }
 
 // Challenge builds the WWW-Authenticate value for a 401 on the named upstream.
@@ -23,9 +20,6 @@ func (u *URLs) Challenge(name string, opts ChallengeOptions) string {
 	params := []string{"resource_metadata=" + quoteParam(u.MetadataURL(name))}
 	if opts.Error != "" {
 		params = append(params, "error="+quoteParam(opts.Error))
-	}
-	if opts.ErrorDescription != "" {
-		params = append(params, "error_description="+quoteParam(opts.ErrorDescription))
 	}
 	return "Bearer " + strings.Join(params, ", ")
 }

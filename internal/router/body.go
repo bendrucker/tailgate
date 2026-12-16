@@ -34,8 +34,7 @@ func (s bodyStep) check(ex *exchange) *refusal {
 	// server draining the rest of the body for keep-alive reuse.
 	body, err := io.ReadAll(http.MaxBytesReader(ex.rec.Unwrap(), r.Body, s.rt.maxBody))
 	if err != nil {
-		var tooLarge *http.MaxBytesError
-		if errors.As(err, &tooLarge) {
+		if _, ok := errors.AsType[*http.MaxBytesError](err); ok {
 			return s.tooLarge(r)
 		}
 		s.rt.logger.Debug("read request body", "err", err)

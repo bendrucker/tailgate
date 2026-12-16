@@ -31,40 +31,28 @@ func TestChallenge(t *testing.T) {
 			expected: `Bearer resource_metadata="https://tailgate.tail1234.ts.net/.well-known/oauth-protected-resource/mcp/github", error="invalid_token"`,
 		},
 		{
-			name:     "error with description",
-			upstream: "linear",
-			opts:     ChallengeOptions{Error: "invalid_token", ErrorDescription: "token audience does not include this resource"},
-			expected: `Bearer resource_metadata="https://tailgate.tail1234.ts.net/.well-known/oauth-protected-resource/mcp/linear", error="invalid_token", error_description="token audience does not include this resource"`,
-		},
-		{
-			name:     "description only",
-			upstream: "linear",
-			opts:     ChallengeOptions{ErrorDescription: "no bearer token"},
-			expected: `Bearer resource_metadata="https://tailgate.tail1234.ts.net/.well-known/oauth-protected-resource/mcp/linear", error_description="no bearer token"`,
-		},
-		{
 			name:     "quotes escaped",
 			upstream: "github",
-			opts:     ChallengeOptions{ErrorDescription: `token "abc" rejected`},
-			expected: `Bearer resource_metadata="https://tailgate.tail1234.ts.net/.well-known/oauth-protected-resource/mcp/github", error_description="token \"abc\" rejected"`,
+			opts:     ChallengeOptions{Error: `token "abc" rejected`},
+			expected: `Bearer resource_metadata="https://tailgate.tail1234.ts.net/.well-known/oauth-protected-resource/mcp/github", error="token \"abc\" rejected"`,
 		},
 		{
 			name:     "backslash escaped",
 			upstream: "github",
-			opts:     ChallengeOptions{ErrorDescription: `a\b`},
-			expected: `Bearer resource_metadata="https://tailgate.tail1234.ts.net/.well-known/oauth-protected-resource/mcp/github", error_description="a\\b"`,
+			opts:     ChallengeOptions{Error: `a\b`},
+			expected: `Bearer resource_metadata="https://tailgate.tail1234.ts.net/.well-known/oauth-protected-resource/mcp/github", error="a\\b"`,
 		},
 		{
 			name:     "header injection dropped",
 			upstream: "github",
-			opts:     ChallengeOptions{Error: "invalid_token\r\nX-Evil: 1", ErrorDescription: "line\none"},
-			expected: `Bearer resource_metadata="https://tailgate.tail1234.ts.net/.well-known/oauth-protected-resource/mcp/github", error="invalid_tokenX-Evil: 1", error_description="lineone"`,
+			opts:     ChallengeOptions{Error: "invalid_token\r\nX-Evil: 1"},
+			expected: `Bearer resource_metadata="https://tailgate.tail1234.ts.net/.well-known/oauth-protected-resource/mcp/github", error="invalid_tokenX-Evil: 1"`,
 		},
 		{
 			name:     "non ascii bytes dropped",
 			upstream: "github",
-			opts:     ChallengeOptions{ErrorDescription: "caf\u00e9 rejected"},
-			expected: `Bearer resource_metadata="https://tailgate.tail1234.ts.net/.well-known/oauth-protected-resource/mcp/github", error_description="caf rejected"`,
+			opts:     ChallengeOptions{Error: "caf\u00e9 rejected"},
+			expected: `Bearer resource_metadata="https://tailgate.tail1234.ts.net/.well-known/oauth-protected-resource/mcp/github", error="caf rejected"`,
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -94,10 +82,7 @@ func TestChallengeIsWritableHeader(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewURLs: %v", err)
 	}
-	challenge := urls.Challenge("github", ChallengeOptions{
-		Error:            "invalid_token",
-		ErrorDescription: "bad\r\ninput\x00",
-	})
+	challenge := urls.Challenge("github", ChallengeOptions{Error: "bad\r\ninput\x00"})
 
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("WWW-Authenticate", challenge)
@@ -125,7 +110,7 @@ func challengeParam(challenge, key string) (string, bool) {
 	if !ok {
 		return "", false
 	}
-	for _, param := range strings.Split(rest, ", ") {
+	for param := range strings.SplitSeq(rest, ", ") {
 		name, value, ok := strings.Cut(param, "=")
 		if !ok || name != key {
 			continue

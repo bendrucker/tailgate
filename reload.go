@@ -160,11 +160,9 @@ func (r *reloader) Reload() error {
 	}
 	r.logger.Info("configuration reloaded", "path", r.path, "upstreams", len(cfg.Upstreams), "log_level", cfg.LogLevel)
 
-	r.retiring.Add(1)
-	go func() {
-		defer r.retiring.Done()
+	r.retiring.Go(func() {
 		r.retire(*previous)
-	}()
+	})
 	return nil
 }
 

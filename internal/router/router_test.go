@@ -28,7 +28,6 @@ import (
 const (
 	testFQDN      = "tailgate.example.ts.net"
 	testPort      = 443
-	testIssuer    = "https://idp.example.ts.net"
 	testOrigin    = "https://tailgate.example.ts.net"
 	httpUpstream  = "docs"
 	stdioUpstream = "files"
@@ -202,7 +201,7 @@ func newHarness(t *testing.T, configure ...func(*Options)) *harness {
 	if err != nil {
 		t.Fatalf("NewURLs: %v", err)
 	}
-	metadata, err := resource.NewHandler(urls, testIssuer, []string{httpUpstream, stdioUpstream})
+	metadata, err := resource.NewHandler(urls, []string{httpUpstream, stdioUpstream})
 	if err != nil {
 		t.Fatalf("NewHandler: %v", err)
 	}
@@ -318,7 +317,7 @@ func TestRouteServesMetadataWithoutAuth(t *testing.T) {
 	}
 	want := resource.Metadata{
 		Resource:               h.urls.ResourceURL(httpUpstream),
-		AuthorizationServers:   []string{testIssuer},
+		AuthorizationServers:   []string{testOrigin},
 		BearerMethodsSupported: []string{"header"},
 	}
 	if diff := cmp.Diff(want, doc); diff != "" {
@@ -384,7 +383,7 @@ func challengeParam(challenge, name string) (string, bool) {
 	if !ok || scheme != "Bearer" {
 		return "", false
 	}
-	for _, param := range strings.Split(params, ", ") {
+	for param := range strings.SplitSeq(params, ", ") {
 		key, value, ok := strings.Cut(param, "=")
 		if !ok || key != name {
 			continue
@@ -1024,4 +1023,30 @@ func TestServerRecordsTheConnectionAddresses(t *testing.T) {
 			}
 		})
 	}
+}
+
+// assertRPCError checks resp carries a JSON-RPC error object with code, and
+// returns its message.
+func assertRPCError(t *testing.T, resp *http.Response, code int) string {
+	t.Helper()
+	if contentType := resp.Header.Get("Content-Type"); contentType != "application/json" {
+		t.Errorf("Content-Type = %q, want application/json", contentType)
+	}
+	var body struct {
+		JSONRPC string `json:"jsonrpc"`
+		Error   struct {
+			Code    int    `json:"code"`
+			Message string `json:"message"`
+		} `json:"error"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&body); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	if body.JSONRPC != "2.0" {
+		t.Errorf("jsonrpc = %q, want 2.0", body.JSONRPC)
+	}
+	if body.Error.Code != code {
+		t.Errorf("error code = %d, want %d", body.Error.Code, code)
+	}
+	return body.Error.Message
 }

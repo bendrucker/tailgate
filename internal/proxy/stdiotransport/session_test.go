@@ -18,7 +18,7 @@ func newTestSession() *session {
 		logger:    testLogger(),
 		exited:    make(chan struct{}),
 		pending:   make(map[string]chan []byte),
-		listeners: make(map[int64]*listener),
+		listeners: make(map[*listener]struct{}),
 	}
 }
 
@@ -108,9 +108,7 @@ func TestMintedIDsAreUnique(t *testing.T) {
 	keys := make(chan string, minters*each)
 	var wait sync.WaitGroup
 	for range minters {
-		wait.Add(1)
-		go func() {
-			defer wait.Done()
+		wait.Go(func() {
 			for range each {
 				id, key := s.mintID()
 				if key != correlationKey(id) {
@@ -118,7 +116,7 @@ func TestMintedIDsAreUnique(t *testing.T) {
 				}
 				keys <- key
 			}
-		}()
+		})
 	}
 	wait.Wait()
 	close(keys)

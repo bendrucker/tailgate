@@ -555,11 +555,7 @@ func (t *Transport) newSession(ctx context.Context, identity auth.Identity) (*se
 		return nil, err
 	}
 
-	id, err := newSessionID()
-	if err != nil {
-		t.releaseSlot(identity.Subject)
-		return nil, err
-	}
+	id := newSessionID()
 	s, err := t.spawn(id, identity.Subject)
 	if err != nil {
 		t.releaseSlot(identity.Subject)
@@ -811,12 +807,10 @@ func waitForExit(ctx context.Context, sessions []*session) error {
 
 // newSessionID mints a session id that is cryptographically random and visible
 // ASCII, per the MCP session requirements.
-func newSessionID() (string, error) {
+func newSessionID() string {
 	var raw [32]byte
-	if _, err := rand.Read(raw[:]); err != nil {
-		return "", fmt.Errorf("%w: session id: %v", proxy.ErrUpstreamUnavailable, err)
-	}
-	return base64.RawURLEncoding.EncodeToString(raw[:]), nil
+	rand.Read(raw[:])
+	return base64.RawURLEncoding.EncodeToString(raw[:])
 }
 
 func writeJSON(w http.ResponseWriter, response []byte) {

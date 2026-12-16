@@ -37,8 +37,7 @@ type session struct {
 	// fan out to. They exist only under a stateless revision, where a
 	// subscriptions/listen response stream is the sole path a server-initiated
 	// notification has back to a client.
-	listeners map[int64]*listener
-	nextKey   int64
+	listeners map[*listener]struct{}
 
 	// ids mints the correlation ids tailgate substitutes for a caller's own.
 	ids atomic.Uint64
@@ -67,7 +66,7 @@ func (t *Transport) spawn(id string, subject string) (*session, error) {
 		child:     child,
 		exited:    make(chan struct{}),
 		pending:   make(map[string]chan []byte),
-		listeners: make(map[int64]*listener),
+		listeners: make(map[*listener]struct{}),
 	}
 	s.touch()
 	go t.readChild(s)
