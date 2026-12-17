@@ -5,17 +5,12 @@ on:
     branches: [main]
   pull_request:
   workflow_dispatch:
-    inputs:
-      perturb:
-        description: change a widely imported package, as a pull request would
-        type: boolean
-        default: false
 
 permissions:
   contents: read
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event_name == 'workflow_dispatch' && github.run_id || github.head_ref || github.ref }}
+  group: ${{ github.workflow }}-${{ github.head_ref || github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
@@ -31,10 +26,6 @@ jobs:
         with:
           go-version-file: go.mod
           cache: false
-      - &perturb
-        name: perturb
-        if: inputs.perturb
-        run: printf '\n// Probe changes per run.\nvar Probe = "%s"\n' "$GITHUB_RUN_ID" >> internal/protocol/errors.go
       - &go-cache-paths
         name: locate the go caches
         id: go-env
@@ -79,7 +70,6 @@ jobs:
         with:
           go-version-file: go.mod
           cache: false
-      - *perturb
       - *go-cache-paths
       - *go-cache-restore
       - name: test
@@ -100,7 +90,6 @@ jobs:
         with:
           go-version-file: go.mod
           cache: false
-      - *perturb
       - *go-cache-paths
       - *go-cache-restore
       - name: vet
@@ -121,7 +110,6 @@ jobs:
         with:
           go-version-file: go.mod
           cache: false
-      - *perturb
       - *go-cache-paths
       - *go-cache-restore
       - name: verify
@@ -133,7 +121,7 @@ jobs:
       - *go-cache-save
 
   workflows:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-slim
     permissions:
       contents: read
     steps:
