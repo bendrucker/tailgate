@@ -37,6 +37,19 @@
     });
   };
 
+  // A ceremony the browser refuses never reaches the server, so the page
+  // reports it for tailgate's log. The report is best effort.
+  const report = (err) =>
+    fetch("/authorize/passkey-failure", {
+      method: "POST",
+      body: new URLSearchParams({
+        request: form.elements.request.value,
+        name: String(err?.name ?? ""),
+        message: String(err?.message ?? err),
+      }),
+      keepalive: true,
+    }).catch(() => {});
+
   form.addEventListener("submit", async (event) => {
     if (event.submitter?.value !== "approve") return;
     event.preventDefault();
@@ -54,7 +67,9 @@
       form.append(decision);
       form.submit();
     } catch (err) {
-      status.textContent = "The passkey check did not complete (" + err.name + "). Reload the page to try again.";
+      status.textContent = "The passkey check did not complete (" + err.name + "). Approve again to retry.";
+      form.querySelectorAll("button").forEach((b) => (b.disabled = false));
+      report(err);
     }
   });
 })();

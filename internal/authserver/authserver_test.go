@@ -358,7 +358,7 @@ func TestAuthorizationCodeFlow(t *testing.T) {
 		"Content-Type":            "text/html; charset=utf-8",
 		"Cache-Control":           "no-store",
 		"X-Content-Type-Options":  "nosniff",
-		"Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'; script-src " + consentScriptPolicy,
+		"Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'; script-src " + consentScriptPolicy + "; connect-src 'self'",
 		"Referrer-Policy":         "same-origin",
 	} {
 		if got := rec.Header().Get(header); got != want {
@@ -1194,6 +1194,7 @@ func TestHandles(t *testing.T) {
 		want bool
 	}{
 		{path: AuthorizePath, want: true},
+		{path: PasskeyFailurePath, want: true},
 		{path: TokenPath, want: true},
 		{path: MetadataPath, want: true},
 		{path: "/.well-known/openid-configuration"},

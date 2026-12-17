@@ -9,7 +9,7 @@ The router dispatches in this order, after the origin check:
 | Path | Handler |
 |---|---|
 | `/.well-known/oauth-protected-resource[/mcp/<name>]` | RFC 9728 protected-resource metadata (`internal/resource`) |
-| `/.well-known/oauth-authorization-server[/mcp/<name>]`, `/authorize`, `/token`, `/grants` | Authorization server (`internal/authserver`) |
+| `/.well-known/oauth-authorization-server[/mcp/<name>]`, `/authorize`, `/authorize/passkey-failure`, `/token`, `/grants` | Authorization server (`internal/authserver`) |
 | `/`, `/favicon.ico` | Root page and icon (`internal/site`) |
 | `/mcp/<name>` | The named upstream's transport, behind the request pipeline |
 | anything else | `404`, logged but not audited, since no authorization decision was made |
@@ -79,6 +79,7 @@ Without `state_dir`, the tables live in memory and a restart sends every client 
 | `GET /.well-known/oauth-authorization-server` | [RFC 8414](https://www.rfc-editor.org/rfc/rfc8414) metadata: `code` response type, authorization-code and refresh-token grants, no client authentication, S256 PKCE, resource indicators, CIMD support. No OpenID discovery, since tailgate issues no ID tokens. |
 | `GET /authorize` | Identifies a tailnet peer with `WhoIs` before fetching the client's document, checks the request and policy, and renders the consent page with a passkey ceremony |
 | `POST /authorize` | Identifies the peer again, asks policy again, verifies the passkey response, and mints a code |
+| `POST /authorize/passkey-failure` | Logs a passkey ceremony the consent page saw fail in the browser, for the person the page was shown to |
 | `POST /token` | Redeems a code against its PKCE verifier, or rotates a refresh token |
 | `GET /grants`, `POST /grants` | Lists the asking person's live grants, and revokes one of them |
 

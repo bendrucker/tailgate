@@ -76,6 +76,20 @@ func (t *table[T]) take(handle string) (T, bool) {
 	return entry.value, true
 }
 
+// peek returns the value under handle, if it is live, and leaves it in place.
+func (t *table[T]) peek(handle string) (T, bool) {
+	var zero T
+	now := t.now()
+
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	entry, ok := t.entries[digest(handle)]
+	if !ok || !now.Before(entry.expires) {
+		return zero, false
+	}
+	return entry.value, true
+}
+
 // sweep runs under t.mu.
 func (t *table[T]) sweep(now time.Time) {
 	for key, entry := range t.entries {

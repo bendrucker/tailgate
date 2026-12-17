@@ -368,8 +368,8 @@ func TestConsentScriptPolicy(t *testing.T) {
 	}
 	sum := sha256.Sum256([]byte(page[start+len("<script>") : end]))
 	want := "script-src 'sha256-" + base64.StdEncoding.EncodeToString(sum[:]) + "'"
-	if policy := rec.Header().Get("Content-Security-Policy"); !strings.HasSuffix(policy, "; "+want) {
-		t.Errorf("Content-Security-Policy = %q, want it to end with %q", policy, want)
+	if policy := rec.Header().Get("Content-Security-Policy"); !strings.Contains(policy, "; "+want+";") {
+		t.Errorf("Content-Security-Policy = %q, want it to carry %q", policy, want)
 	}
 
 	rec = f.get(GrantsPath, nil, true)
