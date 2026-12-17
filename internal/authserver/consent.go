@@ -16,9 +16,10 @@ import (
 //go:embed consent.html
 var pagesHTML string
 
-// consentScript runs the passkey ceremony on the consent page. It is the only
-// script tailgate serves, and the consent page's policy allows it by digest,
-// so no other script runs there.
+// consentScript runs the passkey ceremony on the consent page and reports a
+// ceremony that fails to PasskeyFailurePath. It is the only script tailgate
+// serves, and the consent page's policy allows it by digest, so no other
+// script runs there.
 //
 //go:embed consent.js
 var consentScript string
@@ -95,7 +96,7 @@ type errorPage struct {
 
 func (s *Server) renderConsent(w http.ResponseWriter, page consentPage) {
 	page.Script = template.JS(consentScript)
-	s.renderPage(w, http.StatusOK, "consent", page, "script-src "+consentScriptPolicy)
+	s.renderPage(w, http.StatusOK, "consent", page, "script-src "+consentScriptPolicy+"; connect-src 'self'")
 }
 
 func (s *Server) renderError(w http.ResponseWriter, status int, title, detail string) {
@@ -116,7 +117,7 @@ func (s *Server) renderNotOnTailnet(w http.ResponseWriter) {
 }
 
 // renderPage writes a page under a policy that allows no script, unless
-// scripts names the ones this page may run.
+// scripts adds the directives this page's script needs.
 func (s *Server) renderPage(w http.ResponseWriter, status int, name string, data any, scripts string) {
 	var body bytes.Buffer
 	if err := pages.ExecuteTemplate(&body, name, data); err != nil {

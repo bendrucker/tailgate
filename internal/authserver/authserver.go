@@ -55,6 +55,9 @@ const (
 	// the decision on POST.
 	AuthorizePath = "/authorize"
 	TokenPath     = "/token"
+	// PasskeyFailurePath is where the consent page reports a passkey
+	// ceremony that failed in the browser.
+	PasskeyFailurePath = "/authorize/passkey-failure"
 
 	// upstreamPathPrefix is where each upstream's resource lives. A client
 	// handed a resource URL may look for the authorization-server metadata at
@@ -212,7 +215,7 @@ func New(opts Options) (*Server, error) {
 
 func (s *Server) Handles(path string) bool {
 	switch path {
-	case AuthorizePath, TokenPath, GrantsPath, MetadataPath:
+	case AuthorizePath, PasskeyFailurePath, TokenPath, GrantsPath, MetadataPath:
 		return true
 	}
 	name, ok := strings.CutPrefix(path, MetadataPath+upstreamPathPrefix)
@@ -230,6 +233,8 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	switch r.URL.Path {
 	case AuthorizePath:
 		s.serveAuthorize(w, r)
+	case PasskeyFailurePath:
+		s.servePasskeyFailure(w, r)
 	case TokenPath:
 		s.serveToken(w, r)
 	case GrantsPath:

@@ -153,6 +153,7 @@ func (s *Server) serveConsent(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	s.logger.Info("consent page shown", "client_id", logValue(clientID), "upstream", logValue(upstream), "sub", identity.Subject, "enroll", passkey.enroll)
 	s.renderConsent(w, consentPage{
 		Request:      handle,
 		ClientName:   client.ClientName,

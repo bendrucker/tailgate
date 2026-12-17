@@ -74,7 +74,7 @@ The approver is the user the tailnet puts behind the connection, recorded when t
 - A tagged node has no person behind it and is refused.
 - Policy is checked before the page offers a grant and again at the decision, so a person no rule allows gets nothing to approve.
 
-The tailnet names the device, not who is at it, so any program there could post the form. Approving therefore requires the person's passkey; denying does not. The page carries a fresh 32-byte challenge and one script, allowed by digest in its content security policy. tailgate checks:
+The tailnet names the device, not who is at it, so any program there could post the form. Approving therefore requires the person's passkey; denying does not. The page carries a fresh 32-byte challenge and one script, allowed by digest in its content security policy, which also lets it post to its own origin and nowhere else. A ceremony the browser refuses never posts the form, so the script reports the error's name and message to `/authorize/passkey-failure`, which logs them for the person the page was shown to and changes nothing. tailgate checks:
 
 - client data: a `webauthn.get` ceremony for this challenge, from tailgate's origin outside any frame
 - authenticator data: signed for tailgate's host, user present and verified, nothing trailing
