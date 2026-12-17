@@ -1,6 +1,7 @@
 package config
 
 import (
+	"errors"
 	"fmt"
 	"math"
 	"net/url"
@@ -89,7 +90,7 @@ type upstream struct {
 
 func (u upstream) parse() (Upstream, error) {
 	if u.Name == "" {
-		return Upstream{}, fmt.Errorf("config: upstream name is required")
+		return Upstream{}, errors.New("config: upstream name is required")
 	}
 	// The name becomes a single path segment of the canonical resource URI,
 	// matched byte-for-byte against token audiences and routes. Anything
@@ -207,7 +208,7 @@ func (u upstream) idle() (time.Duration, error) {
 func (u upstream) credential() (*Credential, error) {
 	switch {
 	case u.UID == 0 && u.GID == 0:
-		return nil, nil
+		return nil, nil //nolint:nilnil // No credential: the child runs as tailgate.
 	case u.UID == 0 || u.GID == 0:
 		return nil, fmt.Errorf("config: upstream %q: uid and gid must be set together", u.Name)
 	case u.UID < 0 || u.GID < 0:

@@ -80,7 +80,7 @@ type recordingAuthServer struct {
 
 func (a *recordingAuthServer) Handles(path string) bool { return a.paths[path] }
 
-func (a *recordingAuthServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+func (a *recordingAuthServer) ServeHTTP(w http.ResponseWriter, _ *http.Request) {
 	a.served.Add(1)
 	w.Header().Set("Content-Type", "application/json")
 	w.Write([]byte(`{"issuer":"https://tailgate.example"}`))

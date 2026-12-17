@@ -181,12 +181,13 @@ func TestReloadRefusals(t *testing.T) {
 	}{
 		{
 			name:   "file removed",
-			edit:   func(t *testing.T, path string) { os.Remove(path) },
+			edit:   func(_ *testing.T, path string) { os.Remove(path) },
 			reason: "no such file",
 		},
 		{
 			name: "file does not parse",
 			edit: func(t *testing.T, path string) {
+				t.Helper()
 				if err := os.WriteFile(path, []byte(`{"node": `), 0o600); err != nil {
 					t.Fatal(err)
 				}
@@ -196,6 +197,7 @@ func TestReloadRefusals(t *testing.T) {
 		{
 			name: "file does not validate",
 			edit: func(t *testing.T, path string) {
+				t.Helper()
 				if err := os.WriteFile(path, []byte(`{"node": {"hostname": "tailgate", "port": 443}, "policy": [{"upstream": "ghost"}]}`), 0o600); err != nil {
 					t.Fatal(err)
 				}
@@ -205,6 +207,7 @@ func TestReloadRefusals(t *testing.T) {
 		{
 			name: "node section changed",
 			edit: func(t *testing.T, path string) {
+				t.Helper()
 				writeConfig(t, path, "gate", "http://127.0.0.1:9000/mcp", "1")
 			},
 			reason: "node.hostname changed",

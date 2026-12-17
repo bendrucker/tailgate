@@ -2,7 +2,6 @@ package main
 
 import (
 	"fmt"
-	"io"
 	"log/slog"
 	"net/url"
 	"testing"
@@ -15,7 +14,7 @@ import (
 )
 
 func discardLogger() *slog.Logger {
-	return slog.New(slog.NewTextHandler(io.Discard, nil))
+	return slog.New(slog.DiscardHandler)
 }
 
 func mustParseURL(t *testing.T, raw string) *url.URL {
@@ -112,7 +111,11 @@ func TestUpstreamsClosesOnFailure(t *testing.T) {
 		{Name: "docs", Transport: "grpc"},
 	}, logger, audit.New(logger))
 	if err == nil {
-		closeUpstreams(routes)
+		t.Cleanup(func() {
+			if err := closeUpstreams(routes); err != nil {
+				t.Errorf("close: %v", err)
+			}
+		})
 		t.Fatal("expected error")
 	}
 	if routes != nil {

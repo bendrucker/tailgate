@@ -559,7 +559,7 @@ func (t *Transport) newSession(ctx context.Context, identity auth.Identity) (*se
 	s, err := t.spawn(id, identity.Subject)
 	if err != nil {
 		t.releaseSlot(identity.Subject)
-		return nil, fmt.Errorf("%w: start stdio child: %v", proxy.ErrUpstreamUnavailable, err)
+		return nil, fmt.Errorf("%w: start stdio child: %w", proxy.ErrUpstreamUnavailable, err)
 	}
 	go t.supervise(s)
 

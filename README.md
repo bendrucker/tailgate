@@ -108,11 +108,12 @@ The struct in [`internal/config/config.go`](internal/config/config.go) is the sc
 ## Development
 
 ```sh
-make build        # compile
-make test         # go test -race
-make fmt          # gofmt -w
-make vet          # go vet
-make staticcheck  # staticcheck
-make vuln         # govulncheck
-make ci           # all of the above except fmt
+make build  # compile
+make test   # go test -race
+make fmt    # gofumpt and goimports
+make lint   # golangci-lint, which runs go vet and staticcheck among others
+make vuln   # govulncheck
+make ci     # all of the above except fmt
 ```
+
+`.tool-versions` pins golangci-lint, which `mise install` provides.

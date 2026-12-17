@@ -98,7 +98,7 @@ type Server struct {
 // them, since each describes a node that would join and then be unusable.
 func New(cfg Config) (*Server, error) {
 	if cfg.Hostname == "" {
-		return nil, fmt.Errorf("tsnetserver: hostname is required")
+		return nil, errors.New("tsnetserver: hostname is required")
 	}
 	if err := config.FunnelPort(cfg.Port); err != nil {
 		return nil, fmt.Errorf("tsnetserver: %w", err)
@@ -197,7 +197,7 @@ func (s *Server) Up(ctx context.Context) (string, error) {
 		return "", fmt.Errorf("tsnetserver: join tailnet: %w", err)
 	}
 	if status == nil || status.Self == nil || status.Self.DNSName == "" {
-		return "", fmt.Errorf("tsnetserver: node joined without a tailnet DNS name")
+		return "", errors.New("tsnetserver: node joined without a tailnet DNS name")
 	}
 
 	s.mu.Lock()
@@ -305,7 +305,7 @@ func (s *Server) Close() error {
 // error rather than a guess.
 func (s *Server) WhoIs(ctx context.Context, peer netip.AddrPort) (*apitype.WhoIsResponse, error) {
 	if !peer.IsValid() {
-		return nil, fmt.Errorf("tsnetserver: no peer address to resolve")
+		return nil, errors.New("tsnetserver: no peer address to resolve")
 	}
 	s.mu.Lock()
 	closed := s.closed

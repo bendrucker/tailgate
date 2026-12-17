@@ -13,8 +13,8 @@ const statelessMeta = `"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-
 
 // statelessPost builds an authorized POST as a 2026-07-28 client sends it,
 // with the standard headers already mirroring the body.
-func statelessPost(target, token, body string) *http.Request {
-	req := httptest.NewRequest(http.MethodPost, target, strings.NewReader(body))
+func statelessPost(token, body string) *http.Request {
+	req := httptest.NewRequest(http.MethodPost, "/mcp/"+httpUpstream, strings.NewReader(body))
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Authorization", "Bearer "+token)
 	req.Header.Set(protocol.VersionHeader, string(protocol.Rev20260728))
@@ -65,7 +65,7 @@ func TestProtocolHeaderValidation(t *testing.T) {
 			h := newHarness(t)
 			h.grant("good", "42", "user@example.com", httpUpstream)
 
-			req := statelessPost("/mcp/"+httpUpstream, "good", tc.body)
+			req := statelessPost("good", tc.body)
 			for name, value := range tc.headers {
 				req.Header.Set(name, value)
 			}
@@ -109,7 +109,7 @@ func TestProtocolRefusalsAreJSONRPC(t *testing.T) {
 			h := newHarness(t)
 			h.grant("good", "42", "user@example.com", httpUpstream)
 
-			req := statelessPost("/mcp/"+httpUpstream, "good", tc.body)
+			req := statelessPost("good", tc.body)
 			req.Header.Set(protocol.VersionHeader, tc.version)
 			if tc.method != "" {
 				req.Header.Set(protocol.MethodHeader, tc.method)
@@ -150,7 +150,7 @@ func TestRepeatedVersionHeaderIsRefused(t *testing.T) {
 			h.grant("good", "42", "user@example.com", httpUpstream)
 
 			body := `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"real-tool",` + statelessMeta + `}}`
-			req := statelessPost("/mcp/"+httpUpstream, "good", body)
+			req := statelessPost("good", body)
 			req.Header.Del(protocol.VersionHeader)
 			for _, declared := range tc.declared {
 				req.Header.Add(protocol.VersionHeader, declared)
@@ -234,7 +234,7 @@ func TestSessionBindingSurvivesAClaimedRevision(t *testing.T) {
 	}
 
 	body := `{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{` + statelessMeta + `}}`
-	req := statelessPost("/mcp/"+httpUpstream, "mallory", body)
+	req := statelessPost("mallory", body)
 	req.Header.Set(protocol.MethodHeader, "tools/list")
 	req.Header.Set(SessionHeader, "live-session")
 

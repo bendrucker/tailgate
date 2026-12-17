@@ -41,7 +41,7 @@ type Anchor interface {
 	// Generation is the generation of the newest file written.
 	Generation() uint64
 	// SetGeneration records a newer file.
-	SetGeneration(uint64) error
+	SetGeneration(generation uint64) error
 }
 
 // envelope is the state file as it sits on disk. MAC covers the version, the
@@ -140,7 +140,7 @@ func deriveKey(key []byte, purpose string) []byte {
 func (s *stateStore) mac(version int, generation uint64, tables []byte) []byte {
 	mac := hmac.New(sha256.New, s.fileKey)
 	var header [16]byte
-	binary.BigEndian.PutUint64(header[:8], uint64(version))
+	binary.BigEndian.PutUint64(header[:8], uint64(version)) //nolint:gosec // The file format version is a small positive constant.
 	binary.BigEndian.PutUint64(header[8:], generation)
 	mac.Write(header[:])
 	mac.Write(tables)
@@ -313,7 +313,7 @@ func (s *stateStore) save(state stateFile) error {
 // that cannot sync a directory says so with EINVAL or ENOTSUP, and there is
 // nothing more to do.
 func syncDir(dir string) error {
-	d, err := os.Open(dir)
+	d, err := os.Open(dir) //nolint:gosec // dir is the operator-configured state_dir.
 	if err != nil {
 		return err
 	}

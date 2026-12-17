@@ -92,6 +92,7 @@ func (f *fakeNode) counts() (up, closes int) {
 
 type recordingListener struct {
 	net.Listener
+
 	record func(string)
 }
 
@@ -104,6 +105,7 @@ func (l *recordingListener) Close() error {
 // reports a real fault rather than an already-closed socket.
 type errListener struct {
 	net.Listener
+
 	err error
 }
 
@@ -373,10 +375,10 @@ func TestListenFunnelAccepts(t *testing.T) {
 		t.Errorf("funnel listen call (-want +got):\n%s", diff)
 	}
 
-	httpSrv := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	httpSrv := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusNoContent)
 	})}
-	go httpSrv.Serve(ln)
+	go func() { _ = httpSrv.Serve(ln) }()
 	t.Cleanup(func() { httpSrv.Close() })
 
 	// Keep-alives would let the post-shutdown request ride the connection the

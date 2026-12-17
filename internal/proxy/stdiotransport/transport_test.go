@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -19,10 +20,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/go-cmp/cmp"
+
 	"github.com/bendrucker/tailgate/internal/audit"
 	"github.com/bendrucker/tailgate/internal/auth"
 	"github.com/bendrucker/tailgate/internal/protocol"
-	"github.com/google/go-cmp/cmp"
 )
 
 // testDeadline bounds a wait that only expires when the code under test is
@@ -1154,7 +1156,7 @@ func TestCloseKillsALingeringChild(t *testing.T) {
 		t.Fatalf("close: %v", err)
 	}
 	awaitClose(t, child.exited, "close to kill the child")
-	if err := child.Wait(); err != errChildKilled {
+	if err := child.Wait(); !errors.Is(err, errChildKilled) {
 		t.Errorf("expected the child to be killed, got %v", err)
 	}
 }
@@ -1223,12 +1225,12 @@ func TestFailedInitializeReleasesItsCapSlot(t *testing.T) {
 	}{
 		{
 			name:     "child that cannot start",
-			startErr: fmt.Errorf("no such command"),
+			startErr: errors.New("no such command"),
 			expected: http.StatusBadGateway,
 		},
 		{
 			name:     "child that exits before answering",
-			answer:   func(c *scriptedChild, msg message) { c.Kill() },
+			answer:   func(c *scriptedChild, _ message) { c.Kill() },
 			expected: http.StatusBadGateway,
 		},
 		{

@@ -89,6 +89,7 @@ const (
 // (*tsnetserver.Server).WhoIs implements it.
 type Identify func(ctx context.Context, peer netip.AddrPort) (*apitype.WhoIsResponse, error)
 
+// Options configures [New].
 type Options struct {
 	// Resources mints the origin every endpoint lives on and the canonical
 	// resource URL each upstream's tokens are issued for.
@@ -213,6 +214,7 @@ func New(opts Options) (*Server, error) {
 	}, nil
 }
 
+// Handles reports whether path is one of the authorization server's endpoints.
 func (s *Server) Handles(path string) bool {
 	switch path {
 	case AuthorizePath, PasskeyFailurePath, TokenPath, GrantsPath, MetadataPath:
@@ -271,8 +273,8 @@ func (s *Server) upstreamFor(resourceURL string) (string, bool) {
 	return name, true
 }
 
-// writeOAuthError answers with the RFC 6749 section 5.2 error object.
-func (s *Server) writeOAuthError(w http.ResponseWriter, status int, code, description string) {
+// writeOAuthError answers 400 with the RFC 6749 section 5.2 error object.
+func (s *Server) writeOAuthError(w http.ResponseWriter, code, description string) {
 	payload, err := json.Marshal(struct {
 		Error       string `json:"error"`
 		Description string `json:"error_description"`
@@ -285,7 +287,7 @@ func (s *Server) writeOAuthError(w http.ResponseWriter, status int, code, descri
 	noStore(w.Header())
 	w.Header().Set("Content-Type", "application/json")
 	w.Header().Set("Content-Length", strconv.Itoa(len(payload)))
-	w.WriteHeader(status)
+	w.WriteHeader(http.StatusBadRequest)
 	w.Write(payload)
 }
 

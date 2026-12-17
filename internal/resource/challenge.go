@@ -32,7 +32,7 @@ func quoteParam(v string) string {
 	var quoted strings.Builder
 	quoted.Grow(len(v) + 2)
 	quoted.WriteByte('"')
-	for i := 0; i < len(v); i++ {
+	for i := range len(v) {
 		c := v[i]
 		if c < 0x20 || c > 0x7e {
 			continue

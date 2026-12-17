@@ -193,7 +193,7 @@ func TestEndToEnd(t *testing.T) {
 	if err != nil {
 		t.Fatalf("parse upstream URL: %v", err)
 	}
-	transport := New(target, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	transport := New(target, slog.New(slog.DiscardHandler))
 	defer transport.Close()
 
 	gateway := httptest.NewServer(transport)
@@ -344,7 +344,7 @@ func TestUpstreamUnreachable(t *testing.T) {
 	if err != nil {
 		t.Fatalf("parse: %v", err)
 	}
-	transport := New(target, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	transport := New(target, slog.New(slog.DiscardHandler))
 	defer transport.Close()
 	gateway := httptest.NewServer(transport)
 	defer gateway.Close()
@@ -359,7 +359,7 @@ func TestUpstreamUnreachable(t *testing.T) {
 func TestShutdownDrains(t *testing.T) {
 	release := make(chan struct{})
 	arrived := make(chan struct{}, 1)
-	origin := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	origin := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		select {
 		case arrived <- struct{}{}:
 		default:
@@ -373,7 +373,7 @@ func TestShutdownDrains(t *testing.T) {
 	if err != nil {
 		t.Fatalf("parse: %v", err)
 	}
-	transport := New(target, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	transport := New(target, slog.New(slog.DiscardHandler))
 	defer transport.Close()
 	gateway := httptest.NewServer(transport)
 	defer gateway.Close()
@@ -429,7 +429,7 @@ func TestPathedTargetPreservesEndpointPath(t *testing.T) {
 	if err != nil {
 		t.Fatalf("parse: %v", err)
 	}
-	transport := New(target, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	transport := New(target, slog.New(slog.DiscardHandler))
 	defer transport.Close()
 	gateway := httptest.NewServer(transport)
 	defer gateway.Close()
@@ -455,7 +455,7 @@ func TestCloseAbandonsStream(t *testing.T) {
 	if err != nil {
 		t.Fatalf("parse: %v", err)
 	}
-	transport := New(target, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	transport := New(target, slog.New(slog.DiscardHandler))
 	gateway := httptest.NewServer(transport)
 	defer gateway.Close()
 
@@ -507,7 +507,7 @@ func TestCloseAnswersAnAbandonedRequest(t *testing.T) {
 	if err != nil {
 		t.Fatalf("parse: %v", err)
 	}
-	transport := New(target, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	transport := New(target, slog.New(slog.DiscardHandler))
 	gateway := httptest.NewServer(transport)
 	defer gateway.Close()
 
@@ -542,11 +542,11 @@ func TestCloseAnswersAnAbandonedRequest(t *testing.T) {
 }
 
 func TestExchangeTimeout(t *testing.T) {
-	origin := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	origin := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
 		// Drain the body first: the server arms its disconnect watcher only
 		// once the request body reaches EOF, and a real upstream reads what
 		// it is sent.
-		io.Copy(io.Discard, r.Body)
+		_, _ = io.Copy(io.Discard, r.Body)
 		select {
 		case <-r.Context().Done():
 		case <-time.After(5 * time.Second):
@@ -559,7 +559,7 @@ func TestExchangeTimeout(t *testing.T) {
 	if err != nil {
 		t.Fatalf("parse: %v", err)
 	}
-	transport := New(target, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	transport := New(target, slog.New(slog.DiscardHandler))
 	defer transport.Close()
 	transport.exchangeTimeout = 50 * time.Millisecond
 	gateway := httptest.NewServer(transport)
@@ -597,7 +597,7 @@ func TestSSEExemptFromExchangeTimeout(t *testing.T) {
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			origin := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			origin := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 				w.Header().Set("Content-Type", tc.contentType)
 				w.WriteHeader(http.StatusOK)
 				fl := w.(http.Flusher)
@@ -613,7 +613,7 @@ func TestSSEExemptFromExchangeTimeout(t *testing.T) {
 			if err != nil {
 				t.Fatalf("parse: %v", err)
 			}
-			transport := New(target, slog.New(slog.NewTextHandler(io.Discard, nil)))
+			transport := New(target, slog.New(slog.DiscardHandler))
 			defer transport.Close()
 			transport.exchangeTimeout = 75 * time.Millisecond
 			gateway := httptest.NewServer(transport)
@@ -645,8 +645,8 @@ func TestSSEExemptFromExchangeTimeout(t *testing.T) {
 
 func TestClientAbortIsNotAnUpstreamError(t *testing.T) {
 	arrived := make(chan struct{}, 1)
-	origin := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		io.Copy(io.Discard, r.Body)
+	origin := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		_, _ = io.Copy(io.Discard, r.Body)
 		select {
 		case arrived <- struct{}{}:
 		default:
@@ -723,7 +723,7 @@ func TestUpstreamResponseHeadersAreFiltered(t *testing.T) {
 		{name: "an ordinary upstream header", header: "X-Upstream-Note", value: "kept"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			origin := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			origin := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 				w.Header().Add(tc.header, tc.value)
 				w.WriteHeader(http.StatusAccepted)
 			}))
@@ -733,7 +733,7 @@ func TestUpstreamResponseHeadersAreFiltered(t *testing.T) {
 			if err != nil {
 				t.Fatalf("parse: %v", err)
 			}
-			transport := New(target, slog.New(slog.NewTextHandler(io.Discard, nil)))
+			transport := New(target, slog.New(slog.DiscardHandler))
 			defer transport.Close()
 			gateway := httptest.NewServer(transport)
 			defer gateway.Close()
@@ -803,7 +803,7 @@ func TestIdentityHeaders(t *testing.T) {
 			if err != nil {
 				t.Fatalf("parse: %v", err)
 			}
-			transport := New(target, slog.New(slog.NewTextHandler(io.Discard, nil)), tc.options...)
+			transport := New(target, slog.New(slog.DiscardHandler), tc.options...)
 			defer transport.Close()
 			gateway := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				if tc.identity != nil {

@@ -64,7 +64,7 @@ type Document struct {
 func ParseClientID(raw string) (*url.URL, error) {
 	parsed, err := url.Parse(raw)
 	if err != nil {
-		return nil, fmt.Errorf("%w: %v", ErrInvalidClientID, err)
+		return nil, fmt.Errorf("%w: %w", ErrInvalidClientID, err)
 	}
 	switch {
 	case parsed.Scheme != "https":
@@ -93,6 +93,7 @@ func ParseClientID(raw string) (*url.URL, error) {
 // alone makes it invalid.
 type wireDocument struct {
 	Document
+
 	ClientSecret          json.RawMessage `json:"client_secret"`
 	ClientSecretExpiresAt json.RawMessage `json:"client_secret_expires_at"`
 }
@@ -101,7 +102,7 @@ type wireDocument struct {
 func parseDocument(clientID string, body []byte) (*Document, error) {
 	var wire wireDocument
 	if err := json.Unmarshal(body, &wire); err != nil {
-		return nil, fmt.Errorf("%w: %v", ErrInvalidDocument, err)
+		return nil, fmt.Errorf("%w: %w", ErrInvalidDocument, err)
 	}
 	doc := wire.Document
 	switch {
@@ -116,13 +117,13 @@ func parseDocument(clientID string, body []byte) (*Document, error) {
 	}
 	for _, redirect := range doc.RedirectURIs {
 		if err := validateRedirectURI(redirect); err != nil {
-			return nil, fmt.Errorf("%w: redirect_uri %q: %v", ErrInvalidDocument, redirect, err)
+			return nil, fmt.Errorf("%w: redirect_uri %q: %w", ErrInvalidDocument, redirect, err)
 		}
 	}
 	if doc.ClientName == "" {
 		parsed, err := url.Parse(clientID)
 		if err != nil {
-			return nil, fmt.Errorf("%w: %v", ErrInvalidDocument, err)
+			return nil, fmt.Errorf("%w: %w", ErrInvalidDocument, err)
 		}
 		doc.ClientName = parsed.Hostname()
 	}

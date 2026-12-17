@@ -31,17 +31,17 @@ func (s *Server) serveToken(w http.ResponseWriter, r *http.Request) {
 	}
 	r.Body = http.MaxBytesReader(w, r.Body, maxFormBytes)
 	if err := r.ParseForm(); err != nil {
-		s.writeOAuthError(w, http.StatusBadRequest, "invalid_request", "the request body is not a form")
+		s.writeOAuthError(w, "invalid_request", "the request body is not a form")
 		return
 	}
 	form := r.PostForm
 	if _, _, ok := r.BasicAuth(); ok || form.Has("client_secret") {
-		s.writeOAuthError(w, http.StatusBadRequest, "invalid_client", "clients are public and no client authentication is accepted")
+		s.writeOAuthError(w, "invalid_client", "clients are public and no client authentication is accepted")
 		return
 	}
 	clientID := form.Get("client_id")
 	if _, err := cimd.ParseClientID(clientID); err != nil {
-		s.writeOAuthError(w, http.StatusBadRequest, "invalid_client", "client_id must be a client metadata document URL")
+		s.writeOAuthError(w, "invalid_client", "client_id must be a client metadata document URL")
 		return
 	}
 
@@ -51,7 +51,7 @@ func (s *Server) serveToken(w http.ResponseWriter, r *http.Request) {
 	case "refresh_token":
 		s.refresh(w, form, clientID)
 	default:
-		s.writeOAuthError(w, http.StatusBadRequest, "unsupported_grant_type", "grant_type must be authorization_code or refresh_token")
+		s.writeOAuthError(w, "unsupported_grant_type", "grant_type must be authorization_code or refresh_token")
 	}
 }
 
@@ -69,27 +69,27 @@ func (s *Server) redeemCode(w http.ResponseWriter, form url.Values, clientID str
 				s.logger.Error("revocation of a replayed code's tokens was not saved", "client_id", logValue(clientID), "err", err)
 			}
 		}
-		s.writeOAuthError(w, http.StatusBadRequest, "invalid_grant", "the authorization code is unknown, expired, or already redeemed")
+		s.writeOAuthError(w, "invalid_grant", "the authorization code is unknown, expired, or already redeemed")
 		return
 	}
 	switch {
 	case entry.grant.ClientID != clientID:
-		s.writeOAuthError(w, http.StatusBadRequest, "invalid_grant", "the authorization code was issued to another client")
+		s.writeOAuthError(w, "invalid_grant", "the authorization code was issued to another client")
 		return
 	case form.Get("redirect_uri") != entry.redirectURI:
-		s.writeOAuthError(w, http.StatusBadRequest, "invalid_grant", "redirect_uri does not match the authorization request")
+		s.writeOAuthError(w, "invalid_grant", "redirect_uri does not match the authorization request")
 		return
 	case !verifyPKCE(entry.challenge, form.Get("code_verifier")):
-		s.writeOAuthError(w, http.StatusBadRequest, "invalid_grant", "code_verifier does not match the code_challenge")
+		s.writeOAuthError(w, "invalid_grant", "code_verifier does not match the code_challenge")
 		return
 	case form.Has("resource") && form.Get("resource") != entry.grant.Resource:
-		s.writeOAuthError(w, http.StatusBadRequest, "invalid_target", "resource does not match the authorization request")
+		s.writeOAuthError(w, "invalid_target", "resource does not match the authorization request")
 		return
 	}
 
 	issued, err := s.tokens.Issue(entry.grant)
 	if err != nil {
-		s.writeOAuthError(w, http.StatusBadRequest, "invalid_grant", "the authorization code is unknown, expired, or already redeemed")
+		s.writeOAuthError(w, "invalid_grant", "the authorization code is unknown, expired, or already redeemed")
 		return
 	}
 	if !s.redeemed.set(code, issued.GrantID()) {
@@ -141,13 +141,13 @@ func (s *Server) refresh(w http.ResponseWriter, form url.Values, clientID string
 	var refused *refusal
 	switch {
 	case errors.As(err, &refused):
-		s.writeOAuthError(w, http.StatusBadRequest, refused.code, refused.description)
+		s.writeOAuthError(w, refused.code, refused.description)
 		return
 	case err != nil:
 		if errors.Is(err, auth.ErrRefreshTokenLeaked) {
 			s.logger.Warn("refresh token leaked, revoking the tokens its grant issued", "client_id", logValue(clientID), "err", logError(err))
 		}
-		s.writeOAuthError(w, http.StatusBadRequest, "invalid_grant", "the refresh token is unknown, expired, already used, or belongs to another client")
+		s.writeOAuthError(w, "invalid_grant", "the refresh token is unknown, expired, already used, or belongs to another client")
 		return
 	}
 	if redemption.Untracked {
@@ -158,7 +158,7 @@ func (s *Server) refresh(w http.ResponseWriter, form url.Values, clientID string
 	issued, err := s.tokens.Issue(grant)
 	if err != nil {
 		s.logger.Warn("refusing a refresh that raced its grant's revocation", "client_id", logValue(clientID), "err", logError(err))
-		s.writeOAuthError(w, http.StatusBadRequest, "invalid_grant", "the refresh token is unknown, expired, already used, or belongs to another client")
+		s.writeOAuthError(w, "invalid_grant", "the refresh token is unknown, expired, already used, or belongs to another client")
 		return
 	}
 	s.logger.Info("refreshed tokens", "client_id", logValue(clientID), "sub", grant.Identity.Subject, "resource", logValue(grant.Resource))
@@ -166,7 +166,7 @@ func (s *Server) refresh(w http.ResponseWriter, form url.Values, clientID string
 }
 
 func (s *Server) writeTokens(w http.ResponseWriter, issued auth.Issued) {
-	payload, err := json.Marshal(tokenResponse{
+	payload, err := json.Marshal(tokenResponse{ //nolint:gosec // The token endpoint's response is the token.
 		AccessToken:  issued.AccessToken,
 		TokenType:    "Bearer",
 		ExpiresIn:    int64(issued.ExpiresIn.Seconds()),

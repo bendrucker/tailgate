@@ -90,7 +90,7 @@ func TestConsentReplacesTheChosenGrant(t *testing.T) {
 		t.Error("the replaced grant's access token still verifies")
 	}
 	refresh := f.post(TokenPath, url.Values{"grant_type": {"refresh_token"}, "client_id": {f.clientID}, "refresh_token": {first.RefreshToken}}, false)
-	if code, _ := oauthError(t, refresh); code != "invalid_grant" {
+	if code := oauthError(t, refresh); code != "invalid_grant" {
 		t.Errorf("refresh of the replaced grant = %q, want invalid_grant", code)
 	}
 	for name, tokens := range map[string]tokenBody{"the grant not chosen": second, "the new grant": third} {

@@ -1,3 +1,5 @@
+// Command tailgate fronts MCP servers behind Tailscale Funnel, issuing and
+// verifying its own OAuth tokens.
 package main
 
 import (
@@ -30,10 +32,10 @@ Set TS_AUTHKEY to join the tailnet on the first start. The node key then
 persists in node.state_dir, so later starts do not log in again.
 `
 
-// refuse reports a bad invocation and exits. Both entry points to it are usage
+// refusef reports a bad invocation and exits. Both entry points to it are usage
 // errors rather than runtime failures, so they share an exit code distinct from
 // the one a failed serve returns.
-func refuse(format string, args ...any) {
+func refusef(format string, args ...any) {
 	fmt.Fprintf(os.Stderr, format+"\n", args...)
 	fmt.Fprintln(os.Stderr, "Run 'tailgate -h' for usage.")
 	os.Exit(2)
@@ -63,7 +65,7 @@ func main() {
 			usage()
 			return
 		default:
-			refuse("tailgate: unknown command %q", os.Args[1])
+			refusef("tailgate: unknown command %q", os.Args[1])
 		}
 	}
 
@@ -73,7 +75,7 @@ func main() {
 	// stops at the first non-flag rather than reporting it, so one written after
 	// the flags would otherwise fall through and start serving.
 	if flag.NArg() > 0 {
-		refuse("tailgate: unexpected argument %q", flag.Arg(0))
+		refusef("tailgate: unexpected argument %q", flag.Arg(0))
 	}
 
 	// The level starts at info for the load and then follows the file, which
@@ -105,15 +107,11 @@ func main() {
 	}
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer stop()
-
-	if err := serve(ctx, logger, node, cfg, options{OpenLoginURL: *openLogin, ConfigPath: *configPath, Level: level}); err != nil {
-		// A canceled context is the signal that asked tailgate to stop, so it
-		// reports the shutdown it completed rather than a failure.
-		if errors.Is(err, context.Canceled) {
-			logger.Info("tailgate stopped")
-			return
-		}
+	err = serve(ctx, logger, node, cfg, options{OpenLoginURL: *openLogin, ConfigPath: *configPath, Level: level})
+	stop()
+	// A canceled context is the signal that asked tailgate to stop, so it
+	// reports the shutdown it completed rather than a failure.
+	if err != nil && !errors.Is(err, context.Canceled) {
 		logger.Error("tailgate exited", "err", err)
 		os.Exit(1)
 	}

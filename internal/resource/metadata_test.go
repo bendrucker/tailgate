@@ -119,7 +119,7 @@ func TestHandlerRejects(t *testing.T) {
 			expected: http.StatusNotFound,
 		},
 		{
-			name:     "dot dot traversal",
+			name:     "dot traversal",
 			method:   http.MethodGet,
 			path:     "/.well-known/oauth-protected-resource/mcp/nope/../github",
 			expected: http.StatusNotFound,

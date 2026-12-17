@@ -2,6 +2,7 @@ package stdiotransport
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http/httptest"
 	"strings"
@@ -137,7 +138,7 @@ func TestMintedIDsAreUnique(t *testing.T) {
 // sending the caller's own id on because it could not be replaced.
 func TestSubstituteRefusesWhatIsNotAMessage(t *testing.T) {
 	s := newTestSession()
-	if _, _, err := s.substitute([]byte(`["not","an","object"]`)); err != errInvalidMessage {
+	if _, _, err := s.substitute([]byte(`["not","an","object"]`)); !errors.Is(err, errInvalidMessage) {
 		t.Fatalf("substitute = %v, want %v", err, errInvalidMessage)
 	}
 }

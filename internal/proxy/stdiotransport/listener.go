@@ -39,11 +39,11 @@ type listener struct {
 // stream can end: a listener is deleted from it by the caller's handler
 // returning, by the child's output ending, and by the stream falling behind,
 // so a slot is free as soon as nothing can be delivered to it.
-func (s *session) listen(max int) (*listener, func(), error) {
+func (s *session) listen(limit int) (*listener, func(), error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if len(s.listeners) >= max {
-		return nil, nil, fmt.Errorf("%w: %d subscription streams", proxy.ErrCapExceeded, max)
+	if len(s.listeners) >= limit {
+		return nil, nil, fmt.Errorf("%w: %d subscription streams", proxy.ErrCapExceeded, limit)
 	}
 	l := &listener{notifications: make(chan []byte, notificationBuffer)}
 	s.listeners[l] = struct{}{}

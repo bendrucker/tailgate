@@ -47,7 +47,7 @@ func TestOpenerUserLogf(t *testing.T) {
 				open:   func(url string) error { opened = append(opened, url); return nil },
 				logger: discardLogger(),
 			}
-			logf := o.userLogf(func(format string, args ...any) { logged = append(logged, format) })
+			logf := o.userLogf(func(format string, _ ...any) { logged = append(logged, format) })
 
 			for _, message := range tc.messages {
 				logf("%s", message)

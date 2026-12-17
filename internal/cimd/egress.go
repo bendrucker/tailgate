@@ -45,7 +45,7 @@ func NewClient() *http.Client {
 		Control: func(_, address string, _ syscall.RawConn) error {
 			ap, err := netip.ParseAddrPort(address)
 			if err != nil {
-				return fmt.Errorf("%w: %v", ErrForbiddenAddress, err)
+				return fmt.Errorf("%w: %w", ErrForbiddenAddress, err)
 			}
 			if !allowedAddr(ap.Addr()) {
 				return fmt.Errorf("%w: %s", ErrForbiddenAddress, ap.Addr())

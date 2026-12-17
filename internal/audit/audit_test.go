@@ -5,8 +5,9 @@ import (
 	"log/slog"
 	"testing"
 
-	"github.com/bendrucker/tailgate/internal/auth"
 	"github.com/google/go-cmp/cmp"
+
+	"github.com/bendrucker/tailgate/internal/auth"
 )
 
 type entry struct {

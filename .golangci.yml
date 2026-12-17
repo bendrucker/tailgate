@@ -1,0 +1,91 @@
+version: "2"
+
+linters:
+  enable:
+    - asciicheck
+    - bidichk
+    - bodyclose
+    - copyloopvar
+    - dupword
+    - durationcheck
+    - embeddedstructfieldcheck
+    - errchkjson
+    - errname
+    - errorlint
+    - exhaustive
+    - fatcontext
+    - gocheckcompilerdirectives
+    - gocritic
+    - goprintffuncname
+    - gosec
+    - inamedparam
+    - intrange
+    - makezero
+    - mirror
+    - misspell
+    - modernize
+    - nakedret
+    - nilerr
+    - nilnil
+    - noctx
+    - nolintlint
+    - perfsprint
+    - predeclared
+    - reassign
+    - recvcheck
+    - revive
+    - sloglint
+    - tparallel
+    - thelper
+    - unconvert
+    - unparam
+    - usestdlibvars
+    - usetesting
+    - wastedassign
+    - whitespace
+  settings:
+    errcheck:
+      exclude-functions:
+        # A failed write to a response means the client is gone, and there is
+        # no one left to report it to.
+        - (net/http.ResponseWriter).Write
+    gosec:
+      excludes:
+        - G104 # errcheck reports unchecked errors
+    thelper:
+      # A table's func fields take *testing.T where the case needs it, and a
+      # helper taking testing.TB keeps its body identical to a test's.
+      test:
+        first: false
+        name: false
+      tb:
+        first: false
+        name: false
+    nolintlint:
+      require-explanation: true
+      require-specific: true
+  exclusions:
+    presets:
+      - std-error-handling
+    rules:
+      # In tests, an unclosed body or a request without a context lives no
+      # longer than the test, and bodyclose cannot tell an
+      # httptest.ResponseRecorder body from a network one.
+      - path: _test\.go
+        linters:
+          - bodyclose
+          - gosec
+          - noctx
+
+issues:
+  max-issues-per-linter: 0
+  max-same-issues: 0
+
+formatters:
+  enable:
+    - gofumpt
+    - goimports
+  settings:
+    goimports:
+      local-prefixes:
+        - github.com/bendrucker/tailgate

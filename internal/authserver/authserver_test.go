@@ -145,12 +145,15 @@ func newFixture(t testing.TB) *fixture {
 	clientOrigin = httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		fetches.Add(1)
 		w.Header().Set("Content-Type", "application/json")
-		json.NewEncoder(w).Encode(map[string]any{
+		err := json.NewEncoder(w).Encode(map[string]any{
 			"client_id":     clientOrigin.URL + r.URL.Path,
 			"client_name":   "Claude",
 			"client_uri":    "https://client.example.com",
 			"redirect_uris": []string{callback, loopbackCB},
 		})
+		if err != nil {
+			t.Errorf("encode client metadata: %v", err)
+		}
 	}))
 	t.Cleanup(clientOrigin.Close)
 
@@ -326,16 +329,15 @@ func redirectQuery(t *testing.T, rec *httptest.ResponseRecorder, redirectURI str
 	return location.Query()
 }
 
-func oauthError(t *testing.T, rec *httptest.ResponseRecorder) (code, description string) {
+func oauthError(t *testing.T, rec *httptest.ResponseRecorder) string {
 	t.Helper()
 	var body struct {
-		Error       string `json:"error"`
-		Description string `json:"error_description"`
+		Error string `json:"error"`
 	}
 	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
 		t.Fatalf("decode error response %q: %v", rec.Body.String(), err)
 	}
-	return body.Error, body.Description
+	return body.Error
 }
 
 func TestAuthorizationCodeFlow(t *testing.T) {
@@ -428,7 +430,7 @@ func TestAuthorizationCodeFlow(t *testing.T) {
 		"client_id":     {f.clientID},
 		"refresh_token": {issued.RefreshToken},
 	}, false)
-	if code, _ := oauthError(t, rec); rec.Code != http.StatusBadRequest || code != "invalid_grant" {
+	if code := oauthError(t, rec); rec.Code != http.StatusBadRequest || code != "invalid_grant" {
 		t.Errorf("reusing a refresh token = %d %s, want 400 invalid_grant", rec.Code, code)
 	}
 }
@@ -441,7 +443,7 @@ func TestCodeReplayRevokesIssuedTokens(t *testing.T) {
 	issued := f.redeem(t, f.codeForm(code))
 
 	rec := f.post(TokenPath, f.codeForm(code), false)
-	if errCode, _ := oauthError(t, rec); rec.Code != http.StatusBadRequest || errCode != "invalid_grant" {
+	if errCode := oauthError(t, rec); rec.Code != http.StatusBadRequest || errCode != "invalid_grant" {
 		t.Fatalf("replay = %d %s, want 400 invalid_grant", rec.Code, errCode)
 	}
 	if _, err := f.tokens.Verify(t.Context(), issued.AccessToken, testResource); !errors.Is(err, auth.ErrInvalidToken) {
@@ -452,7 +454,7 @@ func TestCodeReplayRevokesIssuedTokens(t *testing.T) {
 		"client_id":     {f.clientID},
 		"refresh_token": {issued.RefreshToken},
 	}, false)
-	if errCode, _ := oauthError(t, rec); errCode != "invalid_grant" {
+	if errCode := oauthError(t, rec); errCode != "invalid_grant" {
 		t.Errorf("refresh token survived a code replay: %d %s", rec.Code, errCode)
 	}
 }
@@ -512,7 +514,7 @@ func TestAuthorizeRefusalsBeforeRedirect(t *testing.T) {
 		},
 		{
 			name:       "client document missing",
-			edit:       func(f *fixture, q url.Values) { q.Set("client_id", "https://client.invalid/client") },
+			edit:       func(_ *fixture, q url.Values) { q.Set("client_id", "https://client.invalid/client") },
 			status:     http.StatusBadRequest,
 			reason:     "Unknown client",
 			identified: true,
@@ -981,7 +983,7 @@ func TestTokenRefusals(t *testing.T) {
 			if rec.Code != http.StatusBadRequest {
 				t.Fatalf("status = %d, want 400: %s", rec.Code, rec.Body.String())
 			}
-			if got, _ := oauthError(t, rec); got != tc.want {
+			if got := oauthError(t, rec); got != tc.want {
 				t.Errorf("error = %q, want %q: %s", got, tc.want, rec.Body.String())
 			}
 			if got := rec.Header().Get("Cache-Control"); got != "no-store" {
@@ -1003,7 +1005,7 @@ func TestRefusedRedemptionConsumesTheCode(t *testing.T) {
 		t.Fatalf("wrong verifier = %d", rec.Code)
 	}
 	rec := f.post(TokenPath, f.codeForm(code), false)
-	if got, _ := oauthError(t, rec); got != "invalid_grant" {
+	if got := oauthError(t, rec); got != "invalid_grant" {
 		t.Errorf("redeeming after a refused attempt = %d %s, want invalid_grant", rec.Code, got)
 	}
 }
@@ -1032,7 +1034,7 @@ func TestRefreshRefusals(t *testing.T) {
 			tc.edit(f, form)
 
 			rec := f.post(TokenPath, form, false)
-			if got, _ := oauthError(t, rec); rec.Code != http.StatusBadRequest || got != tc.want {
+			if got := oauthError(t, rec); rec.Code != http.StatusBadRequest || got != tc.want {
 				t.Errorf("refresh = %d %s, want 400 %s", rec.Code, got, tc.want)
 			}
 		})
@@ -1079,7 +1081,7 @@ func TestCodeReplayRevokesRotatedTokens(t *testing.T) {
 		"client_id":     {f.clientID},
 		"refresh_token": {refreshed.RefreshToken},
 	}, false)
-	if errCode, _ := oauthError(t, rec); errCode != "invalid_grant" {
+	if errCode := oauthError(t, rec); errCode != "invalid_grant" {
 		t.Errorf("rotated refresh token survived a code replay: %d %s", rec.Code, errCode)
 	}
 }
@@ -1103,7 +1105,7 @@ func TestRefreshReuseRevokesRotatedTokens(t *testing.T) {
 	})
 
 	rec := f.post(TokenPath, reuse, false)
-	if errCode, _ := oauthError(t, rec); rec.Code != http.StatusBadRequest || errCode != "invalid_grant" {
+	if errCode := oauthError(t, rec); rec.Code != http.StatusBadRequest || errCode != "invalid_grant" {
 		t.Fatalf("reuse = %d %s, want 400 invalid_grant", rec.Code, errCode)
 	}
 	if _, err := f.tokens.Verify(t.Context(), rotated.AccessToken, testResource); !errors.Is(err, auth.ErrInvalidToken) {
@@ -1114,7 +1116,7 @@ func TestRefreshReuseRevokesRotatedTokens(t *testing.T) {
 		"client_id":     {f.clientID},
 		"refresh_token": {rotated.RefreshToken},
 	}, false)
-	if errCode, _ := oauthError(t, rec); errCode != "invalid_grant" {
+	if errCode := oauthError(t, rec); errCode != "invalid_grant" {
 		t.Errorf("the thief's refresh token survived reuse: %d %s", rec.Code, errCode)
 	}
 }

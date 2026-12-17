@@ -3,6 +3,7 @@
 package resource
 
 import (
+	"errors"
 	"fmt"
 	"net"
 	"net/url"
@@ -33,7 +34,7 @@ type URLs struct {
 func NewURLs(fqdn string, port int) (*URLs, error) {
 	host := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(fqdn), "."))
 	if host == "" {
-		return nil, fmt.Errorf("resource: empty FQDN")
+		return nil, errors.New("resource: empty FQDN")
 	}
 	if strings.ContainsAny(host, "/:?#") {
 		return nil, fmt.Errorf("resource: FQDN %q must be a bare host", fqdn)
@@ -56,7 +57,7 @@ func (u *URLs) Origin() string {
 // protected resource: <base>/mcp/<name>, with no trailing slash, query, or
 // fragment.
 func (u *URLs) ResourceURL(name string) string {
-	return u.base.JoinPath("mcp", name).String()
+	return u.base.JoinPath("mcp", name).String() //nolint:gosec // Config validation restricts upstream names to [a-z0-9-].
 }
 
 // MetadataPath returns the path serving the RFC 9728 protected-resource
@@ -75,5 +76,5 @@ func (u *URLs) MetadataURL(name string) string {
 }
 
 func (u *URLs) metadata(name string) *url.URL {
-	return u.base.JoinPath(MetadataPathPrefix, "mcp", name)
+	return u.base.JoinPath(MetadataPathPrefix, "mcp", name) //nolint:gosec // Config validation restricts upstream names to [a-z0-9-].
 }

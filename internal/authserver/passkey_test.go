@@ -84,12 +84,7 @@ func (a *authenticator) answer(t testing.TB, c pageCeremony) string {
 	if c.Enroll {
 		kind = "webauthn.create"
 	}
-	clientData, _ := json.Marshal(map[string]any{
-		"type":        kind,
-		"challenge":   c.PublicKey.Challenge,
-		"origin":      a.origin,
-		"crossOrigin": false,
-	})
+	clientData := mustJSON(clientDataJSON{Type: kind, Challenge: c.PublicKey.Challenge, Origin: a.origin})
 
 	rpID := c.PublicKey.RPID
 	if c.Enroll {
@@ -101,7 +96,7 @@ func (a *authenticator) answer(t testing.TB, c pageCeremony) string {
 	rpHash := sha256.Sum256([]byte(rpID))
 	authData := append([]byte{}, rpHash[:]...)
 
-	response := map[string]any{"clientDataJSON": b64(clientData)}
+	response := credentialResponse{ClientDataJSON: b64(clientData)}
 	if c.Enroll {
 		handle, err := base64.RawURLEncoding.DecodeString(c.PublicKey.User.ID)
 		if err != nil {
@@ -114,8 +109,8 @@ func (a *authenticator) answer(t testing.TB, c pageCeremony) string {
 		authData = binary.BigEndian.AppendUint16(authData, uint16(len(a.id)))
 		authData = append(authData, a.id...)
 		authData = append(authData, a.coseKey()...)
-		response["attestationObject"] = b64(noneAttestation(authData))
-		response["transports"] = []string{"internal", "hybrid"}
+		response.AttestationObject = b64(noneAttestation(authData))
+		response.Transports = []string{"internal", "hybrid"}
 	} else {
 		a.counter++
 		authData = append(authData, a.flags)
@@ -126,20 +121,56 @@ func (a *authenticator) answer(t testing.TB, c pageCeremony) string {
 		if err != nil {
 			t.Fatal(err)
 		}
-		response["authenticatorData"] = b64(authData)
-		response["signature"] = b64(signature)
-		response["userHandle"] = b64(a.handle)
+		response.AuthenticatorData = b64(authData)
+		response.Signature = b64(signature)
+		handle := b64(a.handle)
+		response.UserHandle = &handle
 	}
 
-	encoded, _ := json.Marshal(map[string]any{
-		"id":                      b64(a.id),
-		"rawId":                   b64(a.id),
-		"type":                    "public-key",
-		"authenticatorAttachment": "platform",
-		"clientExtensionResults":  map[string]any{},
-		"response":                response,
+	encoded := mustJSON(credentialJSON{
+		ID:                      b64(a.id),
+		RawID:                   b64(a.id),
+		Type:                    "public-key",
+		AuthenticatorAttachment: "platform",
+		Response:                response,
 	})
 	return string(encoded)
+}
+
+// mustJSON encodes a fixture built from types that always encode.
+func mustJSON(v any) []byte {
+	out, err := json.Marshal(v)
+	if err != nil {
+		panic(err)
+	}
+	return out
+}
+
+// clientDataJSON is the WebAuthn CollectedClientData a browser signs over.
+type clientDataJSON struct {
+	Type        string `json:"type"`
+	Challenge   string `json:"challenge"`
+	Origin      string `json:"origin"`
+	CrossOrigin bool   `json:"crossOrigin"`
+}
+
+// credentialJSON is a PublicKeyCredential as the consent page's script posts it.
+type credentialJSON struct {
+	ID                      string             `json:"id"`
+	RawID                   string             `json:"rawId"`
+	Type                    string             `json:"type"`
+	AuthenticatorAttachment string             `json:"authenticatorAttachment,omitempty"`
+	ClientExtensionResults  struct{}           `json:"clientExtensionResults"`
+	Response                credentialResponse `json:"response"`
+}
+
+type credentialResponse struct {
+	ClientDataJSON    string   `json:"clientDataJSON"`
+	AttestationObject string   `json:"attestationObject,omitempty"`
+	Transports        []string `json:"transports,omitempty"`
+	AuthenticatorData string   `json:"authenticatorData,omitempty"`
+	Signature         string   `json:"signature,omitempty"`
+	UserHandle        *string  `json:"userHandle,omitempty"`
 }
 
 // coseKey is the EC2 P-256 public key in COSE form, CBOR written by hand:
@@ -239,6 +270,7 @@ func TestPasskeyRefusals(t *testing.T) {
 		{
 			name: "enrollment without user verification",
 			answer: func(f *fixture, t *testing.T, c pageCeremony) string {
+				t.Helper()
 				f.passkey.flags = flagUserPresent
 				return f.passkey.answer(t, c)
 			},
@@ -247,6 +279,7 @@ func TestPasskeyRefusals(t *testing.T) {
 			name:     "approval without user verification",
 			enrolled: true,
 			answer: func(f *fixture, t *testing.T, c pageCeremony) string {
+				t.Helper()
 				f.passkey.flags = flagUserPresent
 				return f.passkey.answer(t, c)
 			},
@@ -255,6 +288,7 @@ func TestPasskeyRefusals(t *testing.T) {
 			name:     "another origin",
 			enrolled: true,
 			answer: func(f *fixture, t *testing.T, c pageCeremony) string {
+				t.Helper()
 				f.passkey.origin = "https://evil.example.com"
 				return f.passkey.answer(t, c)
 			},
@@ -263,6 +297,7 @@ func TestPasskeyRefusals(t *testing.T) {
 			name:     "another relying party",
 			enrolled: true,
 			answer: func(f *fixture, t *testing.T, c pageCeremony) string {
+				t.Helper()
 				f.passkey.rpID = "evil.example.com"
 				return f.passkey.answer(t, c)
 			},
@@ -271,6 +306,7 @@ func TestPasskeyRefusals(t *testing.T) {
 			name:     "a signature by another key",
 			enrolled: true,
 			answer: func(f *fixture, t *testing.T, c pageCeremony) string {
+				t.Helper()
 				forger := newAuthenticator(t, f.server.origin)
 				forger.id, forger.handle, forger.counter = f.passkey.id, f.passkey.handle, f.passkey.counter
 				return forger.answer(t, c)
@@ -280,6 +316,7 @@ func TestPasskeyRefusals(t *testing.T) {
 			name:     "another request's challenge",
 			enrolled: true,
 			answer: func(f *fixture, t *testing.T, _ pageCeremony) string {
+				t.Helper()
 				_, other := f.consentPage(t)
 				return f.passkey.answer(t, other)
 			},
@@ -288,6 +325,7 @@ func TestPasskeyRefusals(t *testing.T) {
 			name:     "a passkey that is not enrolled",
 			enrolled: true,
 			answer: func(f *fixture, t *testing.T, c pageCeremony) string {
+				t.Helper()
 				stranger := newAuthenticator(t, f.server.origin)
 				stranger.handle = f.passkey.handle
 				return stranger.answer(t, c)
@@ -297,6 +335,7 @@ func TestPasskeyRefusals(t *testing.T) {
 			name:     "an enrollment once a passkey is enrolled",
 			enrolled: true,
 			answer: func(f *fixture, t *testing.T, c pageCeremony) string {
+				t.Helper()
 				c.Enroll = true
 				c.PublicKey.RP.ID = c.PublicKey.RPID
 				c.PublicKey.User.ID = base64.RawURLEncoding.EncodeToString(f.passkey.handle)
@@ -307,6 +346,7 @@ func TestPasskeyRefusals(t *testing.T) {
 			name:     "a signature counter that went backwards",
 			enrolled: true,
 			answer: func(f *fixture, t *testing.T, c pageCeremony) string {
+				t.Helper()
 				f.passkey.counter = 0
 				return f.passkey.answer(t, c)
 			},
@@ -388,7 +428,7 @@ func FuzzFinishPasskey(f *testing.F) {
 	enrollCeremony, _, _ := fx.server.beginPasskey(identity)
 	f.Add(`{"type":"public-key","rawId":"AA","response":{"clientDataJSON":"e30","attestationObject":"oA"}}`, true)
 	f.Add(`{"type":"public-key","rawId":"AA","response":{"clientDataJSON":"e30","authenticatorData":"AA","signature":"AA"}}`, false)
-	f.Fuzz(func(t *testing.T, posted string, enroll bool) {
+	f.Fuzz(func(_ *testing.T, posted string, enroll bool) {
 		ceremony := enrollCeremony
 		ceremony.enroll = enroll
 		_ = fx.server.finishPasskey(identity, ceremony, posted)
