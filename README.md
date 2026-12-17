@@ -2,36 +2,46 @@
 
 tailgate fronts [Model Context Protocol](https://modelcontextprotocol.io) servers behind Tailscale. It embeds a Tailscale node with [tsnet](https://tailscale.com/kb/1244/tsnet), exposes itself over [Funnel](https://tailscale.com/kb/1223/funnel), issues the OAuth tokens its clients present, and forwards only authorized calls to the MCP servers behind it. It stops identities tailgating their way into servers you exposed to the internet on purpose.
 
+<p align="center">
+  <img src="docs/images/topology.svg" width="800" alt="An MCP client on the public internet reaches the tailgate node through the Tailscale Funnel edge. A person's browser on the tailnet reaches the same node directly to approve the client. tailgate forwards authorized calls to HTTP, Unix-socket, and stdio MCP servers on the local machine.">
+</p>
+
 ## Status
 
 tailgate works end to end and fronts the author's own MCP servers for Claude and other clients. It is pre-1.0 because the [Client ID Metadata Document](https://datatracker.ietf.org/doc/draft-ietf-oauth-client-id-metadata-document/) draft and MCP's authorization specification are still moving, and a change there can require a change here.
 
-## How It Works
+## Authorization
 
-```mermaid
-flowchart LR
-  subgraph tg[tailgate node]
-    as[authorization server]
-    rs[token lookup, audience, policy]
-  end
-  client[MCP client] -->|HTTPS via Funnel| edge[Tailscale edge]
-  edge -->|relayed TCP| tg
-  person[browser on the tailnet] -->|"approves at /authorize<br/>with a passkey"| tg
-  as -->|fetches the client's metadata document| origin[client's origin]
-  as -->|digests and passkeys| state[(tokens.json)]
-  keychain[(keychain item)] -.->|keys and generation| state
-  rs -->|/mcp/github| u1[HTTP MCP server]
-  rs -->|/mcp/sqlite| u2[MCP server on a Unix socket]
-  rs -->|/mcp/files| u3[stdio MCP server]
-```
+tailgate is both the OAuth authorization server and the resource server. A client identifies itself with a Client ID Metadata Document, an HTTPS URL that tailgate fetches, so nothing is registered and no client secret exists.
 
-The Funnel edge relays encrypted TCP and TLS terminates inside tailgate, on a listener whose certificate `tsnet` obtains for the node. tailgate answers an unauthenticated request with a `401` naming its [RFC 9728](https://www.rfc-editor.org/rfc/rfc9728) metadata, and it is the authorization server that metadata points at. A client identifies itself with a Client ID Metadata Document, an HTTPS URL tailgate fetches through a guard that refuses private and tailnet addresses, so nothing is registered and no secret exists anywhere.
+<p align="center">
+  <img src="docs/images/authorization.svg" width="800" alt="Sequence of a first connection. The client's request without a token gets a 401 naming tailgate's metadata. The client sends the person's browser to /authorize. tailgate identifies the person from the tailnet connection, fetches the client's metadata document, and shows the consent page. The person approves with a passkey, the client redeems the code at /token, and its next request carries the bearer token.">
+</p>
 
-The person approving a client does so on a consent page reached from a device on the tailnet, where the connection itself says who they are. Policy must allow that person, the client, and the upstream before the page offers anything, and again when the decision arrives. The tailnet names the device, not who is at it, so the approval is signed with the person's passkey, and the first approval enrolls one. The code it mints is bound to the client, its redirect URI, a PKCE challenge, and one upstream.
+The client arrives over Funnel, and the person approving it must open the consent page from a device on the tailnet, where the connection says who they are. The tailnet names the device and can't say who is at it, so approving takes the person's passkey. The first approval enrolls one.
 
-tailgate keeps only an HMAC-SHA256 digest of each token it issues, in memory and, with `state_dir` set on macOS, in `tokens.json`. A keychain item that only tailgate's signed binary can read holds the key for those digests and for a MAC over the file, plus a generation that refuses an older copy. On every request tailgate looks the bearer token up, checks that the token's audience names the requested upstream, and applies the configured policy. It logs every allow and deny, and strips the client's token before forwarding.
+<p align="center">
+  <img src="docs/images/consent-enroll.png" width="380" align="top" alt="The consent page on a first approval. It names the client, the host that published its metadata document, and the upstream, and says approving creates a passkey.">
+  <img src="docs/images/consent-replace.png" width="380" align="top" alt="The consent page when the client already holds a token for the upstream. It offers to replace that token or keep both.">
+</p>
 
-tailgate speaks every MCP revision from [2024-11-05](https://modelcontextprotocol.io/specification/2024-11-05) through [2026-07-28](https://modelcontextprotocol.io/specification/2026-07-28), resolving each request's revision from its `MCP-Protocol-Version` header, because it controls neither the clients it serves nor the servers it fronts.
+Each token covers one upstream. `/grants` lists the tokens issued in a person's name and revokes them.
+
+<p align="center">
+  <img src="docs/images/grants.png" width="380" alt="The grants page, listing each connected client by upstream with a Revoke button.">
+</p>
+
+[Connecting Clients](docs/deploying.md#connecting-clients) walks through an approval, [Getting a Token](docs/deploying.md#getting-a-token) has every request in the exchange, and [Consent](docs/security.md#consent) covers what the passkey check verifies.
+
+## Requests
+
+<p align="center">
+  <img src="docs/images/request.svg" width="800" alt="The checks a request to /mcp/name passes in order: origin, authenticate, authorize, session, body, protocol, then dispatch to the upstream with the client's token stripped. Each check shows the status it refuses with.">
+</p>
+
+tailgate keeps only an HMAC-SHA256 digest of each token. On every request it looks the bearer token up, checks that the token's audience is the requested upstream, and applies policy. It logs every allow and deny and strips the client's token before forwarding. [Request Pipeline](docs/architecture.md#request-pipeline) gives the order and the reasons for it.
+
+tailgate speaks every MCP revision from [2024-11-05](https://modelcontextprotocol.io/specification/2024-11-05) through [2026-07-28](https://modelcontextprotocol.io/specification/2026-07-28) and resolves each request's revision from its `MCP-Protocol-Version` header, because it controls neither the clients it serves nor the servers it fronts.
 
 ## Installing
 
@@ -39,7 +49,9 @@ tailgate speaks every MCP revision from [2024-11-05](https://modelcontextprotoco
 go install github.com/bendrucker/tailgate@latest
 ```
 
-[`docs/deploying.md`](docs/deploying.md) covers everything between that and a serving node. [`docs/architecture.md`](docs/architecture.md) maps the internals. [`docs/security.md`](docs/security.md) states the trust boundaries and known limitations.
+- [`docs/deploying.md`](docs/deploying.md) covers everything between that and a serving node.
+- [`docs/architecture.md`](docs/architecture.md) maps the internals.
+- [`docs/security.md`](docs/security.md) states the trust boundaries and known limitations.
 
 ## Configuration
 
@@ -83,7 +95,15 @@ tailgate reads a [HuJSON](https://github.com/tailscale/hujson) file, the same fo
 }
 ```
 
-`node.port` must be a port Funnel supports: 443, 8443, or 10000. An upstream's `name` is both its path segment and its OAuth audience, so a token minted for `/mcp/github` cannot be replayed against `/mcp/files`. An HTTP upstream with a `socket` is dialed over that Unix-domain socket, and its `url` supplies only the request path and `Host` header. See [Unix-Socket Upstreams](docs/deploying.md#unix-socket-upstreams). An HTTP upstream with `"forward_identity": true` receives the caller's subject, email, and client ID in `X-Tailgate-` headers. See [Credential Stripping](docs/security.md#credential-stripping). The struct in [`internal/config/config.go`](internal/config/config.go) is the schema for everything else.
+| Field | Meaning |
+| --- | --- |
+| `node.port` | A port Funnel supports: 443, 8443, or 10000 |
+| `upstreams[].name` | The path segment and the OAuth audience, so a token minted for `/mcp/github` can't be replayed against `/mcp/files` |
+| `upstreams[].socket` | Dials an HTTP upstream over that Unix-domain socket. `url` then supplies only the request path and `Host` header. See [Unix-Socket Upstreams](docs/deploying.md#unix-socket-upstreams) |
+| `upstreams[].forward_identity` | Sends an HTTP upstream the caller's subject, email, and client ID in `X-Tailgate-` headers. See [Credential Stripping](docs/security.md#credential-stripping) |
+| `policy` | Allow-only. An upstream with no rule is reachable by nobody. See [Connecting Clients](docs/deploying.md#connecting-clients) |
+
+The struct in [`internal/config/config.go`](internal/config/config.go) is the schema for everything else.
 
 ## Development
 

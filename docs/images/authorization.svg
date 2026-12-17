@@ -1,0 +1,162 @@
+<svg xmlns="http://www.w3.org/2000/svg" role="img" aria-labelledby="authorization-title authorization-desc"
+     width="800" height="860" viewBox="0 0 800 860"
+     font-family="system-ui, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="13">
+  <title id="authorization-title">A client's first connection</title>
+  <desc id="authorization-desc">Sequence between an MCP client, tailgate, the person's browser on the tailnet, and an upstream. The client's request without a token gets a 401 whose WWW-Authenticate header names RFC 9728 resource metadata. The client reads the metadata, finds tailgate as the authorization server, and sends the person's browser to /authorize with its client_id URL, a PKCE challenge, and the resource. tailgate identifies the person from the tailnet connection with WhoIs, fetches the Client ID Metadata Document from the client's origin, checks policy, and shows the consent page. The person approves with a passkey and tailgate redirects back with a code. The client redeems the code with its PKCE verifier at /token for an access token and a refresh token, then calls /mcp/name with the bearer token, which tailgate strips before forwarding to the upstream.</desc>
+
+  <style>
+    .bg { fill: #ffffff; stroke: #d1d9e0; }
+    text { fill: #1f2328; }
+    .strong { font-weight: 600; }
+    .small { font-size: 12px; }
+    .muted { fill: #59636e; }
+    .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 12px; }
+    .box { fill: #ffffff; stroke: #8c959f; stroke-width: 1.5; }
+    .inner { fill: #f6f8fa; stroke: #d1d9e0; stroke-width: 1; }
+    .lifeline { stroke: #d1d9e0; stroke-width: 1; }
+    .step { fill: #f6f8fa; stroke: #d1d9e0; stroke-width: 1; }
+    .edge { fill: none; stroke-width: 1.5; }
+    .dashed { stroke-dasharray: 5 4; }
+    .funnel { stroke: #0969da; }
+    .tailnet { stroke: #1a7f37; }
+    .other { stroke: #6e7781; }
+    .funnel-fill { fill: #0969da; }
+    .tailnet-fill { fill: #1a7f37; }
+    .other-fill { fill: #6e7781; }
+
+    @media (prefers-color-scheme: dark) {
+      .bg { fill: #0d1117; stroke: #3d444d; }
+      text { fill: #f0f6fc; }
+      .muted { fill: #9198a1; }
+      .box { fill: #0d1117; stroke: #656c76; }
+      .inner { fill: #151b23; stroke: #3d444d; }
+      .lifeline { stroke: #3d444d; }
+      .step { fill: #151b23; stroke: #3d444d; }
+      .funnel { stroke: #4493f8; }
+      .tailnet { stroke: #3fb950; }
+      .other { stroke: #9198a1; }
+      .funnel-fill { fill: #4493f8; }
+      .tailnet-fill { fill: #3fb950; }
+      .other-fill { fill: #9198a1; }
+    }
+  </style>
+
+  <defs>
+    <marker id="head-funnel" markerUnits="userSpaceOnUse" markerWidth="9" markerHeight="8" refX="8" refY="4" orient="auto">
+      <path class="funnel-fill" d="M0,0 L9,4 L0,8 Z"/>
+    </marker>
+    <marker id="head-tailnet" markerUnits="userSpaceOnUse" markerWidth="9" markerHeight="8" refX="8" refY="4" orient="auto">
+      <path class="tailnet-fill" d="M0,0 L9,4 L0,8 Z"/>
+    </marker>
+    <marker id="head-other" markerUnits="userSpaceOnUse" markerWidth="9" markerHeight="8" refX="8" refY="4" orient="auto">
+      <path class="other-fill" d="M0,0 L9,4 L0,8 Z"/>
+    </marker>
+  </defs>
+
+  <rect class="bg" x="0.5" y="0.5" width="799" height="859" rx="8"/>
+
+  <!-- Lifelines -->
+  <path class="lifeline" d="M116,64 V800 M360,64 V800 M580,64 V800 M730,64 V800"/>
+
+  <!-- Lanes -->
+  <rect class="box" x="46" y="16" width="140" height="48" rx="6"/>
+  <text class="strong" x="116" y="37" text-anchor="middle">MCP client</text>
+  <text class="small muted" x="116" y="54" text-anchor="middle">public internet</text>
+
+  <rect class="box" x="290" y="16" width="140" height="48" rx="6"/>
+  <text class="strong" x="360" y="37" text-anchor="middle">tailgate</text>
+  <text class="small muted" x="360" y="54" text-anchor="middle">issuer and proxy</text>
+
+  <rect class="box" x="510" y="16" width="140" height="48" rx="6"/>
+  <text class="strong" x="580" y="37" text-anchor="middle">Person's browser</text>
+  <text class="small muted" x="580" y="54" text-anchor="middle">on the tailnet</text>
+
+  <rect class="box" x="682" y="16" width="96" height="48" rx="6"/>
+  <text class="strong" x="730" y="37" text-anchor="middle">Upstream</text>
+  <text class="small muted" x="730" y="54" text-anchor="middle">MCP server</text>
+
+  <!-- Step numbers -->
+  <g class="small muted" text-anchor="middle">
+    <circle class="step" cx="30" cy="104" r="10"/><text class="muted" x="30" y="108">1</text>
+    <circle class="step" cx="30" cy="142" r="10"/><text class="muted" x="30" y="146">2</text>
+    <circle class="step" cx="30" cy="198" r="10"/><text class="muted" x="30" y="202">3</text>
+    <circle class="step" cx="30" cy="254" r="10"/><text class="muted" x="30" y="258">4</text>
+    <circle class="step" cx="30" cy="292" r="10"/><text class="muted" x="30" y="296">5</text>
+    <circle class="step" cx="30" cy="348" r="10"/><text class="muted" x="30" y="352">6</text>
+    <circle class="step" cx="30" cy="398" r="10"/><text class="muted" x="30" y="402">7</text>
+    <circle class="step" cx="30" cy="454" r="10"/><text class="muted" x="30" y="458">8</text>
+    <circle class="step" cx="30" cy="510" r="10"/><text class="muted" x="30" y="514">9</text>
+    <circle class="step" cx="30" cy="548" r="10"/><text class="muted" x="30" y="552">10</text>
+    <circle class="step" cx="30" cy="586" r="10"/><text class="muted" x="30" y="590">11</text>
+    <circle class="step" cx="30" cy="624" r="10"/><text class="muted" x="30" y="628">12</text>
+    <circle class="step" cx="30" cy="680" r="10"/><text class="muted" x="30" y="684">13</text>
+    <circle class="step" cx="30" cy="718" r="10"/><text class="muted" x="30" y="722">14</text>
+    <circle class="step" cx="30" cy="774" r="10"/><text class="muted" x="30" y="778">15</text>
+  </g>
+
+  <!-- Discovery -->
+  <path class="edge funnel" d="M116,104 H358" marker-end="url(#head-funnel)"/>
+  <text class="small" x="238" y="96" text-anchor="middle"><tspan class="mono">POST /mcp/&lt;name&gt;</tspan>, no token</text>
+
+  <path class="edge funnel dashed" d="M360,142 H118" marker-end="url(#head-funnel)"/>
+  <text class="small" x="238" y="134" text-anchor="middle"><tspan class="mono">401</tspan> with <tspan class="mono">WWW-Authenticate</tspan></text>
+  <text class="small muted" x="238" y="159" text-anchor="middle">names RFC 9728 resource metadata</text>
+
+  <path class="edge funnel" d="M116,198 H358" marker-end="url(#head-funnel)"/>
+  <text class="small" x="238" y="190" text-anchor="middle">reads the metadata</text>
+  <text class="small muted" x="238" y="215" text-anchor="middle">authorization server: tailgate</text>
+
+  <!-- Authorization -->
+  <path class="edge other" d="M116,254 H578" marker-end="url(#head-other)"/>
+  <text class="small" x="238" y="246" text-anchor="middle">opens the person's browser</text>
+
+  <path class="edge tailnet" d="M580,292 H362" marker-end="url(#head-tailnet)"/>
+  <text class="mono" x="470" y="284" text-anchor="middle">GET /authorize</text>
+  <text class="small muted" x="470" y="309" text-anchor="middle"><tspan class="mono">client_id</tspan>, PKCE, <tspan class="mono">resource</tspan></text>
+
+  <rect class="inner" x="262" y="334" width="196" height="28" rx="4"/>
+  <text class="small" x="360" y="352" text-anchor="middle"><tspan class="mono">WhoIs</tspan> names the person</text>
+
+  <path class="edge other" d="M360,398 H118" marker-end="url(#head-other)"/>
+  <text class="small" x="238" y="390" text-anchor="middle">fetches the metadata document</text>
+  <text class="small muted" x="238" y="415" text-anchor="middle">at the <tspan class="mono">client_id</tspan> URL</text>
+
+  <path class="edge tailnet dashed" d="M360,454 H578" marker-end="url(#head-tailnet)"/>
+  <text class="small" x="470" y="446" text-anchor="middle">consent page</text>
+  <text class="small muted" x="470" y="471" text-anchor="middle">once policy allows</text>
+
+  <path class="edge tailnet" d="M580,510 H362" marker-end="url(#head-tailnet)"/>
+  <text class="small" x="470" y="502" text-anchor="middle">approves with a passkey</text>
+
+  <path class="edge tailnet dashed" d="M360,548 H578" marker-end="url(#head-tailnet)"/>
+  <text class="small" x="470" y="540" text-anchor="middle">redirect with a code</text>
+
+  <path class="edge other" d="M580,586 H118" marker-end="url(#head-other)"/>
+  <text class="small" x="238" y="578" text-anchor="middle">code arrives at <tspan class="mono">redirect_uri</tspan></text>
+
+  <!-- Token -->
+  <path class="edge funnel" d="M116,624 H358" marker-end="url(#head-funnel)"/>
+  <text class="mono" x="238" y="616" text-anchor="middle">POST /token</text>
+  <text class="small muted" x="238" y="641" text-anchor="middle">code and PKCE verifier</text>
+
+  <path class="edge funnel dashed" d="M360,680 H118" marker-end="url(#head-funnel)"/>
+  <text class="small" x="238" y="672" text-anchor="middle">access token, refresh token</text>
+
+  <!-- Call -->
+  <path class="edge funnel" d="M116,718 H358" marker-end="url(#head-funnel)"/>
+  <text class="mono" x="238" y="710" text-anchor="middle">POST /mcp/&lt;name&gt;</text>
+  <text class="small muted" x="238" y="735" text-anchor="middle">bearer token</text>
+
+  <path class="edge other" d="M360,774 H728" marker-end="url(#head-other)"/>
+  <text class="small" x="470" y="766" text-anchor="middle">forwards, token stripped</text>
+
+  <!-- Legend -->
+  <path class="edge funnel" d="M46,834 H78" marker-end="url(#head-funnel)"/>
+  <text class="small" x="88" y="838">through Funnel</text>
+  <path class="edge tailnet" d="M214,834 H246" marker-end="url(#head-tailnet)"/>
+  <text class="small" x="256" y="838">on the tailnet</text>
+  <path class="edge other" d="M374,834 H406" marker-end="url(#head-other)"/>
+  <text class="small" x="416" y="838">any other hop</text>
+  <path class="edge other dashed" d="M556,834 H588" marker-end="url(#head-other)"/>
+  <text class="small" x="598" y="838">dashed: a response</text>
+</svg>

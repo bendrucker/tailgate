@@ -1,0 +1,116 @@
+<svg xmlns="http://www.w3.org/2000/svg" role="img" aria-labelledby="request-title request-desc"
+     width="800" height="214" viewBox="0 0 800 214"
+     font-family="system-ui, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="13">
+  <title id="request-title">What every /mcp/name request passes</title>
+  <desc id="request-desc">Checks in order, each with the status it refuses with. The origin check runs on every path and refuses with 403. On /mcp/name: authenticate looks the token up by digest and checks its audience, refusing with 401 or 503. Authorize applies policy and audits the decision, refusing with 403. Session checks the session's binding to the identity, refusing with 400 or 404. Body enforces the size cap with 413. Protocol checks the revision and that mirrored headers agree with the body, refusing with 400. Dispatch strips the client's token and forwards to the upstream.</desc>
+
+  <style>
+    .bg { fill: #ffffff; stroke: #d1d9e0; }
+    text { fill: #1f2328; }
+    .strong { font-weight: 600; }
+    .small { font-size: 12px; }
+    .muted { fill: #59636e; }
+    .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 12px; }
+    .box { fill: #ffffff; stroke: #8c959f; stroke-width: 1.5; }
+    .inner { fill: #f6f8fa; stroke: #d1d9e0; stroke-width: 1; }
+    .rule { fill: none; stroke: #8c959f; stroke-width: 1; }
+    .edge { fill: none; stroke-width: 1.5; }
+    .dashed { stroke-dasharray: 3 3; }
+    .other { stroke: #6e7781; }
+    .other-fill { fill: #6e7781; }
+
+    @media (prefers-color-scheme: dark) {
+      .bg { fill: #0d1117; stroke: #3d444d; }
+      text { fill: #f0f6fc; }
+      .muted { fill: #9198a1; }
+      .box { fill: #0d1117; stroke: #656c76; }
+      .inner { fill: #151b23; stroke: #3d444d; }
+      .rule { stroke: #656c76; }
+      .other { stroke: #9198a1; }
+      .other-fill { fill: #9198a1; }
+    }
+  </style>
+
+  <defs>
+    <marker id="head-other" markerUnits="userSpaceOnUse" markerWidth="9" markerHeight="8" refX="8" refY="4" orient="auto">
+      <path class="other-fill" d="M0,0 L9,4 L0,8 Z"/>
+    </marker>
+  </defs>
+
+  <rect class="bg" x="0.5" y="0.5" width="799" height="213" rx="8"/>
+
+  <!-- Scope of each check -->
+  <text class="small muted" x="70" y="28" text-anchor="middle">every path</text>
+  <path class="rule" d="M21,42 V36 H119 V42"/>
+  <text class="small muted" x="400" y="28" text-anchor="middle">only <tspan class="mono">/mcp/&lt;name&gt;</tspan></text>
+  <path class="rule" d="M131,42 V36 H669 V42"/>
+  <text class="small muted" x="730" y="28" text-anchor="middle">to the upstream</text>
+  <path class="rule" d="M681,42 V36 H779 V42"/>
+
+  <!-- Steps -->
+  <rect class="box" x="21" y="50" width="98" height="76" rx="6"/>
+  <text class="strong" x="70" y="74" text-anchor="middle">origin</text>
+  <text class="small muted" x="70" y="94" text-anchor="middle">tailgate's</text>
+  <text class="small muted" x="70" y="110" text-anchor="middle">own origin</text>
+
+  <rect class="box" x="131" y="50" width="98" height="76" rx="6"/>
+  <text class="strong" x="180" y="74" text-anchor="middle">authenticate</text>
+  <text class="small muted" x="180" y="94" text-anchor="middle">token digest,</text>
+  <text class="small muted" x="180" y="110" text-anchor="middle">audience</text>
+
+  <rect class="box" x="241" y="50" width="98" height="76" rx="6"/>
+  <text class="strong" x="290" y="74" text-anchor="middle">authorize</text>
+  <text class="small muted" x="290" y="94" text-anchor="middle">policy,</text>
+  <text class="small muted" x="290" y="110" text-anchor="middle">audited</text>
+
+  <rect class="box" x="351" y="50" width="98" height="76" rx="6"/>
+  <text class="strong" x="400" y="74" text-anchor="middle">session</text>
+  <text class="small muted" x="400" y="94" text-anchor="middle">bound to</text>
+  <text class="small muted" x="400" y="110" text-anchor="middle">the identity</text>
+
+  <rect class="box" x="461" y="50" width="98" height="76" rx="6"/>
+  <text class="strong" x="510" y="74" text-anchor="middle">body</text>
+  <text class="small muted" x="510" y="94" text-anchor="middle">buffered,</text>
+  <text class="small muted" x="510" y="110" text-anchor="middle">size cap</text>
+
+  <rect class="box" x="571" y="50" width="98" height="76" rx="6"/>
+  <text class="strong" x="620" y="74" text-anchor="middle">protocol</text>
+  <text class="small muted" x="620" y="94" text-anchor="middle">MCP revision</text>
+  <text class="small muted" x="620" y="110" text-anchor="middle">and headers</text>
+
+  <rect class="inner" x="681" y="50" width="98" height="76" rx="6"/>
+  <text class="strong" x="730" y="74" text-anchor="middle">dispatch</text>
+  <text class="small muted" x="730" y="94" text-anchor="middle">client token</text>
+  <text class="small muted" x="730" y="110" text-anchor="middle">stripped</text>
+
+  <!-- Flow -->
+  <path class="edge other" d="M5,88 H19" marker-end="url(#head-other)"/>
+  <path class="edge other" d="M119,88 H129" marker-end="url(#head-other)"/>
+  <path class="edge other" d="M229,88 H239" marker-end="url(#head-other)"/>
+  <path class="edge other" d="M339,88 H349" marker-end="url(#head-other)"/>
+  <path class="edge other" d="M449,88 H459" marker-end="url(#head-other)"/>
+  <path class="edge other" d="M559,88 H569" marker-end="url(#head-other)"/>
+  <path class="edge other" d="M669,88 H679" marker-end="url(#head-other)"/>
+  <path class="edge other" d="M779,88 H793" marker-end="url(#head-other)"/>
+
+  <!-- Refusals -->
+  <path class="edge other dashed" d="M70,126 V150" marker-end="url(#head-other)"/>
+  <text class="mono" x="70" y="170" text-anchor="middle">403</text>
+
+  <path class="edge other dashed" d="M180,126 V150" marker-end="url(#head-other)"/>
+  <text class="mono" x="180" y="170" text-anchor="middle">401, 503</text>
+
+  <path class="edge other dashed" d="M290,126 V150" marker-end="url(#head-other)"/>
+  <text class="mono" x="290" y="170" text-anchor="middle">403</text>
+
+  <path class="edge other dashed" d="M400,126 V150" marker-end="url(#head-other)"/>
+  <text class="mono" x="400" y="170" text-anchor="middle">400, 404</text>
+
+  <path class="edge other dashed" d="M510,126 V150" marker-end="url(#head-other)"/>
+  <text class="mono" x="510" y="170" text-anchor="middle">413</text>
+
+  <path class="edge other dashed" d="M620,126 V150" marker-end="url(#head-other)"/>
+  <text class="mono" x="620" y="170" text-anchor="middle">400</text>
+
+  <text class="small muted" x="21" y="196">Dashed: the status a step refuses with, ending the request.</text>
+</svg>
