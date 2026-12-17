@@ -1,8 +1,8 @@
-# Every action must be pinned to a commit SHA. zizmor's default policy accepts a
-# mutable tag from a trusted publisher, which is the pin this repo is trying to
-# eliminate.
+# Workflows name exact release tags, and .github/workflows/actions.lock pins
+# each to the commit it resolved to. The actions-lock job fails when the two
+# disagree, and the runner refuses a commit the lockfile doesn't name.
 rules:
   unpinned-uses:
     config:
       policies:
-        "*": hash-pin
+        "*": ref-pin

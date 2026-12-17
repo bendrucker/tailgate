@@ -1,0 +1,29 @@
+name: lock-generate
+
+on:
+  push:
+    branches: [claude/project-thread-ht4f4e]
+
+permissions:
+  contents: read
+
+jobs:
+  generate:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - name: generate
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh extension install github/gh-actions-lock
+          gh actions-lock .github/workflows/actions-lock.yml .github/workflows/ci.yml .github/workflows/codeql.yml .github/workflows/release.yml
+          cat .github/workflows/actions.lock
+      - uses: actions/upload-artifact@v7.0.2
+        with:
+          name: actions-lock
+          path: .github/workflows/actions.lock
