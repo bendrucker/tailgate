@@ -121,7 +121,7 @@ jobs:
       - *go-cache-save
 
   workflows:
-    runs-on: ubuntu-slim
+    runs-on: ubuntu-latest
     permissions:
       contents: read
     steps:
