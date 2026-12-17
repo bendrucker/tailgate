@@ -457,7 +457,7 @@ func TestSessionBindingsEvictAndExpire(t *testing.T) {
 	})
 }
 
-func TestSessionBindingsAreConcurrencySafe(t *testing.T) {
+func TestSessionBindingsAreConcurrencySafe(_ *testing.T) {
 	bindings := newSessionBindings(64, time.Hour, nil)
 
 	var wg sync.WaitGroup

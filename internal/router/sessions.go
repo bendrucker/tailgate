@@ -151,9 +151,9 @@ type binding struct {
 	holds int
 }
 
-func newSessionBindings(max int, ttl time.Duration, now func() time.Time) *sessionBindings {
-	if max <= 0 {
-		max = DefaultMaxSessions
+func newSessionBindings(limit int, ttl time.Duration, now func() time.Time) *sessionBindings {
+	if limit <= 0 {
+		limit = DefaultMaxSessions
 	}
 	if ttl <= 0 {
 		ttl = DefaultSessionTTL
@@ -162,7 +162,7 @@ func newSessionBindings(max int, ttl time.Duration, now func() time.Time) *sessi
 		now = time.Now
 	}
 	return &sessionBindings{
-		max:       max,
+		max:       limit,
 		ttl:       ttl,
 		now:       now,
 		byKey:     make(map[string]*list.Element),

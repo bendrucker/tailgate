@@ -14,6 +14,7 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
+	"slices"
 	"time"
 
 	"github.com/fxamacker/cbor/v2"
@@ -268,7 +269,7 @@ func (rp relyingParty) verifyAssertion(challenge []byte, posted string, handle [
 		return auth.Passkey{}, fmt.Errorf("stored public key: %w", err)
 	}
 	clientHash := sha256.Sum256(clientData)
-	signed := sha256.Sum256(append(authData[:len(authData):len(authData)], clientHash[:]...))
+	signed := sha256.Sum256(append(slices.Clip(authData), clientHash[:]...))
 	if !ecdsa.VerifyASN1(key, signed[:], signature) {
 		return auth.Passkey{}, errors.New("signature does not verify")
 	}

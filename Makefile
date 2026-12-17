@@ -1,6 +1,6 @@
 GO ?= go
 
-.PHONY: build test fmt vet staticcheck vuln ci
+.PHONY: build test fmt lint vuln ci
 
 build:
 	$(GO) build ./...
@@ -9,15 +9,12 @@ test:
 	$(GO) test -race ./...
 
 fmt:
-	gofmt -w .
+	golangci-lint fmt ./...
 
-vet:
-	$(GO) vet ./...
-
-staticcheck:
-	$(GO) tool staticcheck ./...
+lint:
+	golangci-lint run ./...
 
 vuln:
 	$(GO) tool govulncheck ./...
 
-ci: vet build test staticcheck vuln
+ci: lint build test vuln

@@ -3,8 +3,9 @@ package auth
 import (
 	"testing"
 
-	"github.com/bendrucker/tailgate/internal/config"
 	"github.com/google/go-cmp/cmp"
+
+	"github.com/bendrucker/tailgate/internal/config"
 )
 
 // testPolicy exercises every shape the shipped config supports: a sub

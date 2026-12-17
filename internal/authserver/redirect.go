@@ -65,6 +65,7 @@ func redirectWith(w http.ResponseWriter, r *http.Request, redirectURI string, pa
 	if r.Method == http.MethodPost {
 		status = http.StatusSeeOther
 	}
+	//nolint:gosec // Callers pass only a redirect URI matched against the client's metadata document.
 	http.Redirect(w, r, target.String(), status)
 }
 

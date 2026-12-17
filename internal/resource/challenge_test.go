@@ -84,7 +84,7 @@ func TestChallengeIsWritableHeader(t *testing.T) {
 	}
 	challenge := urls.Challenge("github", ChallengeOptions{Error: "bad\r\ninput\x00"})
 
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("WWW-Authenticate", challenge)
 		w.WriteHeader(http.StatusUnauthorized)
 	}))

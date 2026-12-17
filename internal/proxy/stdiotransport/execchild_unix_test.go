@@ -21,6 +21,7 @@ import (
 // nothing observes it before then.
 type runningChild struct {
 	*execChild
+
 	// done closes once Wait has returned and err holds its result.
 	done chan struct{}
 	err  error
@@ -38,7 +39,7 @@ func startShell(t *testing.T, cfg execConfig, script string) *runningChild {
 	c := &runningChild{execChild: started.(*execChild), done: make(chan struct{})}
 	go func() {
 		defer close(c.done)
-		c.err = c.execChild.Wait()
+		c.err = c.Wait()
 	}()
 	t.Cleanup(func() {
 		c.Kill()

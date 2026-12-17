@@ -11,6 +11,7 @@ package config
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"io/fs"
@@ -135,7 +136,7 @@ func (n Node) FQDN() string {
 
 func (n Node) validate() error {
 	if n.Hostname == "" {
-		return fmt.Errorf("config: node.hostname is required")
+		return errors.New("config: node.hostname is required")
 	}
 	if err := FunnelPort(n.Port); err != nil {
 		return fmt.Errorf("config: node.port: %w", err)
@@ -209,7 +210,7 @@ func (m *Match) unevaluable() (string, bool) {
 
 // Load reads, parses, and validates the config file at path.
 func Load(path string) (*Config, error) {
-	file, err := os.Open(path)
+	file, err := os.Open(path) //nolint:gosec // path is the operator's -config flag.
 	if err != nil {
 		return nil, err
 	}

@@ -139,7 +139,7 @@ func TestRefusals(t *testing.T) {
 	}{
 		{
 			name: "origin tailgate is not served from",
-			request: func(h *harness) *http.Request {
+			request: func(_ *harness) *http.Request {
 				req := post("/mcp/"+httpUpstream, "good")
 				req.Header.Set("Origin", "https://evil.example.com")
 				return req
@@ -149,7 +149,7 @@ func TestRefusals(t *testing.T) {
 		},
 		{
 			name: "path naming no configured upstream",
-			request: func(h *harness) *http.Request {
+			request: func(_ *harness) *http.Request {
 				return post("/mcp/nope", "good")
 			},
 			status:  http.StatusNotFound,
@@ -157,7 +157,7 @@ func TestRefusals(t *testing.T) {
 		},
 		{
 			name: "no bearer token",
-			request: func(h *harness) *http.Request {
+			request: func(_ *harness) *http.Request {
 				return post("/mcp/"+httpUpstream, "")
 			},
 			status:  http.StatusUnauthorized,
@@ -165,7 +165,7 @@ func TestRefusals(t *testing.T) {
 		},
 		{
 			name: "credential that is not a bearer token",
-			request: func(h *harness) *http.Request {
+			request: func(_ *harness) *http.Request {
 				req := post("/mcp/"+httpUpstream, "")
 				req.Header.Set("Authorization", "Basic dXNlcjpwYXNz")
 				return req
@@ -175,7 +175,7 @@ func TestRefusals(t *testing.T) {
 		},
 		{
 			name: "token the issuer does not know",
-			request: func(h *harness) *http.Request {
+			request: func(_ *harness) *http.Request {
 				return post("/mcp/"+httpUpstream, "forged")
 			},
 			status:  http.StatusUnauthorized,
@@ -184,7 +184,7 @@ func TestRefusals(t *testing.T) {
 		{
 			name:  "verification tailgate cannot complete",
 			setup: func(h *harness) { h.verifier.err = auth.ErrUnavailable },
-			request: func(h *harness) *http.Request {
+			request: func(_ *harness) *http.Request {
 				return post("/mcp/"+httpUpstream, "good")
 			},
 			status:  http.StatusServiceUnavailable,
@@ -192,7 +192,7 @@ func TestRefusals(t *testing.T) {
 		},
 		{
 			name: "identity no policy rule allows",
-			request: func(h *harness) *http.Request {
+			request: func(_ *harness) *http.Request {
 				return post("/mcp/"+stdioUpstream, "good")
 			},
 			status:  http.StatusForbidden,
@@ -200,7 +200,7 @@ func TestRefusals(t *testing.T) {
 		},
 		{
 			name: "repeated session header",
-			request: func(h *harness) *http.Request {
+			request: func(_ *harness) *http.Request {
 				req := post("/mcp/"+httpUpstream, "good")
 				req.Header.Add(SessionHeader, "one")
 				req.Header.Add(SessionHeader, "two")
@@ -212,7 +212,7 @@ func TestRefusals(t *testing.T) {
 		},
 		{
 			name: "session the router holds no binding for",
-			request: func(h *harness) *http.Request {
+			request: func(_ *harness) *http.Request {
 				return withSession(post("/mcp/"+httpUpstream, "good"), "invented")
 			},
 			status:  http.StatusNotFound,
@@ -220,7 +220,7 @@ func TestRefusals(t *testing.T) {
 		},
 		{
 			name: "body over the cap",
-			request: func(h *harness) *http.Request {
+			request: func(_ *harness) *http.Request {
 				req := httptest.NewRequest(http.MethodPost, "/mcp/"+httpUpstream, strings.NewReader(strings.Repeat("a", 200)))
 				req.Header.Set("Authorization", "Bearer good")
 				return req
@@ -230,7 +230,7 @@ func TestRefusals(t *testing.T) {
 		},
 		{
 			name: "body tailgate could not read",
-			request: func(h *harness) *http.Request {
+			request: func(_ *harness) *http.Request {
 				req := post("/mcp/"+httpUpstream, "good")
 				req.Body = io.NopCloser(errReader{})
 				return req
@@ -241,7 +241,7 @@ func TestRefusals(t *testing.T) {
 		},
 		{
 			name: "revision tailgate does not speak",
-			request: func(h *harness) *http.Request {
+			request: func(_ *harness) *http.Request {
 				req := post("/mcp/"+httpUpstream, "good")
 				req.Header.Set(protocol.VersionHeader, "2099-01-01")
 				return req
@@ -252,7 +252,7 @@ func TestRefusals(t *testing.T) {
 		},
 		{
 			name: "mirrored headers disagreeing with the body",
-			request: func(h *harness) *http.Request {
+			request: func(_ *harness) *http.Request {
 				req := post("/mcp/"+httpUpstream, "good")
 				req.Header.Set(protocol.VersionHeader, string(protocol.Rev20260728))
 				req.Header.Set(protocol.MethodHeader, "tools/list")

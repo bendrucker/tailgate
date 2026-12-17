@@ -3,7 +3,6 @@ package stdiotransport
 import (
 	"bufio"
 	"errors"
-	"fmt"
 	"io"
 	"log/slog"
 	"strings"
@@ -12,7 +11,7 @@ import (
 )
 
 func testLogger() *slog.Logger {
-	return slog.New(slog.NewTextHandler(io.Discard, nil))
+	return slog.New(slog.DiscardHandler)
 }
 
 // collectMessages runs scanMessages over r and returns everything it framed
@@ -186,7 +185,7 @@ func lastValue(env []string, name string) (string, bool) {
 // cannot start is unavailable, and an operator reading the log needs the reason
 // named.
 func TestExecConfigStartError(t *testing.T) {
-	failure := fmt.Errorf("fork/exec: operation not permitted")
+	failure := errors.New("fork/exec: operation not permitted")
 
 	for _, tc := range []struct {
 		name     string
@@ -213,7 +212,7 @@ func TestExecConfigStartError(t *testing.T) {
 					t.Errorf("error = %q, want it to name %q", err, text)
 				}
 			}
-			if len(tc.contains) == 0 && err != failure {
+			if len(tc.contains) == 0 && !errors.Is(err, failure) {
 				t.Errorf("error = %q, want the failure unchanged", err)
 			}
 		})

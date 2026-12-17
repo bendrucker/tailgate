@@ -161,7 +161,7 @@ func reloadOnSignal(ctx context.Context, signals <-chan os.Signal, routes *reloa
 	for {
 		select {
 		case <-signals:
-			routes.Reload()
+			_ = routes.Reload()
 		case <-ctx.Done():
 			return
 		}

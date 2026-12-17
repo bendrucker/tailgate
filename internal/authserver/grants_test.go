@@ -68,7 +68,7 @@ func TestGrantsListAndRevoke(t *testing.T) {
 		t.Errorf("revoked grant still listed: %v", ids)
 	}
 	refresh := f.post(TokenPath, url.Values{"grant_type": {"refresh_token"}, "client_id": {f.clientID}, "refresh_token": {tokens.RefreshToken}}, false)
-	if code, _ := oauthError(t, refresh); code != "invalid_grant" {
+	if code := oauthError(t, refresh); code != "invalid_grant" {
 		t.Errorf("refresh after revocation = %q, want invalid_grant", code)
 	}
 }

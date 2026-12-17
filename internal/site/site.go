@@ -50,7 +50,7 @@ type Site struct {
 // of the deployment, and startup is where a missing or unreadable file can
 // still fail the process rather than turning into per-request 500s.
 func New(path string) (*Site, error) {
-	icon, err := os.ReadFile(path)
+	icon, err := os.ReadFile(path) //nolint:gosec // path is the operator-configured favicon.
 	if err != nil {
 		return nil, fmt.Errorf("site: read favicon: %w", err)
 	}

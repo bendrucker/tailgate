@@ -400,7 +400,9 @@ func TestTokensRevoke(t *testing.T) {
 	tokens := NewTokens()
 	grant := testGrant()
 	issued := mustIssue(t, tokens, grant)
-	tokens.RevokeGrant(issued.GrantID())
+	if err := tokens.RevokeGrant(issued.GrantID()); err != nil {
+		t.Fatalf("RevokeGrant: %v", err)
+	}
 
 	if _, err := tokens.Verify(t.Context(), issued.AccessToken, testResource); !errors.Is(err, ErrInvalidToken) {
 		t.Errorf("revoked access token verified: %v", err)
@@ -408,7 +410,9 @@ func TestTokensRevoke(t *testing.T) {
 	if _, err := tokens.Redeem(issued.RefreshToken, grant.ClientID, nil); err == nil {
 		t.Error("revoked refresh token redeemed")
 	}
-	tokens.RevokeGrant("")
+	if err := tokens.RevokeGrant(""); err != nil {
+		t.Fatalf("RevokeGrant: %v", err)
+	}
 }
 
 // A code replay can arrive after the client has refreshed, so revoking what
@@ -425,7 +429,9 @@ func TestTokensRevokeReachesRotatedTokens(t *testing.T) {
 	second := mustIssue(t, tokens, redeemed.Grant)
 	other := mustIssue(t, tokens, grant)
 
-	tokens.RevokeGrant(first.GrantID())
+	if err := tokens.RevokeGrant(first.GrantID()); err != nil {
+		t.Fatalf("RevokeGrant: %v", err)
+	}
 
 	for name, token := range map[string]string{"first": first.AccessToken, "rotated": second.AccessToken} {
 		if _, err := tokens.Verify(t.Context(), token, testResource); !errors.Is(err, ErrInvalidToken) {
@@ -535,7 +541,9 @@ func TestTokensIssueRefusedAfterItsGrantIsRevoked(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Redeem: %v", err)
 	}
-	tokens.RevokeGrant(issued.GrantID())
+	if err := tokens.RevokeGrant(issued.GrantID()); err != nil {
+		t.Fatalf("RevokeGrant: %v", err)
+	}
 
 	if _, err := tokens.Issue(redeemed.Grant); !errors.Is(err, ErrInvalidToken) {
 		t.Fatalf("Issue after revocation = %v, want ErrInvalidToken", err)

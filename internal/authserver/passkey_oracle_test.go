@@ -200,7 +200,7 @@ func newOracleKit(t testing.TB) *oracleKit {
 }
 
 func clientDataFor(kind string, challenge []byte, origin string) []byte {
-	out, _ := json.Marshal(map[string]any{"type": kind, "challenge": b64.EncodeToString(challenge), "origin": origin, "crossOrigin": false})
+	out := mustJSON(clientDataJSON{Type: kind, Challenge: b64.EncodeToString(challenge), Origin: origin})
 	return out
 }
 
@@ -211,34 +211,33 @@ func authDataFor(rpID string, flags byte, count uint32) []byte {
 }
 
 func (k *oracleKit) creation(id string, rawID, clientData, attestation []byte) string {
-	out, _ := json.Marshal(map[string]any{
-		"id":                     id,
-		"rawId":                  b64.EncodeToString(rawID),
-		"type":                   "public-key",
-		"clientExtensionResults": map[string]any{},
-		"response": map[string]any{
-			"clientDataJSON":    b64.EncodeToString(clientData),
-			"attestationObject": b64.EncodeToString(attestation),
+	out := mustJSON(credentialJSON{
+		ID:    id,
+		RawID: b64.EncodeToString(rawID),
+		Type:  "public-key",
+		Response: credentialResponse{
+			ClientDataJSON:    b64.EncodeToString(clientData),
+			AttestationObject: b64.EncodeToString(attestation),
 		},
 	})
 	return string(out)
 }
 
 func (k *oracleKit) assertion(id string, rawID, clientData, authData, signature, handle []byte) string {
-	response := map[string]any{
-		"clientDataJSON":    b64.EncodeToString(clientData),
-		"authenticatorData": b64.EncodeToString(authData),
-		"signature":         b64.EncodeToString(signature),
+	response := credentialResponse{
+		ClientDataJSON:    b64.EncodeToString(clientData),
+		AuthenticatorData: b64.EncodeToString(authData),
+		Signature:         b64.EncodeToString(signature),
 	}
 	if handle != nil {
-		response["userHandle"] = b64.EncodeToString(handle)
+		encoded := b64.EncodeToString(handle)
+		response.UserHandle = &encoded
 	}
-	out, _ := json.Marshal(map[string]any{
-		"id":                     id,
-		"rawId":                  b64.EncodeToString(rawID),
-		"type":                   "public-key",
-		"clientExtensionResults": map[string]any{},
-		"response":               response,
+	out := mustJSON(credentialJSON{
+		ID:       id,
+		RawID:    b64.EncodeToString(rawID),
+		Type:     "public-key",
+		Response: response,
 	})
 	return string(out)
 }

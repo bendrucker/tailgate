@@ -2,6 +2,7 @@ package resource
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -41,7 +42,7 @@ type Handler struct {
 // tailgate's own origin as where clients obtain tokens.
 func NewHandler(urls *URLs, upstreams []string) (*Handler, error) {
 	if urls == nil {
-		return nil, fmt.Errorf("resource: nil URLs")
+		return nil, errors.New("resource: nil URLs")
 	}
 	authorizationServer := urls.Origin()
 

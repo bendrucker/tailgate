@@ -91,6 +91,7 @@ type Redemption struct {
 	Untracked bool
 }
 
+// Issued is the token pair one issuance or refresh returns.
 type Issued struct {
 	AccessToken  string
 	RefreshToken string
@@ -156,6 +157,7 @@ type Tokens struct {
 	saving sync.Mutex
 }
 
+// TokensOption configures [NewTokens].
 type TokensOption func(*tokensOptions)
 
 type tokensOptions struct {
@@ -179,6 +181,7 @@ func WithClock(now func() time.Time) TokensOption {
 	return func(o *tokensOptions) { o.now = now }
 }
 
+// WithRefreshTokenTTL sets how long a refresh token stays redeemable.
 func WithRefreshTokenTTL(d time.Duration) TokensOption {
 	return func(o *tokensOptions) { o.refreshTTL = d }
 }
@@ -211,6 +214,7 @@ func withConsumedTableSize(n int) TokensOption {
 	return func(o *tokensOptions) { o.consumedRefreshTokens = n }
 }
 
+// NewTokens returns an empty token store.
 func NewTokens(opts ...TokensOption) *Tokens {
 	o := tokensOptions{
 		now:                   time.Now,
@@ -614,7 +618,7 @@ func validateTokenSyntax(token string) error {
 	if len(token) > maxTokenLength {
 		return fmt.Errorf("%w: %d bytes exceeds the %d byte limit", ErrInvalidToken, len(token), maxTokenLength)
 	}
-	for i := 0; i < len(token); i++ {
+	for i := range len(token) {
 		if !isTokenByte(token[i]) {
 			return fmt.Errorf("%w: illegal byte at offset %d", ErrInvalidToken, i)
 		}

@@ -49,14 +49,12 @@ func (o *opener) launch(url string) {
 
 // openURL launches url with the platform's default handler.
 func openURL(url string) error {
-	var cmd *exec.Cmd
+	name, args := "xdg-open", []string{url}
 	switch runtime.GOOS {
 	case "darwin":
-		cmd = exec.Command("open", url)
+		name = "open"
 	case "windows":
-		cmd = exec.Command("rundll32", "url.dll,FileProtocolHandler", url)
-	default:
-		cmd = exec.Command("xdg-open", url)
+		name, args = "rundll32", []string{"url.dll,FileProtocolHandler", url}
 	}
-	return cmd.Start()
+	return exec.Command(name, args...).Start() //nolint:gosec,noctx // The login URL tsnet reports goes to a fixed handler as one argument, which outlives this call.
 }

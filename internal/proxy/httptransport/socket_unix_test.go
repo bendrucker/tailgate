@@ -3,7 +3,6 @@
 package httptransport
 
 import (
-	"io"
 	"log/slog"
 	"net"
 	"net/http"
@@ -18,9 +17,7 @@ import (
 // socket. The target URL's host resolves nowhere. The upstream still sees the
 // target's path and host.
 func TestSocketUpstream(t *testing.T) {
-	// os.MkdirTemp rather than t.TempDir: the test name in t.TempDir's path
-	// pushes a socket past macOS's 104-byte sun_path.
-	dir, err := os.MkdirTemp("", "tg")
+	dir, err := os.MkdirTemp("", "tg") //nolint:usetesting // The test name in t.TempDir's path pushes a socket past macOS's 104-byte sun_path.
 	if err != nil {
 		t.Fatalf("mkdir: %v", err)
 	}
@@ -45,7 +42,7 @@ func TestSocketUpstream(t *testing.T) {
 	if err != nil {
 		t.Fatalf("parse: %v", err)
 	}
-	transport := New(target, slog.New(slog.NewTextHandler(io.Discard, nil)), Socket(socket))
+	transport := New(target, slog.New(slog.DiscardHandler), Socket(socket))
 	defer transport.Close()
 	gateway := httptest.NewServer(transport)
 	defer gateway.Close()
@@ -64,7 +61,7 @@ func TestSocketUpstream(t *testing.T) {
 // TestSocketUpstreamUnreachable answers 502 when nothing listens on the socket,
 // the same as an unreachable TCP upstream.
 func TestSocketUpstreamUnreachable(t *testing.T) {
-	dir, err := os.MkdirTemp("", "tg")
+	dir, err := os.MkdirTemp("", "tg") //nolint:usetesting // The test name in t.TempDir's path pushes a socket past macOS's 104-byte sun_path.
 	if err != nil {
 		t.Fatalf("mkdir: %v", err)
 	}
@@ -74,7 +71,7 @@ func TestSocketUpstreamUnreachable(t *testing.T) {
 	if err != nil {
 		t.Fatalf("parse: %v", err)
 	}
-	transport := New(target, slog.New(slog.NewTextHandler(io.Discard, nil)), Socket(filepath.Join(dir, "missing.sock")))
+	transport := New(target, slog.New(slog.DiscardHandler), Socket(filepath.Join(dir, "missing.sock")))
 	defer transport.Close()
 	gateway := httptest.NewServer(transport)
 	defer gateway.Close()

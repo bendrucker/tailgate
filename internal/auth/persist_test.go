@@ -140,7 +140,9 @@ func TestTokensRevocationSurvivesRestart(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Redeem: %v", err)
 	}
-	before.RevokeGrant(issued.GrantID())
+	if err := before.RevokeGrant(issued.GrantID()); err != nil {
+		t.Fatalf("RevokeGrant: %v", err)
+	}
 
 	after := stateTokens(t, path, clock, &log)
 	if _, err := after.Issue(redeemed.Grant); !errors.Is(err, ErrInvalidToken) {

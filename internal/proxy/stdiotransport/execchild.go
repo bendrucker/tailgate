@@ -45,7 +45,7 @@ type execConfig struct {
 
 // startExec is the constructor every configured stdio upstream gets.
 func startExec(cfg execConfig) StartChild {
-	return func(logger *slog.Logger) (Child, error) { return cfg.start(logger) }
+	return cfg.start
 }
 
 // execChild is a Child served by a process of its own.
@@ -78,7 +78,7 @@ type execChild struct {
 }
 
 func (cfg execConfig) start(logger *slog.Logger) (_ Child, err error) {
-	cmd := exec.Command(cfg.Command, cfg.Args...)
+	cmd := exec.Command(cfg.Command, cfg.Args...) //nolint:gosec,noctx // The command comes from the operator's config, and the reaper rather than a context ends the child.
 	cmd.Dir = cfg.Dir
 	cmd.Env = cfg.environ()
 	isolateProcessGroup(cmd)
@@ -216,13 +216,13 @@ func (c *execChild) Send(line []byte, timeout time.Duration) error {
 	c.writeMu.Lock()
 	defer c.writeMu.Unlock()
 	if err := c.stdin.SetWriteDeadline(time.Now().Add(timeout)); err != nil {
-		return fmt.Errorf("%w: bound write to stdio child: %v", proxy.ErrUpstreamUnavailable, err)
+		return fmt.Errorf("%w: bound write to stdio child: %w", proxy.ErrUpstreamUnavailable, err)
 	}
 	if _, err := c.stdin.Write(append(line, '\n')); err != nil {
 		if errors.Is(err, os.ErrDeadlineExceeded) {
 			return errStdinBlocked
 		}
-		return fmt.Errorf("%w: write to stdio child: %v", proxy.ErrUpstreamUnavailable, err)
+		return fmt.Errorf("%w: write to stdio child: %w", proxy.ErrUpstreamUnavailable, err)
 	}
 	return nil
 }

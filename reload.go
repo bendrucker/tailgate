@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -135,10 +136,10 @@ func (r *reloader) Reload() error {
 	defer r.reloading.Unlock()
 
 	if r.stopped {
-		return r.refuse(fmt.Errorf("reload: the process is shutting down"))
+		return r.refuse(errors.New("reload: the process is shutting down"))
 	}
 	if r.build == nil {
-		return r.refuse(fmt.Errorf("reload: nothing is serving yet"))
+		return r.refuse(errors.New("reload: nothing is serving yet"))
 	}
 	cfg, err := config.Load(r.path)
 	if err != nil {

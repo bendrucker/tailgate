@@ -61,6 +61,7 @@ type fetch struct {
 	err  error
 }
 
+// Option configures a [Fetcher].
 type Option func(*Fetcher)
 
 // WithClock replaces the clock the cache expires by.
@@ -126,7 +127,7 @@ func (f *Fetcher) Fetch(ctx context.Context, clientID string) (*Document, error)
 	f.inflight[clientID] = in
 	f.mu.Unlock()
 
-	go f.run(clientID, in)
+	go f.run(clientID, in) //nolint:gosec // The fetch is shared by every waiter, so no one request's context may cancel it.
 	return in.wait(ctx)
 }
 
@@ -137,7 +138,7 @@ func (in *fetch) wait(ctx context.Context) (*Document, error) {
 	case <-in.done:
 		return in.doc, in.err
 	case <-ctx.Done():
-		return nil, fmt.Errorf("%w: %v", ErrFetch, ctx.Err())
+		return nil, fmt.Errorf("%w: %w", ErrFetch, ctx.Err())
 	}
 }
 
@@ -186,14 +187,14 @@ func (f *Fetcher) store(clientID string, doc *Document, ttl time.Duration) {
 func (f *Fetcher) retrieve(ctx context.Context, clientID string) (*Document, time.Duration, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, clientID, nil)
 	if err != nil {
-		return nil, 0, fmt.Errorf("%w: %v", ErrFetch, err)
+		return nil, 0, fmt.Errorf("%w: %w", ErrFetch, err)
 	}
 	req.Header.Set("Accept", "application/json")
 	req.Header.Set("User-Agent", "tailgate")
 
 	resp, err := f.client.Do(req)
 	if err != nil {
-		return nil, 0, fmt.Errorf("%w: %v", ErrFetch, err)
+		return nil, 0, fmt.Errorf("%w: %w", ErrFetch, err)
 	}
 	defer resp.Body.Close()
 
@@ -205,7 +206,7 @@ func (f *Fetcher) retrieve(ctx context.Context, clientID string) (*Document, tim
 	}
 	body, err := io.ReadAll(io.LimitReader(resp.Body, maxDocumentBytes+1))
 	if err != nil {
-		return nil, 0, fmt.Errorf("%w: %v", ErrFetch, err)
+		return nil, 0, fmt.Errorf("%w: %w", ErrFetch, err)
 	}
 	if len(body) > maxDocumentBytes {
 		return nil, 0, fmt.Errorf("%w: document exceeds %d bytes", ErrInvalidDocument, maxDocumentBytes)

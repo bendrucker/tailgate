@@ -238,13 +238,13 @@ type upstream struct {
 // are read, so nothing here defends against a client that dribbles them.
 func New(opts Options) (*Router, error) {
 	if opts.Resources == nil {
-		return nil, fmt.Errorf("router: nil resource URLs")
+		return nil, errors.New("router: nil resource URLs")
 	}
 	if opts.Verifier == nil {
-		return nil, fmt.Errorf("router: nil verifier")
+		return nil, errors.New("router: nil verifier")
 	}
 	if opts.Authorizer == nil {
-		return nil, fmt.Errorf("router: nil authorizer")
+		return nil, errors.New("router: nil authorizer")
 	}
 
 	upstreams := make(map[string]*upstream, len(opts.Upstreams))
@@ -388,6 +388,7 @@ func (rt *Router) Authorize(id auth.Identity, upstream string) auth.Decision {
 	return rt.authorizer.Authorize(id, upstream)
 }
 
+// HasUpstream reports whether name is a configured upstream.
 func (rt *Router) HasUpstream(name string) bool {
 	_, ok := rt.upstreams[name]
 	return ok

@@ -35,7 +35,11 @@ func TestNewRefusesStateDirReadableBeyondItsOwner(t *testing.T) {
 			if err := os.Chmod(dir, tc.mode); err != nil {
 				t.Fatalf("chmod: %v", err)
 			}
-			t.Cleanup(func() { os.Chmod(dir, 0o700) })
+			t.Cleanup(func() {
+				if err := os.Chmod(dir, 0o700); err != nil {
+					t.Errorf("restore mode: %v", err)
+				}
+			})
 
 			srv, err := New(Config{Hostname: "tailgate", StateDir: dir, Port: 443})
 			if (err != nil) != tc.wantErr {

@@ -4,96 +4,160 @@ on:
   push:
     branches: [main]
   pull_request:
+  workflow_dispatch:
 
 permissions:
   contents: read
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.head_ref || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
-  build:
+  lint:
     runs-on: ubuntu-latest
     permissions:
       contents: read
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/checkout@v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+      - uses: actions/setup-go@v7.1.0
         with:
           go-version-file: go.mod
-          cache: true
-      - name: gofmt
-        run: test -z "$(gofmt -l . | tee /dev/stderr)"
-      - name: vet
-        run: go vet ./...
-      - name: build
-        run: go build ./...
-      - name: build for the deploy target
-        run: GOOS=darwin GOARCH=arm64 go build -o /dev/null ./...
+          cache: false
+      - &go-cache-paths
+        name: locate the go caches
+        id: go-env
+        run: |
+          echo "build=$(go env GOCACHE)" >> "$GITHUB_OUTPUT"
+          echo "modules=$(go env GOMODCACHE)" >> "$GITHUB_OUTPUT"
+      # Each job keeps its own cache, since each builds a different set of
+      # packages (race, darwin, analysis) into it. Only main saves, so pull
+      # requests restore main's cache without evicting it.
+      - &go-cache-restore
+        name: restore the go caches
+        id: go-cache
+        uses: actions/cache/restore@v6.1.0
+        with:
+          path: |
+            ${{ steps.go-env.outputs.build }}
+            ${{ steps.go-env.outputs.modules }}
+          key: go-${{ runner.os }}-${{ runner.arch }}-${{ github.job }}-${{ hashFiles('go.mod', 'go.sum') }}
+          restore-keys: go-${{ runner.os }}-${{ runner.arch }}-${{ github.job }}-
+      - uses: golangci/golangci-lint-action@v9.3.0
+        with:
+          version-file: .tool-versions
+      - &go-cache-save
+        name: save the go caches
+        if: github.ref == 'refs/heads/main' && steps.go-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6.1.0
+        with:
+          path: |
+            ${{ steps.go-env.outputs.build }}
+            ${{ steps.go-env.outputs.modules }}
+          key: ${{ steps.go-cache.outputs.cache-primary-key }}
+
+  test:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      - *go-cache-paths
+      - *go-cache-restore
       - name: test
         run: go test -race ./...
-      - name: staticcheck
-        run: go tool staticcheck ./...
+      - *go-cache-save
 
   darwin:
     runs-on: macos-latest
     permissions:
       contents: read
+    env:
+      CGO_ENABLED: "1"
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/checkout@v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+      - uses: actions/setup-go@v7.1.0
         with:
           go-version-file: go.mod
-          cache: true
+          cache: false
+      - *go-cache-paths
+      - *go-cache-restore
       - name: vet
-        env:
-          CGO_ENABLED: "1"
         run: go vet ./...
       - name: test
-        env:
-          CGO_ENABLED: "1"
         run: go test -race ./...
+      - *go-cache-save
 
   modules:
     runs-on: ubuntu-latest
     permissions:
       contents: read
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/checkout@v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+      - uses: actions/setup-go@v7.1.0
         with:
           go-version-file: go.mod
-          cache: true
+          cache: false
+      - *go-cache-paths
+      - *go-cache-restore
       - name: verify
         run: go mod verify
       - name: tidy
         run: go mod tidy -diff
       - name: govulncheck
         run: go tool govulncheck ./...
+      - *go-cache-save
 
   workflows:
     runs-on: ubuntu-latest
     permissions:
       contents: read
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/checkout@v7.0.1
         with:
           persist-credentials: false
       - name: zizmor
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: pipx run zizmor==1.16.0 .github/workflows
+        run: pipx run zizmor==1.33.1 .github/workflows
 
   dependencies:
     if: github.event_name == 'pull_request'
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-slim
     permissions:
       contents: read
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/checkout@v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/dependency-review-action@bbc44d14a204704ccc493733616cd1e93a0321ec # v5.0.1
+      - uses: actions/dependency-review-action@v5.0.1
+
+  # The ruleset on main requires this check alone, so the jobs that gate a
+  # merge are listed here rather than in repository settings. darwin is left
+  # out: macOS runners can queue for many minutes, and the release workflow
+  # builds on macOS before anything ships.
+  build:
+    if: always()
+    needs: [lint, test, modules, workflows]
+    runs-on: ubuntu-slim
+    permissions: {}
+    steps:
+      - name: require every job to pass
+        env:
+          RESULTS: ${{ join(needs.*.result, ' ') }}
+        run: |
+          for result in $RESULTS; do
+            [ "$result" = success ] || { echo "::error::a required job ended $result"; exit 1; }
+          done

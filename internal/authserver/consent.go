@@ -95,7 +95,7 @@ type errorPage struct {
 }
 
 func (s *Server) renderConsent(w http.ResponseWriter, page consentPage) {
-	page.Script = template.JS(consentScript)
+	page.Script = template.JS(consentScript) //nolint:gosec // The embedded script is a build-time constant, pinned by its CSP hash.
 	s.renderPage(w, http.StatusOK, "consent", page, "script-src "+consentScriptPolicy+"; connect-src 'self'")
 }
 

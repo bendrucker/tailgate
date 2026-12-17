@@ -23,9 +23,9 @@ type cacheEntry[T any] struct {
 	expires time.Time
 }
 
-func newTokenCache[T any](max int) *tokenCache[T] {
+func newTokenCache[T any](limit int) *tokenCache[T] {
 	return &tokenCache[T]{
-		max:   max,
+		max:   limit,
 		order: list.New(),
 		items: make(map[string]*list.Element),
 	}

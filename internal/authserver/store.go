@@ -26,8 +26,8 @@ type tableEntry[T any] struct {
 	expires time.Time
 }
 
-func newTable[T any](max int, ttl time.Duration, now func() time.Time) *table[T] {
-	return &table[T]{max: max, ttl: ttl, now: now, entries: make(map[string]tableEntry[T])}
+func newTable[T any](limit int, ttl time.Duration, now func() time.Time) *table[T] {
+	return &table[T]{max: limit, ttl: ttl, now: now, entries: make(map[string]tableEntry[T])}
 }
 
 // put reports false when the table is full of live entries, which the caller

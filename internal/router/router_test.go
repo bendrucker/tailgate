@@ -681,7 +681,7 @@ func TestOversizedBodyIsRefused(t *testing.T) {
 func TestServeOverHTTPServer(t *testing.T) {
 	h := newHarness(t)
 	h.grant("good", "42", "user@example.com", httpUpstream)
-	h.httpUp.handler = func(w http.ResponseWriter, r *http.Request) {
+	h.httpUp.handler = func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set(SessionHeader, "session-1")
 		w.Header().Set("Content-Type", "application/json")
 		w.Write([]byte(`{"jsonrpc":"2.0","id":1,"result":{}}`))
@@ -741,7 +741,7 @@ func TestServerBoundsTheHeaderPhase(t *testing.T) {
 		// field Server sets is the one that severs the connection.
 		slow := Server(h.router)
 		slow.ReadHeaderTimeout = 50 * time.Millisecond
-		go slow.Serve(listener)
+		go func() { _ = slow.Serve(listener) }()
 		t.Cleanup(func() { slow.Close() })
 
 		conn, err := net.Dial("tcp", listener.Addr().String())
@@ -850,6 +850,7 @@ func TestNewRejectsIncompleteOptions(t *testing.T) {
 // choosing, standing in for a direct connection that never came over Funnel.
 type remoteAddrConn struct {
 	net.Conn
+
 	remote net.Addr
 }
 
@@ -978,7 +979,7 @@ func TestPeerAddr(t *testing.T) {
 }
 
 func TestServerRecordsTheConnectionAddresses(t *testing.T) {
-	server := Server(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {}))
+	server := Server(http.HandlerFunc(func(_ http.ResponseWriter, _ *http.Request) {}))
 	if server.ConnContext == nil {
 		t.Fatal("Server built an http.Server that records no client address")
 	}
