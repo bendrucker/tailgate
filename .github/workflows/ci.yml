@@ -4,12 +4,17 @@ on:
   push:
     branches: [main]
   pull_request:
+  workflow_dispatch:
 
 permissions:
   contents: read
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.head_ref || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
-  build:
+  lint:
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -20,22 +25,41 @@ jobs:
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
-          cache: true
-      - name: gofmt
-        run: test -z "$(gofmt -l . | tee /dev/stderr)"
-      - name: vet
-        run: go vet ./...
-      - name: build
-        run: go build ./...
-      - name: build for the deploy target
-        run: GOOS=darwin GOARCH=arm64 go build -o /dev/null ./...
-      - name: test
-        run: go test -race ./...
-      - name: staticcheck
-        run: go tool staticcheck ./...
+          cache: false
+      - &go-cache-paths
+        name: locate the go caches
+        id: go-env
+        run: |
+          echo "build=$(go env GOCACHE)" >> "$GITHUB_OUTPUT"
+          echo "modules=$(go env GOMODCACHE)" >> "$GITHUB_OUTPUT"
+      # Each job keeps its own cache, since each builds a different set of
+      # packages (race, darwin, analysis) into it. Only main saves, so pull
+      # requests restore main's cache without evicting it.
+      - &go-cache-restore
+        name: restore the go caches
+        id: go-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ${{ steps.go-env.outputs.build }}
+            ${{ steps.go-env.outputs.modules }}
+          key: go-${{ runner.os }}-${{ runner.arch }}-${{ github.job }}-${{ hashFiles('go.mod', 'go.sum') }}
+          restore-keys: go-${{ runner.os }}-${{ runner.arch }}-${{ github.job }}-
+      - uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a # v9.3.0
+        with:
+          version-file: .tool-versions
+      - &go-cache-save
+        name: save the go caches
+        if: (github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch') && steps.go-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ${{ steps.go-env.outputs.build }}
+            ${{ steps.go-env.outputs.modules }}
+          key: ${{ steps.go-cache.outputs.cache-primary-key }}
 
-  darwin:
-    runs-on: macos-latest
+  test:
+    runs-on: ubuntu-latest
     permissions:
       contents: read
     steps:
@@ -45,15 +69,34 @@ jobs:
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
-          cache: true
+          cache: false
+      - *go-cache-paths
+      - *go-cache-restore
+      - name: test
+        run: go test -race ./...
+      - *go-cache-save
+
+  darwin:
+    runs-on: macos-latest
+    permissions:
+      contents: read
+    env:
+      CGO_ENABLED: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      - *go-cache-paths
+      - *go-cache-restore
       - name: vet
-        env:
-          CGO_ENABLED: "1"
         run: go vet ./...
       - name: test
-        env:
-          CGO_ENABLED: "1"
         run: go test -race ./...
+      - *go-cache-save
 
   modules:
     runs-on: ubuntu-latest
@@ -66,13 +109,16 @@ jobs:
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
-          cache: true
+          cache: false
+      - *go-cache-paths
+      - *go-cache-restore
       - name: verify
         run: go mod verify
       - name: tidy
         run: go mod tidy -diff
       - name: govulncheck
         run: go tool govulncheck ./...
+      - *go-cache-save
 
   workflows:
     runs-on: ubuntu-latest
