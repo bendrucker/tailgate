@@ -487,6 +487,75 @@ func TestCloseAbandonsStream(t *testing.T) {
 	}
 }
 
+// An HTTP/1 server closes a request body once the handler sends response
+// headers unless full duplex is enabled. The proxy flushes an upstream's
+// headers as soon as they arrive, so without it a body still in flight is cut
+// off, the outbound write fails, and the transport closes the upstream
+// connection under the stream it is copying.
+func TestRequestBodyOutlivesResponseHeaders(t *testing.T) {
+	origin := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if err := http.NewResponseController(w).EnableFullDuplex(); err != nil {
+			t.Errorf("upstream full duplex: %v", err)
+		}
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.WriteHeader(http.StatusOK)
+		fmt.Fprint(w, "id: ev-1\ndata: ready\n\n")
+		w.(http.Flusher).Flush()
+		body, err := io.ReadAll(r.Body)
+		if err != nil {
+			t.Errorf("upstream read body: %v", err)
+			return
+		}
+		fmt.Fprintf(w, "id: ev-2\ndata: %s\n\n", body)
+	}))
+	defer origin.Close()
+
+	target, err := url.Parse(origin.URL)
+	if err != nil {
+		t.Fatalf("parse: %v", err)
+	}
+	transport := New(target, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	defer transport.Close()
+	gateway := httptest.NewServer(transport)
+	defer gateway.Close()
+
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	bodyReader, bodyWriter := io.Pipe()
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, gateway.URL, bodyReader)
+	if err != nil {
+		t.Fatalf("new request: %v", err)
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Accept", "text/event-stream")
+
+	const message = `{"jsonrpc":"2.0","id":1,"method":"ping"}`
+	ready := make(chan struct{})
+	go func() {
+		select {
+		case <-ready:
+			_, err := io.WriteString(bodyWriter, message)
+			bodyWriter.CloseWithError(err)
+		case <-ctx.Done():
+			bodyWriter.CloseWithError(ctx.Err())
+		}
+	}()
+
+	resp, err := gateway.Client().Do(req)
+	if err != nil {
+		t.Fatalf("POST: %v", err)
+	}
+	defer resp.Body.Close()
+	reader := bufio.NewReader(resp.Body)
+	if first := readSSEEvent(t, reader); first.data != "ready" {
+		t.Fatalf("expected ready event, got %q", first.data)
+	}
+	close(ready)
+	if second := readSSEEvent(t, reader); second.data != message {
+		t.Fatalf("expected the body echoed after the headers, got %q", second.data)
+	}
+}
+
 // A request Close abandons before the upstream answers has produced no
 // response yet, so leaving it unwritten hands the still-connected client
 // net/http's implicit 200 with an empty body instead of a status it can retry.
