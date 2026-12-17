@@ -209,6 +209,11 @@ There is no registration or client secret: a client identifies itself with a [Cl
 3. Check the client, the host publishing its metadata document, and the upstream. The page warns when the code will go to a different host, and shows the rest under Request details.
 4. Approve with a passkey. The token covers that one upstream, and the client refreshes it on its own for thirty days.
 
+<p align="center">
+  <img src="images/not-on-tailnet.png" width="380" align="top" alt="The page a browser on the public internet gets at /authorize, telling the person to open the same URL from a device on the tailnet.">
+  <img src="images/consent-redirect-warning.png" width="380" align="top" alt="The consent page for a client whose redirect goes to localhost, warning that the code is sent to a different host than the one that published the client's metadata document.">
+</p>
+
 **Passkeys.** Approving needs JavaScript and a passkey (iCloud Keychain, a password manager, or a security key). The first approval creates one for tailgate's hostname, and later approvals, from any device it syncs to, use it. Denying needs none. To replace it, delete `tokens.json` or the [keychain item](#the-token-key), which ends every grant, and approve again.
 
 **Existing tokens.** If you already hold tokens from the same client for the same upstream, the page lists them by approval and last refresh and asks whether to replace one or keep all. A hosted client like claude.ai uses one client ID for every account, so tailgate can't tell a reconnect from a second account.
