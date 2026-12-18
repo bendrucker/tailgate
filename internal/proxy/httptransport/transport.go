@@ -217,6 +217,11 @@ func (t *Transport) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	defer inflight.Done()
 
+	// Without full duplex an HTTP/1 server closes the request body once the
+	// flushed upstream headers go out, failing a body still being forwarded and
+	// closing the upstream connection mid-stream. HTTP/2 needs no opt-in.
+	_ = http.NewResponseController(w).EnableFullDuplex()
+
 	timer := time.AfterFunc(t.exchangeTimeout, func() { inflight.Cancel(proxy.ErrUpstreamTimeout) })
 	defer timer.Stop()
 
