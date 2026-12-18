@@ -73,7 +73,8 @@ tailgate reads a [HuJSON](https://github.com/tailscale/hujson) file, the same fo
     { "name": "github", "transport": "http", "url": "http://127.0.0.1:9000/mcp" },
     {
       // The server checks each connection's peer against tailgate's designated
-      // requirement: identifier "dev.bendrucker.tailgate" and certificate leaf = H"<SHA-1>"
+      // requirement: anchor apple generic and identifier "dev.bendrucker.tailgate" and
+      // certificate leaf[subject.OU] = <TEAM_ID>
       "name": "sqlite",
       "transport": "http",
       "url": "http://sqlite/mcp",
