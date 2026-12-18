@@ -514,7 +514,7 @@ func TestRequestBodyOutlivesResponseHeaders(t *testing.T) {
 	if err != nil {
 		t.Fatalf("parse: %v", err)
 	}
-	transport := New(target, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	transport := New(target, slog.New(slog.DiscardHandler))
 	defer transport.Close()
 	gateway := httptest.NewServer(transport)
 	defer gateway.Close()
