@@ -121,6 +121,7 @@ This is a uid boundary, not a sandbox. The child shares tailgate's network, file
 ### Resource Limits
 
 - `ReadHeaderTimeout` bounds the header phase against Slowloris.
+- A request body has 30 seconds to arrive. The deadline ends with the body and never cuts a response stream.
 - Bodies are buffered against a [size cap](deploying.md#limits).
 - Per-exchange timeouts bound every response except contractually open-ended streams.
 - Every in-memory table is capped. Token tables evict the least recently used entry, and a full pending-authorization table refuses new consent pages. The rotated-refresh record refuses new entries rather than evict, so a lineage rotating in a loop cannot push out the entry that catches it, and logs each miss at warn.

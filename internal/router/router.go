@@ -41,6 +41,7 @@ import (
 	"crypto/tls"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net"
 	"net/http"
@@ -97,6 +98,9 @@ const (
 	// DefaultIdleTimeout reclaims a kept-alive connection between requests. It
 	// never applies to a request in flight, so an SSE stream is unaffected.
 	DefaultIdleTimeout = 2 * time.Minute
+	// DefaultBodyTimeout bounds how long a request body may take to arrive. A
+	// body is one JSON-RPC message or a form and never needs longer.
+	DefaultBodyTimeout = 30 * time.Second
 )
 
 // Reasons recorded on the audit log for refusals the router makes itself,
@@ -311,15 +315,47 @@ func New(opts Options) (*Router, error) {
 //
 // ReadTimeout and WriteTimeout stay zero deliberately. An MCP response may be
 // an SSE stream held open for the life of a session, so a whole-request
-// deadline would sever it. Each transport bounds its own exchange instead.
+// deadline would sever it. Each transport bounds its own exchange instead, and
+// the request body gets a deadline of its own that ends once it has arrived.
 func Server(h http.Handler) *http.Server {
 	return &http.Server{
-		Handler:           h,
+		Handler:           boundBody(h, DefaultBodyTimeout),
 		ConnContext:       connContext,
 		ReadHeaderTimeout: DefaultReadHeaderTimeout,
 		MaxHeaderBytes:    DefaultMaxHeaderBytes,
 		IdleTimeout:       DefaultIdleTimeout,
 	}
+}
+
+// boundBody gives each request body until timeout to arrive. The deadline is lifted
+// when the body ends and never reaches into the response. A handler that
+// answers without reading the body leaves it standing, which is what bounds
+// the drain net/http runs before it writes that answer.
+func boundBody(h http.Handler, timeout time.Duration) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Body != nil && r.Body != http.NoBody {
+			control := http.NewResponseController(w)
+			if err := control.SetReadDeadline(time.Now().Add(timeout)); err == nil {
+				r.Body = &deadlineBody{ReadCloser: r.Body, control: control}
+			}
+		}
+		h.ServeHTTP(w, r)
+	})
+}
+
+// deadlineBody lifts the read deadline once the body has been read to its end.
+type deadlineBody struct {
+	io.ReadCloser
+
+	control *http.ResponseController
+}
+
+func (b *deadlineBody) Read(p []byte) (int, error) {
+	n, err := b.ReadCloser.Read(p)
+	if err == io.EOF {
+		_ = b.control.SetReadDeadline(time.Time{})
+	}
+	return n, err
 }
 
 // connContext puts the address the connection came from where logs and the
