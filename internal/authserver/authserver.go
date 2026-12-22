@@ -38,6 +38,7 @@ import (
 	"net/netip"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"tailscale.com/client/tailscale/apitype"
@@ -134,6 +135,8 @@ type Server struct {
 	// redeemed maps a redeemed code to the grant it was issued under, so a
 	// replay can revoke the grant without the table holding its tokens.
 	redeemed *table[string]
+	// redeeming makes taking a code and recording its redemption one step.
+	redeeming sync.Mutex
 }
 
 // metadata is the RFC 8414 document.
