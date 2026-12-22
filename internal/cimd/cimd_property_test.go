@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"maps"
+	"net/url"
 	"slices"
 	"strings"
 	"testing"
@@ -38,6 +39,19 @@ func clientURLs() hegel.Generator[clientURL] {
 	})
 }
 
+// nonASCIIHosts puts one letter from another script into host, written as it
+// is or percent-encoded.
+func nonASCIIHosts(host string) hegel.Generator[string] {
+	return hegel.Composite(func(tc hegel.TestCase) string {
+		at := hegel.Draw(tc, hegel.Integers(0, len(host)))
+		letter := hegel.Draw(tc, hegel.SampledFrom([]string{"а", "е", "ο", "ü", "ı"}))
+		if hegel.Draw(tc, hegel.Booleans()) {
+			letter = url.PathEscape(letter)
+		}
+		return host[:at] + letter + host[at:]
+	})
+}
+
 func TestParseClientIDAcceptsOnlyUntwistedURLs(t *testing.T) {
 	twists := map[string]func(*hegel.T, *clientURL){
 		"scheme": func(ht *hegel.T, u *clientURL) {
@@ -47,6 +61,9 @@ func TestParseClientIDAcceptsOnlyUntwistedURLs(t *testing.T) {
 			u.userinfo = hegel.Draw(ht, hegel.FromRegex(`[a-z0-9.]{0,8}(:[a-z0-9]{0,8})?@`, true))
 		},
 		"no host": func(_ *hegel.T, u *clientURL) { u.host = "" },
+		"host outside ASCII": func(ht *hegel.T, u *clientURL) {
+			u.host = hegel.Draw(ht, nonASCIIHosts(u.host))
+		},
 		"no path": func(ht *hegel.T, u *clientURL) {
 			u.path = hegel.Draw(ht, hegel.SampledFrom([]string{"", "/"}))
 		},
@@ -97,6 +114,11 @@ func TestParseDocumentAcceptsOnlyUntwistedDocuments(t *testing.T) {
 		hegel.Map(clientURLs(), func(u clientURL) string { u.scheme = "http"; return u.String() }),
 		hegel.Map(clientURLs(), func(u clientURL) string { return u.path }),
 		hegel.Map(clientURLs(), func(u clientURL) string { u.host = ""; return u.String() }),
+		hegel.Composite(func(tc hegel.TestCase) string {
+			u := hegel.Draw(tc, clientURLs())
+			u.host = hegel.Draw(tc, nonASCIIHosts(u.host))
+			return u.String()
+		}),
 	)
 	secrets := hegel.SampledFrom([]any{"s3cret", "", 0, false, nil, []string{}, map[string]string{}})
 	twists := map[string]func(*hegel.T, map[string]any){

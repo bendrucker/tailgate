@@ -71,6 +71,8 @@ func ParseClientID(raw string) (*url.URL, error) {
 		return nil, fmt.Errorf("%w: scheme must be https", ErrInvalidClientID)
 	case parsed.Host == "" || parsed.Hostname() == "":
 		return nil, fmt.Errorf("%w: no host", ErrInvalidClientID)
+	case !isASCII(parsed.Hostname()):
+		return nil, fmt.Errorf("%w: the host must be ASCII, with an internationalized name in its xn-- form", ErrInvalidClientID)
 	case parsed.User != nil:
 		return nil, fmt.Errorf("%w: userinfo is not allowed", ErrInvalidClientID)
 	case parsed.Fragment != "" || parsed.RawFragment != "" || strings.HasSuffix(raw, "#"):
@@ -146,8 +148,23 @@ func validateRedirectURI(raw string) error {
 		return errors.New("http is allowed only for loopback")
 	case (parsed.Scheme == "http" || parsed.Scheme == "https") && parsed.Hostname() == "":
 		return errors.New("has no host")
+	case !isASCII(parsed.Hostname()):
+		return errors.New("host must be ASCII")
 	}
 	return nil
+}
+
+// isASCII reports whether host is printable ASCII throughout. url.Parse
+// decodes a percent-encoded host, so a name can arrive holding letters from
+// another script that read as Latin ones wherever the host is shown. The
+// xn-- form of the same name says what it is.
+func isASCII(host string) bool {
+	for i := range len(host) {
+		if host[i] <= ' ' || host[i] >= 0x7f {
+			return false
+		}
+	}
+	return true
 }
 
 // IsLoopbackHost reports whether host is one RFC 8252 section 7.3 treats as a
