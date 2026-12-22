@@ -61,6 +61,11 @@ func (s *Server) serveToken(w http.ResponseWriter, r *http.Request) {
 // first.
 func (s *Server) redeemCode(w http.ResponseWriter, form url.Values, clientID string) {
 	code := form.Get("code")
+	// A replay has to find either the code or the record of its redemption,
+	// so nothing may look between the code being taken and that record
+	// being written.
+	s.redeeming.Lock()
+	defer s.redeeming.Unlock()
 	entry, ok := s.codes.take(code)
 	if !ok {
 		if grant, replayed := s.redeemed.take(code); replayed {
