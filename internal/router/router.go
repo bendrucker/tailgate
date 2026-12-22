@@ -346,6 +346,7 @@ func boundBody(h http.Handler, timeout time.Duration) http.Handler {
 // deadlineBody lifts the read deadline once the body has been read to its end.
 type deadlineBody struct {
 	io.ReadCloser
+
 	control *http.ResponseController
 }
 
