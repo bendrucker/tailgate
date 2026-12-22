@@ -978,6 +978,78 @@ func TestPeerAddr(t *testing.T) {
 	}
 }
 
+func TestServerBoundsTheRequestBody(t *testing.T) {
+	const timeout = 100 * time.Millisecond
+	for _, tc := range []struct {
+		name    string
+		handler http.HandlerFunc
+		send    string
+		want    string
+	}{
+		{
+			name:    "a stalled body the handler never reads",
+			handler: func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusUnauthorized) },
+			send:    "POST / HTTP/1.1\r\nHost: tailgate\r\nContent-Length: 100\r\n\r\n{",
+			want:    "HTTP/1.1 401",
+		},
+		{
+			name: "a stalled body the handler reads",
+			handler: func(w http.ResponseWriter, r *http.Request) {
+				if _, err := io.ReadAll(r.Body); err != nil {
+					w.WriteHeader(http.StatusBadRequest)
+				}
+			},
+			send: "POST / HTTP/1.1\r\nHost: tailgate\r\nContent-Length: 100\r\n\r\n{",
+			want: "HTTP/1.1 400",
+		},
+		{
+			name: "a response that outlasts the deadline after a complete body",
+			handler: func(w http.ResponseWriter, r *http.Request) {
+				_, _ = io.ReadAll(r.Body)
+				select {
+				case <-r.Context().Done():
+					w.WriteHeader(http.StatusInternalServerError)
+				case <-time.After(3 * timeout):
+				}
+			},
+			send: "POST / HTTP/1.1\r\nHost: tailgate\r\nConnection: close\r\nContent-Length: 2\r\n\r\n{}",
+			want: "HTTP/1.1 200",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			listener, err := net.Listen("tcp", "127.0.0.1:0")
+			if err != nil {
+				t.Fatalf("Listen: %v", err)
+			}
+			// The default timeout outlasts a test run. The handler is wrapped
+			// the way Server wraps it, with a shorter one.
+			server := Server(nil)
+			server.Handler = boundBody(tc.handler, timeout)
+			go func() { _ = server.Serve(listener) }()
+			t.Cleanup(func() { server.Close() })
+
+			conn, err := net.Dial("tcp", listener.Addr().String())
+			if err != nil {
+				t.Fatalf("Dial: %v", err)
+			}
+			defer conn.Close()
+			if _, err := conn.Write([]byte(tc.send)); err != nil {
+				t.Fatalf("Write: %v", err)
+			}
+			if err := conn.SetReadDeadline(time.Now().Add(10 * time.Second)); err != nil {
+				t.Fatalf("SetReadDeadline: %v", err)
+			}
+			answer, err := io.ReadAll(conn)
+			if err != nil {
+				t.Fatalf("connection outlived the body timeout: %v", err)
+			}
+			if !strings.HasPrefix(string(answer), tc.want) {
+				t.Errorf("answer = %q, want it to start %q", answer, tc.want)
+			}
+		})
+	}
+}
+
 func TestServerRecordsTheConnectionAddresses(t *testing.T) {
 	server := Server(http.HandlerFunc(func(_ http.ResponseWriter, _ *http.Request) {}))
 	if server.ConnContext == nil {
