@@ -48,6 +48,7 @@ import (
 	"net/netip"
 	"net/url"
 	"path"
+	"runtime/debug"
 	"strings"
 	"time"
 
@@ -362,8 +363,23 @@ func (b *deadlineBody) Read(p []byte) (int, error) {
 // authorization server can read it. It belongs to [Server] for the same reason
 // the header-phase limits do: an unpopulated address is not an error anywhere
 // downstream, it silently degrades what the request can be attributed to.
-func connContext(ctx context.Context, c net.Conn) context.Context {
-	ctx = auth.WithClientAddr(ctx, clientAddr(c))
+//
+// http.Server calls it from the accept loop, ahead of the goroutine whose
+// recovery covers a handler, so a panic here ends the process and takes every
+// other connection with it. One is recovered into the context the connection
+// arrived with, which carries no peer address: a connection that could not be
+// inspected identifies no one.
+func connContext(parent context.Context, c net.Conn) (ctx context.Context) {
+	defer func() {
+		if recovered := recover(); recovered != nil {
+			slog.Default().Error("panic reading a connection's addresses",
+				"panic", recovered,
+				"stack", string(debug.Stack()),
+			)
+			ctx = parent
+		}
+	}()
+	ctx = auth.WithClientAddr(parent, clientAddr(c))
 	if peer, ok := peerAddr(c); ok {
 		ctx = auth.WithPeerAddr(ctx, peer)
 	}
@@ -388,7 +404,7 @@ func clientAddr(c net.Conn) netip.Addr {
 	if fc, ok := c.(*ipn.FunnelConn); ok {
 		return fc.Src.Addr()
 	}
-	if ap, err := netip.ParseAddrPort(c.RemoteAddr().String()); err == nil {
+	if ap, ok := remoteAddrPort(c); ok {
 		return ap.Addr()
 	}
 	return netip.Addr{}
@@ -403,7 +419,22 @@ func peerAddr(c net.Conn) (netip.AddrPort, bool) {
 	if _, ok := c.(*ipn.FunnelConn); ok {
 		return netip.AddrPort{}, false
 	}
-	ap, err := netip.ParseAddrPort(c.RemoteAddr().String())
+	return remoteAddrPort(c)
+}
+
+// remoteAddrPort parses the connection's remote address. A connection may
+// have none: tsnet's netstack returns a nil net.Addr once the peer has reset
+// the connection, which a tailnet peer can arrange between its handshake and
+// the accept.
+func remoteAddrPort(c net.Conn) (netip.AddrPort, bool) {
+	if c == nil {
+		return netip.AddrPort{}, false
+	}
+	remote := c.RemoteAddr()
+	if remote == nil {
+		return netip.AddrPort{}, false
+	}
+	ap, err := netip.ParseAddrPort(remote.String())
 	if err != nil || !ap.IsValid() {
 		return netip.AddrPort{}, false
 	}
