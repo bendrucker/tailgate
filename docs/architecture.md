@@ -168,7 +168,7 @@ The first request spawns the child while concurrent arrivals wait on the same re
 ### Child Processes
 
 - Children inherit tailgate's environment minus every `TS_` and `TAILGATE_` variable, plus whatever the upstream's config adds. A child with a `uid` inherits only `PATH`, `LANG`, `LC_*`, `TZ`, and `TMPDIR`.
-- Termination closes stdin, waits two seconds, then kills the whole process group, so wrappers like `npx` and `uv` do not orphan the real server.
+- Termination closes stdin, waits two seconds, then kills the whole process group, so wrappers like `npx` and `uv` do not orphan the real server. A child that exits sooner has its group killed before it is reaped, so nothing it started outlives it by detaching from the pipes.
 - A child whose stdout framing breaks, or that stops reading stdin, is torn down immediately.
 
 ## Session Binding
