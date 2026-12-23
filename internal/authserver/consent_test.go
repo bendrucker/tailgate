@@ -72,3 +72,37 @@ func TestConsentRedirectWarning(t *testing.T) {
 		})
 	}
 }
+
+// A person with no passkey on record is told that approving registers one,
+// and what it means if they have approved before. One with a passkey is only
+// told it will be asked for.
+func TestConsentEnrollmentNotice(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		enroll bool
+	}{
+		{"no passkey on record", true},
+		{"passkey on record", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var body bytes.Buffer
+			page := consentPage{ClientName: "Claude", ClientHost: "client.example.com", RedirectHost: "client.example.com", Upstream: "docs", Enroll: tc.enroll}
+			if err := pages.ExecuteTemplate(&body, "consent", page); err != nil {
+				t.Fatal(err)
+			}
+			for _, notice := range []string{
+				`class="callout warn enroll"`,
+				"tailgate has no passkey on record for you.",
+				"registers this device's passkey as yours",
+				"tailgate's record was reset",
+			} {
+				if got := strings.Contains(body.String(), notice); got != tc.enroll {
+					t.Errorf("page contains %q = %v, want %v", notice, got, tc.enroll)
+				}
+			}
+			if got := strings.Contains(body.String(), "Approving asks for your tailgate passkey."); got == tc.enroll {
+				t.Errorf("page says the passkey on record will be asked for = %v, want %v", got, !tc.enroll)
+			}
+		})
+	}
+}

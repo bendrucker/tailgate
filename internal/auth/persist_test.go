@@ -233,30 +233,66 @@ func TestTokensStateDropsWhatExpiredWhileStopped(t *testing.T) {
 	}
 }
 
-// A write that fails removes the file rather than leave an older one behind,
-// so a grant revoked in memory stays revoked across a restart.
-func TestTokensFailedWriteRemovesFile(t *testing.T) {
+// A write that fails leaves the file from before it, and the anchor moves
+// past that file, so a grant revoked in memory stays revoked across a restart
+// while the passkeys the file held are still enrolled.
+func TestTokensFailedWriteKeepsPasskeysAndRevocation(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "tokens.json")
 	clock := newTestClock()
 	var log errorLog
 	before := stateTokens(t, path, clock, &log)
 	grant := testGrant()
 	issued := mustIssue(t, before, grant)
+	if err := before.EnrollPasskey("alice", testPasskey("one", 1)); err != nil {
+		t.Fatalf("EnrollPasskey: %v", err)
+	}
 	before.store.createTemp = func(string, string) (*os.File, error) { return nil, errors.New("disk full") }
 
 	if err := before.RevokeGrant(issued.GrantID()); err == nil || !strings.Contains(err.Error(), "disk full") {
 		t.Fatalf("RevokeGrant = %v, want the failed write", err)
 	}
-	if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("state file after a failed write: %v, want it removed", err)
+	if _, err := os.Stat(path); err != nil {
+		t.Fatalf("state file after a failed write: %v, want it kept", err)
 	}
 	if len(log.errs) != 1 {
 		t.Errorf("errors = %v, want the failed write reported once", log.errs)
 	}
+	// A second failure moves the anchor further past the file, which must
+	// not cost the passkeys either.
+	if err := before.EnrollPasskey("bob", testPasskey("two", 1)); err != nil {
+		t.Fatalf("EnrollPasskey: %v", err)
+	}
 
+	log.errs = nil
 	after := stateTokens(t, path, clock, &log)
+	if len(log.errs) != 1 || !strings.Contains(log.errs[0].Error(), "older copy") {
+		t.Errorf("errors = %v, want the older file reported", log.errs)
+	}
 	if _, err := after.Redeem(issued.RefreshToken, grant.ClientID, nil); !errors.Is(err, ErrInvalidToken) {
 		t.Errorf("refresh token of a revoked grant after restart: %v, want ErrInvalidToken", err)
+	}
+	if _, err := after.Verify(t.Context(), issued.AccessToken, testResource); !errors.Is(err, ErrInvalidToken) {
+		t.Errorf("access token of a revoked grant after restart: %v, want ErrInvalidToken", err)
+	}
+	if got := after.Passkeys("alice"); len(got) != 1 || string(got[0].ID) != "one" {
+		t.Errorf("Passkeys(alice) after restart = %v, want the one the file held", got)
+	}
+	if got := after.Passkeys("bob"); len(got) != 0 {
+		t.Errorf("Passkeys(bob) after restart = %v, want none: the write that held it failed", got)
+	}
+
+	// The next write that succeeds is current again and loads whole.
+	reissued := mustIssue(t, after, grant)
+	log.errs = nil
+	again := stateTokens(t, path, clock, &log)
+	if len(log.errs) > 0 {
+		t.Fatalf("state errors after a successful write: %v", log.errs)
+	}
+	if _, err := again.Verify(t.Context(), reissued.AccessToken, testResource); err != nil {
+		t.Errorf("access token after a successful write: %v", err)
+	}
+	if got := again.Passkeys("alice"); len(got) != 1 {
+		t.Errorf("Passkeys(alice) after a successful write = %v", got)
 	}
 }
 
@@ -426,6 +462,81 @@ func TestTokensStateFileRefusesOlderCopy(t *testing.T) {
 	if _, err := after.Redeem(issued.RefreshToken, grant.ClientID, nil); !errors.Is(err, ErrInvalidToken) {
 		t.Errorf("revoked grant's refresh token after restoring a backup: %v, want ErrInvalidToken", err)
 	}
+	if _, err := after.Verify(t.Context(), issued.AccessToken, testResource); !errors.Is(err, ErrInvalidToken) {
+		t.Errorf("revoked grant's access token after restoring a backup: %v, want ErrInvalidToken", err)
+	}
+}
+
+// A file further ahead of the anchor than one interrupted write explains
+// belongs to some other anchor, and none of it is read.
+func TestTokensStateFileFarAheadOfAnchorRefused(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "tokens.json")
+	clock := newTestClock()
+	var log errorLog
+	before := stateTokens(t, path, clock, &log)
+	issued := mustIssue(t, before, testGrant())
+	if err := before.EnrollPasskey("alice", testPasskey("one", 1)); err != nil {
+		t.Fatalf("EnrollPasskey: %v", err)
+	}
+	anchorFor(path).generation = 0
+
+	after := stateTokens(t, path, clock, &log)
+	if len(log.errs) != 1 || !strings.Contains(log.errs[0].Error(), "do not belong together") {
+		t.Fatalf("errors = %v, want a refusal of the file ahead of its anchor", log.errs)
+	}
+	if _, err := after.Verify(t.Context(), issued.AccessToken, testResource); !errors.Is(err, ErrInvalidToken) {
+		t.Errorf("token from a refused file verified: %v", err)
+	}
+	if got := after.Passkeys("alice"); len(got) != 0 {
+		t.Errorf("passkey from a refused file loaded: %v", got)
+	}
+}
+
+// When the write left its file and only recording the generation failed,
+// recording it on the second attempt makes that file the current one, and it
+// loads whole.
+func TestTokensGenerationRecordedOnSecondAttemptKeepsFile(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "tokens.json")
+	clock := newTestClock()
+	var log errorLog
+	anchor := &flakyAnchor{testAnchor: newTestAnchor()}
+	tokens := NewTokens(WithClock(clock.Now), WithStateFile(path, anchor, log.report))
+	grant := testGrant()
+	issued := mustIssue(t, tokens, grant)
+	if err := tokens.EnrollPasskey("alice", testPasskey("one", 1)); err != nil {
+		t.Fatalf("EnrollPasskey: %v", err)
+	}
+	anchor.refusals = 1
+
+	if err := tokens.RevokeGrant(issued.GrantID()); err == nil {
+		t.Fatal("RevokeGrant = nil, want the unrecorded generation")
+	}
+	log.errs = nil
+	after := NewTokens(WithClock(clock.Now), WithStateFile(path, anchor, log.report))
+	if len(log.errs) > 0 {
+		t.Fatalf("state errors: %v", log.errs)
+	}
+	if _, err := after.Redeem(issued.RefreshToken, grant.ClientID, nil); !errors.Is(err, ErrInvalidToken) {
+		t.Errorf("refresh token of a revoked grant after restart: %v, want ErrInvalidToken", err)
+	}
+	if got := after.Passkeys("alice"); len(got) != 1 {
+		t.Errorf("Passkeys(alice) after restart = %v, want the enrolled one", got)
+	}
+}
+
+// flakyAnchor refuses its next refusals updates and takes the ones after.
+type flakyAnchor struct {
+	*testAnchor
+
+	refusals int
+}
+
+func (a *flakyAnchor) SetGeneration(g uint64) error {
+	if a.refusals > 0 {
+		a.refusals--
+		return errors.New("keychain busy")
+	}
+	return a.testAnchor.SetGeneration(g)
 }
 
 // A crash after the file is written and before its generation is recorded
@@ -453,7 +564,8 @@ func TestTokensStateFileAheadOfAnchorLoads(t *testing.T) {
 	}
 }
 
-// When the generation cannot be recorded, the write counts as failed: the
+// When the generation cannot be recorded, the write counts as failed, and
+// with the anchor refusing every update nothing can mark a file as old: the
 // file is removed, since the one before it would otherwise still load.
 func TestTokensUnrecordedGenerationRemovesFile(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "tokens.json")

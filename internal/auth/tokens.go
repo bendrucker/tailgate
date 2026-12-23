@@ -205,9 +205,10 @@ func WithRefreshFamilyLifetime(d time.Duration) TokensOption {
 // construction and rewritten after every issue and revocation. anchor holds
 // the key that digests tokens and authenticates the file, and the generation
 // that refuses an older copy of it. onError hears every read or write failure,
-// none of which stops issuing: an unreadable, altered, or older file is moved
-// aside and the tables start empty, and a failed write removes the file, so a
-// restart can lose grants but never revive a revoked one.
+// none of which stops issuing: an unreadable or altered file is moved aside
+// and the tables start empty, and an older file, which is what a failed write
+// leaves, gives up only its passkeys, so a restart can lose grants but never
+// revive a revoked one.
 func WithStateFile(path string, anchor Anchor, onError func(error)) TokensOption {
 	return func(o *tokensOptions) { o.stateFile = &stateFileOption{path: path, anchor: anchor, onError: onError} }
 }
@@ -320,7 +321,8 @@ func (t *Tokens) restore() {
 
 // persist writes the tables as they stand. The snapshot is taken under
 // saving, so of two racing writes the later one carries both changes. A
-// failed write is reported, removes the file, and is returned.
+// failed write is reported, puts the file's token tables out of use, and is
+// returned.
 func (t *Tokens) persist() error {
 	if t.store == nil {
 		return nil
@@ -453,8 +455,8 @@ func (t *Tokens) Redeem(refreshToken, clientID string, accept func(Grant) error)
 // empty id revokes nothing.
 //
 // The revocation takes effect in memory whatever happens on disk. The error
-// is a failed write of it, after which the file was removed so a restart
-// cannot revive the grant, unless the error says that failed too.
+// is a failed write of it, after which the file's token tables are out of use
+// so a restart cannot revive the grant, unless the error says that failed too.
 func (t *Tokens) RevokeGrant(id string) error {
 	return t.revokeFamily(id)
 }
