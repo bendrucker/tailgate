@@ -1,6 +1,7 @@
 package router
 
 import (
+	"context"
 	"errors"
 	"net/http"
 	"strings"
@@ -34,10 +35,15 @@ func (s authenticateStep) check(ex *exchange) *refusal {
 		return s.challenge(ex.up, opts, reason)
 	}
 
-	id, err := s.rt.verifier.Verify(ex.r.Context(), token, ex.up.resourceURL)
+	held, id, release, err := s.rt.verifier.Hold(ex.r.Context(), token, ex.up.resourceURL)
 	switch {
 	case err == nil:
 		ex.identity = id
+		// Every later step and the transport read the request's context, so
+		// swapping it here is what lets a revocation reach a response that is
+		// still streaming.
+		ex.r = ex.r.WithContext(held)
+		ex.releaseGrant = release
 		return nil
 	case errors.Is(err, auth.ErrInvalidToken):
 		return s.challenge(ex.up, resource.ChallengeOptions{Error: "invalid_token"}, ReasonInvalidToken)
@@ -58,6 +64,20 @@ func (s authenticateStep) challenge(up *upstream, opts resource.ChallengeOptions
 	return deny(http.StatusUnauthorized, "unauthorized",
 		denied(auth.Identity{}, up.name, reason)).
 		withHeader("WWW-Authenticate", s.rt.resources.Challenge(up.name, opts))
+}
+
+// revokedInFlight is the refusal for a request whose grant was revoked before
+// the transport answered it, or nil for any other request. A transport takes a
+// canceled context for a caller that hung up and writes nothing, which would
+// reach a caller who is still there as an empty 200. A response already under
+// way cannot be refused, and the canceled context is what cuts it short.
+func revokedInFlight(rt *Router, ex *exchange) *refusal {
+	if ex.rec.wroteHeader || !errors.Is(context.Cause(ex.r.Context()), auth.ErrGrantRevoked) {
+		return nil
+	}
+	return deny(http.StatusUnauthorized, "unauthorized",
+		denied(ex.identity, ex.up.name, ReasonInvalidToken)).
+		withHeader("WWW-Authenticate", rt.resources.Challenge(ex.up.name, resource.ChallengeOptions{Error: "invalid_token"}))
 }
 
 // bearerToken extracts the RFC 6750 header credential. Repeated Authorization

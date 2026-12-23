@@ -32,8 +32,8 @@ var (
 
 const (
 	// DefaultAccessTokenTTL is how long an access token verifies. Revoking a
-	// grant ends its access tokens at once, so the lifetime bounds a client
-	// that stops refreshing.
+	// grant ends its access tokens, and the requests they have open, at once,
+	// so the lifetime bounds a client that stops refreshing.
 	DefaultAccessTokenTTL = time.Hour
 	// DefaultRefreshTokenTTL is how long a refresh token can be redeemed. Each
 	// redemption rotates it, so the lifetime bounds an idle client.
@@ -147,6 +147,8 @@ type Tokens struct {
 	// revoked holds each revoked grant until no token of it could still be
 	// issued, so an Issue racing the revocation removes its own pair.
 	revoked *tokenCache[struct{}]
+	// inflight ends the requests a grant has open when the grant is revoked.
+	inflight inflight
 	// passkeys approve consent. They live here so the state file's
 	// integrity covers them along with the grants they approve.
 	passkeys passkeys
@@ -458,10 +460,14 @@ func (t *Tokens) revokeFamily(family string) error {
 	return t.persist()
 }
 
+// deleteFamily forgets the family's tokens and then ends the requests they
+// admitted, which is the order Hold relies on to never leave a request running
+// under a revoked grant.
 func (t *Tokens) deleteFamily(family string) {
 	sameFamily := func(e grantEntry) bool { return e.grant.family == family }
 	t.access.deleteWhere(sameFamily)
 	t.refresh.deleteWhere(sameFamily)
+	t.inflight.revoke(family)
 }
 
 // Grants lists the live grants issued to subject, newest approval first.
@@ -507,20 +513,56 @@ func (t *Tokens) Grants(subject string) []GrantInfo {
 // Any verification failure returns ErrInvalidToken. A call with no resource to check against returns ErrUnavailable, since that
 // is a wiring fault rather than a bad credential.
 func (t *Tokens) Verify(_ context.Context, token, resourceURL string) (Identity, error) {
-	if err := validateTokenSyntax(token); err != nil {
+	entry, err := t.liveAccess(token, resourceURL)
+	if err != nil {
 		return Identity{}, err
 	}
+	return entry.identity(), nil
+}
+
+// Hold is Verify for a request that is about to be served. The context it
+// returns derives from ctx and is canceled, with ErrGrantRevoked as its cause,
+// the moment the token's grant is revoked, so a response still streaming then
+// stops. release must be called when the request ends, however it ends. The
+// errors are Verify's, and with one there is nothing to release.
+//
+// The request is registered before the token is checked a second time, and a
+// revocation deletes the grant's tokens before it cancels what is registered.
+// Whichever runs second sees the other's work: a request racing its grant's
+// revocation is either refused here or canceled, never left running.
+//
+// Only revocation ends the context. A token's expiry does not: the request was
+// admitted while the token was live.
+func (t *Tokens) Hold(ctx context.Context, token, resourceURL string) (context.Context, Identity, func(), error) {
+	entry, err := t.liveAccess(token, resourceURL)
+	if err != nil {
+		return nil, Identity{}, nil, err
+	}
+	held, release := t.inflight.hold(ctx, entry.grant.family)
+	if _, err := t.liveAccess(token, resourceURL); err != nil {
+		release()
+		return nil, Identity{}, nil, err
+	}
+	return held, entry.identity(), release, nil
+}
+
+// liveAccess resolves token to its grant if it is a live access token issued
+// for resourceURL.
+func (t *Tokens) liveAccess(token, resourceURL string) (grantEntry, error) {
+	if err := validateTokenSyntax(token); err != nil {
+		return grantEntry{}, err
+	}
 	if resourceURL == "" {
-		return Identity{}, fmt.Errorf("%w: no audience to check the token against", ErrUnavailable)
+		return grantEntry{}, fmt.Errorf("%w: no audience to check the token against", ErrUnavailable)
 	}
 	entry, ok := t.access.get(t.tokenDigest(token), t.now())
 	if !ok {
-		return Identity{}, fmt.Errorf("%w: unknown or expired", ErrInvalidToken)
+		return grantEntry{}, fmt.Errorf("%w: unknown or expired", ErrInvalidToken)
 	}
 	if entry.grant.Resource != resourceURL {
-		return Identity{}, fmt.Errorf("%w: audience does not include %s", ErrInvalidToken, resourceURL)
+		return grantEntry{}, fmt.Errorf("%w: audience does not include %s", ErrInvalidToken, resourceURL)
 	}
-	return entry.identity(), nil
+	return entry, nil
 }
 
 // Caller is the identity a token issued under g presents to policy, which

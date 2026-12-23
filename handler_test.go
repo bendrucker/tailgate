@@ -53,6 +53,16 @@ func (v *fakeVerifier) Verify(_ context.Context, token, res string) (auth.Identi
 	return id, nil
 }
 
+// Hold admits what Verify would. Nothing revokes a fake's tokens, so the
+// request keeps its own context and there is nothing to release.
+func (v *fakeVerifier) Hold(ctx context.Context, token, res string) (context.Context, auth.Identity, func(), error) {
+	id, err := v.Verify(ctx, token, res)
+	if err != nil {
+		return nil, auth.Identity{}, nil, err
+	}
+	return ctx, id, func() {}, nil
+}
+
 func (v *fakeVerifier) audiences() []string {
 	v.mu.Lock()
 	defer v.mu.Unlock()
