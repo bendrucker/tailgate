@@ -64,8 +64,9 @@ func (t *Tokens) EnrollPasskey(subject string, p Passkey) error {
 	}
 	t.passkeys.people[subject] = []Passkey{p}
 	t.passkeys.mu.Unlock()
-	// As with Issue, a failed write is reported and the file removed, and
-	// the passkey stays enrolled in memory.
+	// As with Issue, a failed write is reported and the passkey stays
+	// enrolled in memory. A restart after one forgets this enrollment and
+	// keeps the ones the file already held.
 	_ = t.persist()
 	return nil
 }

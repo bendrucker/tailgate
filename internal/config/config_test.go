@@ -14,11 +14,12 @@ import (
 	"github.com/google/go-cmp/cmp"
 )
 
-// ownerOnlyCopy stages a config file at a mode Load accepts. The golden file
+// ownerOnlyCopy stages the golden config at a mode Load accepts. The original
 // lives in testdata, where a checkout gives it the world-readable mode Load
 // refuses.
-func ownerOnlyCopy(t *testing.T, source string) string {
+func ownerOnlyCopy(t *testing.T) string {
 	t.Helper()
+	const source = "testdata/tailgate.hujson"
 	raw, err := os.ReadFile(source)
 	if err != nil {
 		t.Fatalf("read %s: %v", source, err)
@@ -40,7 +41,7 @@ func mustParseURL(t *testing.T, raw string) *url.URL {
 }
 
 func TestLoad(t *testing.T) {
-	got, err := Load(ownerOnlyCopy(t, "testdata/tailgate.hujson"))
+	got, err := Load(ownerOnlyCopy(t))
 	if err != nil {
 		t.Fatalf("Load: %v", err)
 	}
@@ -270,6 +271,44 @@ func TestParseRejectsUnevaluableClaimCondition(t *testing.T) {
 			}
 			if _, err := d.parse(); err == nil {
 				t.Fatal("expected error for a claim condition no identity can match")
+			}
+		})
+	}
+}
+
+// A condition made only of claims fits every tailnet member: aud is the
+// upstream's own URI, client_id anyone's who approves that client, and name
+// whatever a person sets theirs to. The refusal says which condition it is.
+func TestParseRejectsAllowConditionNamingNoPerson(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		claim map[string]string
+	}{
+		{name: "aud alone", claim: map[string]string{"aud": "https://tailgate.example.ts.net/mcp/github"}},
+		{name: "client_id alone", claim: map[string]string{"client_id": "https://client.example.com/oauth/client"}},
+		{name: "name alone", claim: map[string]string{"name": "Ben"}},
+		{name: "every claim together", claim: map[string]string{"aud": "https://tailgate.example.ts.net/mcp/github", "client_id": "https://client.example.com/oauth/client", "name": "Ben"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			d := document{
+				Node: Node{Hostname: "tailgate", Port: 443},
+				Upstreams: []upstream{
+					{Name: "files", Transport: "http", URL: "http://127.0.0.1:9001/mcp"},
+					{Name: "github", Transport: "http", URL: "http://127.0.0.1:9000/mcp"},
+				},
+				Policy: []Rule{
+					{Upstream: "files", Allow: []Match{{Subject: "42"}}},
+					{Upstream: "github", Allow: []Match{{Email: "ben@example.com"}, {Claim: tc.claim}}},
+				},
+			}
+			_, err := d.parse()
+			if err == nil {
+				t.Fatal("expected error for an allow condition that names no person")
+			}
+			for _, want := range []string{"policy[1].allow[1]", `"github"`, "must name a sub or an email"} {
+				if !strings.Contains(err.Error(), want) {
+					t.Errorf("error %q does not contain %q", err, want)
+				}
 			}
 		})
 	}

@@ -106,10 +106,12 @@ type revokedRecord struct {
 // stateStore reads the tables from a file at startup and writes them after
 // every change. A failure either way is reported to onError and never stops
 // tailgate. An unreadable file is moved aside and the tables start empty. A
-// failed write removes the file, since the file it would leave behind is older
-// than the tables and could bring back a grant revoked since: the file is
-// either current or absent, and a restart can lose grants but never revive
-// one.
+// failed write leaves a file older than the tables, which could bring back a
+// grant revoked since, so the anchor's generation moves past it: the file is
+// current, or older than the anchor, or absent, and a restart can lose grants
+// but never revive one. An older file still yields its passkeys. Those are
+// only ever added, so an older set revives nothing, and forgetting them would
+// let whoever reaches a person's device next enroll as that person.
 type stateStore struct {
 	path    string
 	anchor  Anchor
@@ -163,9 +165,10 @@ func (s *stateStore) report(err error) {
 // load reads the file. A missing file is the first start, or one after a
 // failed write, and yields an empty state. A file readable beyond its owner is
 // refused unread, the same rule the state directory around it is held to. A
-// file whose MAC fails was written under another key or changed since, and a
-// file older than the anchor's generation was restored from before the
-// newest write: both are refused.
+// file whose MAC fails was written under another key or changed since, and is
+// refused. A file older than the anchor's generation was left by a failed
+// write or restored from before the newest one: its token tables are refused,
+// which is reported, and its passkeys are returned alone.
 func (s *stateStore) load() (stateFile, error) {
 	info, err := os.Stat(s.path)
 	if errors.Is(err, os.ErrNotExist) {
@@ -174,7 +177,7 @@ func (s *stateStore) load() (stateFile, error) {
 	if err != nil {
 		return stateFile{}, fmt.Errorf("auth: stat token file: %w", err)
 	}
-	if err := config.OwnerOnly("token file "+s.path, info.Mode(), "the digest of every live token"); err != nil {
+	if err := config.OwnerOnly("token file "+s.path, info, "the digest of every live token"); err != nil {
 		return stateFile{}, fmt.Errorf("auth: %w", err)
 	}
 	raw, err := os.ReadFile(s.path)
@@ -194,18 +197,23 @@ func (s *stateStore) load() (stateFile, error) {
 	}
 	// A crash between writing the file and recording its generation leaves
 	// the file one ahead of the anchor, and it is the newest file there is.
-	switch anchored := s.anchor.Generation(); env.Generation {
-	case anchored:
-	case anchored + 1:
+	anchored := s.anchor.Generation()
+	switch {
+	case env.Generation <= anchored:
+	case env.Generation == anchored+1:
 		if err := s.anchor.SetGeneration(env.Generation); err != nil {
 			return stateFile{}, fmt.Errorf("auth: record token file generation: %w", err)
 		}
 	default:
-		return stateFile{}, fmt.Errorf("auth: token file %s is generation %d, but the newest written is %d, so it was restored from an older copy", s.path, env.Generation, anchored)
+		return stateFile{}, fmt.Errorf("auth: token file %s is generation %d, but the newest written is %d, so the two do not belong together", s.path, env.Generation, anchored)
 	}
 	var file stateFile
 	if err := json.Unmarshal(env.Tables, &file); err != nil {
 		return stateFile{}, fmt.Errorf("auth: parse token file %s: %w", s.path, err)
+	}
+	if env.Generation < anchored {
+		s.report(fmt.Errorf("auth: token file %s is generation %d, but the newest written is %d, so it is an older copy: its tokens are refused and its passkeys kept", s.path, env.Generation, anchored))
+		return stateFile{Passkeys: file.Passkeys}, nil
 	}
 	return file, nil
 }
@@ -243,12 +251,21 @@ func (s *stateStore) sweep() {
 	}
 }
 
-// discard removes the file after a failed write.
+// discard stops the token tables of whatever file a failed write left from
+// being read again, by moving the anchor's generation one on. A file from
+// before the write is then older than the anchor, and load takes only its
+// passkeys. A file the write did leave, with only its generation unrecorded,
+// becomes the current one. When the anchor cannot be moved either, nothing
+// marks the file as old, and it is removed.
 func (s *stateStore) discard() error {
-	if err := os.Remove(s.path); err != nil && !errors.Is(err, os.ErrNotExist) {
-		return fmt.Errorf("auth: remove stale token file, so a restart restores revoked grants: %w", err)
+	err := s.anchor.SetGeneration(s.anchor.Generation() + 1)
+	if err == nil {
+		return nil
 	}
-	return nil
+	if removeErr := os.Remove(s.path); removeErr != nil && !errors.Is(removeErr, os.ErrNotExist) {
+		return fmt.Errorf("auth: remove stale token file, so a restart restores revoked grants: %w", removeErr)
+	}
+	return fmt.Errorf("auth: token file removed, so a restart forgets every grant and passkey: %w", err)
 }
 
 // save replaces the file with state, one generation past the anchor's. The

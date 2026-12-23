@@ -205,6 +205,21 @@ func TestReloadRefusals(t *testing.T) {
 			reason: "ghost",
 		},
 		{
+			name: "allow condition names no person",
+			edit: func(t *testing.T, path string) {
+				t.Helper()
+				raw := fmt.Sprintf(`{
+  "node": {"hostname": "tailgate", "port": 443},
+  "upstreams": [{"name": %q, "transport": "http", "url": "http://127.0.0.1:9000/mcp"}],
+  "policy": [{"upstream": %q, "allow": [{"claim": {"client_id": "https://client.example.com/oauth/client"}}]}],
+}`, testUpstream, testUpstream)
+				if err := os.WriteFile(path, []byte(raw), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			},
+			reason: "must name a sub or an email",
+		},
+		{
 			name: "node section changed",
 			edit: func(t *testing.T, path string) {
 				t.Helper()

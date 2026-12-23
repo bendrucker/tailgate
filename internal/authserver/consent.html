@@ -74,8 +74,9 @@ p.back a:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
 <p class="sub">Signed in as {{if .PersonName}}{{.PersonName}} · {{end}}{{.Person}}</p>
 <div class="who"><span class="mark">{{initial .ClientHost}}</span><div><b>{{.ClientName}}</b><span>{{.ClientHost}}</span></div></div>
 {{if ne .RedirectHost .ClientHost}}<p class="callout warn"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.6"><path d="M8 1.8 15 14H1z"/><path d="M8 6.5v3.5M8 12v.01"/></svg><span>Sends you back to <b>{{.RedirectHost}}</b>, not {{.ClientHost}}.</span></p>{{end}}
-<p class="callout key"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.6"><circle cx="5.5" cy="10.5" r="3"/><path d="M7.7 8.3 14 2m-2.5 2.5 1.5 1.5M10 6l1.2 1.2"/></svg><span>{{if .Enroll}}Approving creates a passkey for tailgate on this device. Later approvals ask for it.{{else}}Approving asks for your tailgate passkey.{{end}}</span></p>
-<details><summary>Request details</summary><dl>
+{{if .Enroll}}<p class="callout warn enroll"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.6"><path d="M8 1.8 15 14H1z"/><path d="M8 6.5v3.5M8 12v.01"/></svg><span><b>tailgate has no passkey on record for you.</b> Approving registers this device's passkey as yours, and later approvals ask for it. If you have approved here before, tailgate's record was reset: check with whoever runs it before you continue.</span></p>
+{{else}}<p class="callout key"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.6"><circle cx="5.5" cy="10.5" r="3"/><path d="M7.7 8.3 14 2m-2.5 2.5 1.5 1.5M10 6l1.2 1.2"/></svg><span>Approving asks for your tailgate passkey.</span></p>
+{{end}}<details><summary>Request details</summary><dl>
 <div><dt>Returns to</dt><dd>{{.RedirectHost}}</dd></div>
 <div><dt>Resource</dt><dd><code>{{.Resource}}</code></dd></div>
 {{if .ClientURI}}<div><dt>Client site</dt><dd><code>{{.ClientURI}}</code></dd></div>{{end}}

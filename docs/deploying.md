@@ -140,7 +140,7 @@ tailgate reads a [HuJSON](https://github.com/tailscale/hujson) file, the same fo
 | `upstreams[].name` | The path segment and the OAuth audience, so a token minted for `/mcp/github` can't be replayed against `/mcp/files` |
 | `upstreams[].socket` | Dials an HTTP upstream over that Unix-domain socket. `url` then supplies only the request path and `Host` header. See [Unix-Socket Upstreams](#unix-socket-upstreams) |
 | `upstreams[].forward_identity` | Sends an HTTP upstream the caller's subject, email, and client ID in `X-Tailgate-` headers. See [Credential Stripping](security.md#credential-stripping) |
-| `policy` | Allow-only. An upstream with no rule is reachable by nobody. See [Connecting Clients](#connecting-clients) |
+| `policy` | Allow-only. An upstream with no rule is reachable by nobody, and every allow condition names a person by `sub` or `email`. See [Connecting Clients](#connecting-clients) |
 
 The struct in [`internal/config/config.go`](../internal/config/config.go) is the schema for everything else.
 
@@ -177,7 +177,7 @@ Prefer untagged with a scheduled [rejoin](#node-key-rotation). Tag when a rejoin
 
 ## Running as a Service
 
-tailgate refuses to start if the config file or `state_dir` is readable by anyone but its owner.
+tailgate refuses to start if the config file or `state_dir` is readable by anyone but its owner, or owned by anyone but the user tailgate runs as or root. It also refuses a config file whose directory is writable by group or other, or owned by anyone else, since whoever can write there can replace the file.
 
 | Path | Mode | Holds |
 | --- | --- | --- |
@@ -248,7 +248,7 @@ Nothing serves until every startup step succeeds, so a failure is downtime, neve
 | Refuses to serve after joining | the joined name doesn't match `node.tailnet`, usually because the control server suffixed a taken hostname | delete the stale node in the admin console and [rejoin](#node-key-rotation) |
 | Favicon error | the optional `favicon` path can't be read or is empty | fix the path or file |
 | Config refused for an unknown key | an `oidc` section from a release that used tsidp | delete it (`tailgate grant` and the tsidp client and ACL grant it wrote are no longer used) |
-| Mode error | config or `state_dir` readable beyond its owner | see [Running as a Service](#running-as-a-service) |
+| Mode or owner error | config or `state_dir` readable beyond its owner or owned by another user, or the config's directory writable by others | see [Running as a Service](#running-as-a-service) |
 
 `favicon` is served at `/favicon.ico` under a root page that links it. Without one, icon crawlers give a client like claude.ai Tailscale's logo for a `*.ts.net` node.
 
@@ -279,17 +279,17 @@ There is no registration or client secret: a client identifies itself with a [Cl
   <img src="images/grants.png" width="380" align="top" alt="The grants page, listing each connected client by upstream with a Revoke button.">
 </p>
 
-**Policy.** Policy is allow-only: an upstream with no rule is reachable by nobody, and consent tells a person no rule allows instead of offering a token.
+**Policy.** Policy is allow-only: an upstream with no rule is reachable by nobody, and consent tells a person no rule allows instead of offering a token. Every allow condition names a person by `sub` or `email`, and a `claim` beside it narrows when that person is allowed.
 
 | Match | Value |
 | --- | --- |
 | `sub` | your bare decimal Tailscale user ID |
 | `email` | your tailnet login name |
-| `claim.name` | your Tailscale display name |
+| `claim.name` | your Tailscale display name, which you can edit, so it identifies nobody |
 | `claim.client_id` | the client ID |
 | `claim.aud` | the upstream's canonical URI |
 
-Any other claim, or an empty value, refuses the config.
+A condition with neither `sub` nor `email` refuses the config, since its claims alone would fit every tailnet member. So does any other claim, or an empty value. Nothing allows everyone on the tailnet at once: list each person.
 
 ## Getting a Token
 
