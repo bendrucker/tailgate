@@ -128,7 +128,8 @@ type Options struct {
 	// Command is the child executable.
 	Command string
 	Args    []string
-	// Env entries ("KEY=VALUE") are appended to tailgate's own environment.
+	// Env entries ("KEY=VALUE") are appended to what the child inherits of
+	// tailgate's own environment, which is an allowlist once UID is set.
 	Env []string
 	// Dir is the child's working directory, defaulting to tailgate's.
 	Dir string
