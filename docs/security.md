@@ -101,8 +101,11 @@ A code is bound to its client, redirect URI, PKCE challenge, resource, and ident
 | --- | --- |
 | Code redeemed twice | The tokens from the first redemption are revoked ([RFC 6749](https://www.rfc-editor.org/rfc/rfc6749#section-4.1.2)) |
 | Redemption refused for any reason | The code is consumed |
-| Refresh token used | It rotates; the old one is remembered until it would have expired |
+| Refresh token used | It rotates; the old one is remembered until it would have expired, up to 1,024 per grant |
 | Rotated refresh token presented again, or by another client | Refused, and the whole grant lineage is revoked ([Security BCP](https://www.rfc-editor.org/rfc/rfc9700#section-4.14.2)) |
+| Grant revoked, by any of the above or at `/grants` | Its tokens stop verifying, and every request and stream they have open ends |
+
+An access token lasts one hour, and so does any request it opened: a stream still open at its token's expiry is closed, and the client refreshes and reopens it with nobody present. A stolen access token therefore holds a stream no longer than it verifies.
 
 A refresh token lasts thirty days, renewed by rotation up to ninety days from the code's redemption, after which the person consents again.
 
@@ -132,7 +135,7 @@ This is a uid boundary, not a sandbox. The child shares tailgate's network, file
 - A request body has 30 seconds to arrive. The deadline ends with the body and never cuts a response stream.
 - Bodies are buffered against a [size cap](deploying.md#limits).
 - Per-exchange timeouts bound every response except contractually open-ended streams.
-- Every in-memory table is capped. Token tables evict the least recently used entry, and a full pending-authorization table refuses new consent pages. One person holds at most eight pending authorizations, and a ninth evicts their oldest, so no one person's browser fills the table for everyone. The rotated-refresh record refuses new entries rather than evict, so a lineage rotating in a loop cannot push out the entry that catches it, and logs each miss at warn.
+- Every in-memory table is capped. Token tables evict the least recently used entry, and a full pending-authorization table refuses new consent pages. One person holds at most eight pending authorizations, and a ninth evicts their oldest, so no one person's browser fills the table for everyone. The rotated-refresh record refuses new entries rather than evict, so a lineage rotating in a loop cannot push out the entry that catches it, and logs each miss at warn. One grant holds at most 1,024 of its 65,536 entries, so a grant rotating in a loop loses reuse detection for its own later tokens and leaves room for everyone else's.
 
 ### Header and Body Agreement
 
@@ -165,19 +168,19 @@ The OAuth endpoints answer in OAuth's grammar, since no client probes them for a
 
 | Limitation | Detail |
 | --- | --- |
-| Revocation is per person | `/grants` revokes a person's own grant and its tokens at once. There is no RFC 7009 endpoint and no view of others' grants. To end all grants, stop tailgate, delete `state_dir/tokens.json`, and restart. |
+| Revocation is per person | `/grants` revokes a person's own grant, its tokens, and the streams they have open at once. There is no RFC 7009 endpoint and no view of others' grants. To end all grants, stop tailgate, delete `state_dir/tokens.json`, and restart. |
 | A lost refresh response costs the grant | A retry presents a rotated token, which revokes the grant. A grace window would serve a thief too. |
 | The first passkey is trusted on first use | One passkey per person; a synced one covers their devices. Replacing it means deleting `tokens.json` or the keychain item, ending every grant. |
 | A client is trusted at its own origin | Whoever controls the `client_id` origin controls where its codes go. That is the draft's model, and consent shows the host. |
 | Sessions do not survive a restart or reload | Bindings are in memory, so every session answers `404`, the signal to re-initialize. Only a caller whose token verifies can re-establish one. |
-| On-disk credentials rest on file permissions | The node key, TLS key, and config file are owner-only, checked at startup. A process at tailgate's uid is inside that boundary. `tsnet` cannot report state encryption on darwin, so there is none at rest there. |
+| On-disk credentials rest on file permissions | The node key, TLS key, and config file are owner-only and owned by tailgate's user or root, checked at startup, and the config file's directory is writable by no one else. A process at tailgate's uid is inside that boundary. `tsnet` cannot report state encryption on darwin, so there is none at rest there. |
 | Process-group cleanup is Unix-only | Elsewhere a stdio child's grandchildren can outlive its session. |
 
 ### Grants Persist Beside the Node Key
 
 With `state_dir` set and the keychain readable, grants and passkeys persist in `state_dir/tokens.json`:
 
-- Written at `0600`, and refused at startup if readable beyond its owner.
+- Written at `0600`, and refused at startup if readable beyond its owner or owned by anyone but tailgate's user or root.
 - Holds each token only as its HMAC digest, beside grant metadata and public passkey records, so reading it yields no bearer.
 - A keychain item, restricted by code signature to the binary that created it, holds the HMAC key and a generation counter.
 - A MAC over tables and generation rejects any record tailgate did not write. An older generation, such as a restored backup, is refused so it cannot revive a revoked grant.

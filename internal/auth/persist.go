@@ -174,7 +174,7 @@ func (s *stateStore) load() (stateFile, error) {
 	if err != nil {
 		return stateFile{}, fmt.Errorf("auth: stat token file: %w", err)
 	}
-	if err := config.OwnerOnly("token file "+s.path, info.Mode(), "the digest of every live token"); err != nil {
+	if err := config.OwnerOnly("token file "+s.path, info, "the digest of every live token"); err != nil {
 		return stateFile{}, fmt.Errorf("auth: %w", err)
 	}
 	raw, err := os.ReadFile(s.path)

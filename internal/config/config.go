@@ -39,13 +39,21 @@ func FunnelPort(port int) error {
 	return nil
 }
 
-// OwnerOnly refuses filesystem state readable beyond its owner. holds names
-// what is at stake, which is what makes the refusal actionable in a log nobody
-// is watching: under launchd there is no one reading startup output, so a
-// warning would do nothing.
-func OwnerOnly(name string, mode fs.FileMode, holds string) error {
-	if perm := mode.Perm(); perm&0o077 != 0 {
+// OwnerOnly refuses filesystem state that is readable beyond its owner, or
+// whose owner is neither tailgate's own user nor root. The mode says who else
+// can read it, and only the owner says who can change that mode or what the
+// file holds: a root daemon reading a 0600 config another user owns runs
+// whatever that user writes there. holds names what is at stake, which is what
+// makes the refusal actionable in a log nobody is watching: under launchd
+// there is no one reading startup output, so a warning would do nothing.
+//
+// Ownership is checked where the platform reports it, which is Unix.
+func OwnerOnly(name string, info fs.FileInfo, holds string) error {
+	if perm := info.Mode().Perm(); perm&0o077 != 0 {
 		return fmt.Errorf("%s is mode %#o, readable beyond its owner, and it holds %s", name, perm, holds)
+	}
+	if uid, foreign := foreignOwner(info); foreign {
+		return fmt.Errorf("%s is owned by uid %d, which is neither tailgate's user nor root, and it holds %s", name, uid, holds)
 	}
 	return nil
 }
@@ -224,7 +232,12 @@ func Load(path string) (*Config, error) {
 	// This is the one file that concentrates every upstream's credentials, and
 	// the documented location is a system path where the naive mode is
 	// world-readable.
-	if err := OwnerOnly(path, info.Mode(), "every upstream's credentials"); err != nil {
+	if err := OwnerOnly(path, info, "every upstream's credentials"); err != nil {
+		return nil, fmt.Errorf("config: %w", err)
+	}
+	// The file's own mode and owner do not cover its name: whoever can write
+	// the directory can put another file there.
+	if err := replaceableOnlyByOwner(path); err != nil {
 		return nil, fmt.Errorf("config: %w", err)
 	}
 	return LoadReader(file)

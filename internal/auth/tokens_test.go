@@ -376,6 +376,125 @@ func TestTokensConsumedTableFullKeepsWhatItHolds(t *testing.T) {
 	}
 }
 
+// rotate redeems issued's refresh token and issues the pair that replaces it.
+func rotate(t *testing.T, tokens *Tokens, issued Issued) (Issued, Redemption) {
+	t.Helper()
+	redeemed, err := tokens.Redeem(issued.RefreshToken, testGrant().ClientID, nil)
+	if err != nil {
+		t.Fatalf("Redeem: %v", err)
+	}
+	return mustIssue(t, tokens, redeemed.Grant), redeemed
+}
+
+// One grant rotating in a loop fills its own share of the record and no more,
+// so a token another grant rotates afterwards is still recorded and its replay
+// still caught.
+func TestTokensRotatingGrantLeavesRoomForOthers(t *testing.T) {
+	const table, perGrant = 64, 8
+	tokens := NewTokens(withConsumedTableSize(table), withConsumedPerGrant(perGrant))
+	looping := mustIssue(t, tokens, testGrant())
+	victim := mustIssue(t, tokens, testGrant())
+
+	for i := range 10 * table {
+		var redeemed Redemption
+		looping, redeemed = rotate(t, tokens, looping)
+		if want := i >= perGrant; redeemed.Untracked != want {
+			t.Fatalf("rotation %d: Untracked = %v, want %v", i, redeemed.Untracked, want)
+		}
+	}
+	if got := tokens.consumed.len(); got != perGrant {
+		t.Fatalf("record holds %d entries, want the looping grant's %d", got, perGrant)
+	}
+
+	fresh, redeemed := rotate(t, tokens, victim)
+	if redeemed.Untracked {
+		t.Fatal("the other grant's rotation went unrecorded")
+	}
+	if _, err := tokens.Redeem(victim.RefreshToken, testGrant().ClientID, nil); !errors.Is(err, ErrRefreshTokenLeaked) {
+		t.Errorf("replay of the other grant's rotated token = %v, want %v", err, ErrRefreshTokenLeaked)
+	}
+	if _, err := tokens.Verify(t.Context(), fresh.AccessToken, testResource); !errors.Is(err, ErrInvalidToken) {
+		t.Errorf("the replayed grant's token still verifies: %v", err)
+	}
+	if _, err := tokens.Verify(t.Context(), looping.AccessToken, testResource); err != nil {
+		t.Errorf("the looping grant was revoked by another's replay: %v", err)
+	}
+}
+
+// Whoever redeems a stolen refresh token first holds the grant from then on.
+// However often they rotate it, the entry for the stolen token stays, so the
+// owner's next refresh still revokes the grant.
+func TestTokensRotatingGrantCannotForgetItsOwnRecord(t *testing.T) {
+	const perGrant = 4
+	tokens := NewTokens(withConsumedPerGrant(perGrant))
+	stolen := mustIssue(t, tokens, testGrant())
+
+	thief, _ := rotate(t, tokens, stolen)
+	for range 10 * perGrant {
+		thief, _ = rotate(t, tokens, thief)
+	}
+
+	if _, err := tokens.Redeem(stolen.RefreshToken, testGrant().ClientID, nil); !errors.Is(err, ErrRefreshTokenLeaked) {
+		t.Fatalf("the owner's refresh = %v, want %v", err, ErrRefreshTokenLeaked)
+	}
+	if _, err := tokens.Verify(t.Context(), thief.AccessToken, testResource); !errors.Is(err, ErrInvalidToken) {
+		t.Errorf("the thief's token still verifies: %v", err)
+	}
+}
+
+// A grant's share of the record frees as the tokens it recorded reach the
+// expiry they would have had.
+func TestTokensConsumedShareFreesAtExpiry(t *testing.T) {
+	clock := newTestClock()
+	tokens := NewTokens(WithClock(clock.Now), withConsumedPerGrant(1))
+	issued := mustIssue(t, tokens, testGrant())
+
+	issued, redeemed := rotate(t, tokens, issued)
+	if redeemed.Untracked {
+		t.Fatal("the first rotation went unrecorded")
+	}
+	clock.Advance(time.Hour)
+	issued, redeemed = rotate(t, tokens, issued)
+	if !redeemed.Untracked {
+		t.Fatal("a rotation past the grant's share was recorded")
+	}
+	clock.Advance(DefaultRefreshTokenTTL - time.Hour)
+	if _, redeemed = rotate(t, tokens, issued); redeemed.Untracked {
+		t.Error("a rotation went unrecorded after the grant's recorded token expired")
+	}
+}
+
+// A state file written without the per-grant bound can hold more of one grant
+// than the bound allows. Every entry is kept, since each one is a replay that
+// would otherwise go uncaught after the restart.
+func TestConsumedTokensRestorePastAGrantsShare(t *testing.T) {
+	now := newTestClock().Now()
+	expires := now.Add(time.Hour)
+	record := newConsumedTokens(8, 2)
+	for _, digest := range []string{"a", "b", "c", "d"} {
+		if !record.restore(digest, "grant", expires, now) {
+			t.Fatalf("restore refused %q", digest)
+		}
+	}
+	if record.add("e", "grant", expires, now) {
+		t.Error("add recorded an entry for a grant already past its share")
+	}
+	if !record.add("f", "other", expires, now) {
+		t.Error("add refused another grant with the record half empty")
+	}
+	for _, digest := range []string{"a", "b", "c", "d"} {
+		if family, ok := record.family(digest, now); !ok || family != "grant" {
+			t.Errorf("family(%q) = %q, %v, want the restored entry", digest, family, ok)
+		}
+	}
+	for _, digest := range []string{"g", "h", "i"} {
+		record.restore(digest, "grant", expires, now)
+	}
+	if record.restore("j", "grant", expires, now) || record.len() != 8 {
+		t.Errorf("restore went past the record's own bound: %d entries", record.len())
+	}
+}
+
 // A refusal the caller raises for the request's own parameters is not a leak,
 // so the token stays redeemable once the request is corrected.
 func TestTokensRedeemRefusedByCallerKeepsTheToken(t *testing.T) {

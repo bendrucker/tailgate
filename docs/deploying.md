@@ -125,7 +125,7 @@ Prefer untagged with a scheduled [rejoin](#node-key-rotation). Tag when a rejoin
 
 ## Running as a Service
 
-tailgate refuses to start if the config file or `state_dir` is readable by anyone but its owner.
+tailgate refuses to start if the config file or `state_dir` is readable by anyone but its owner, or owned by anyone but the user tailgate runs as or root. It also refuses a config file whose directory is writable by group or other, or owned by anyone else, since whoever can write there can replace the file.
 
 | Path | Mode | Holds |
 | --- | --- | --- |
@@ -196,7 +196,7 @@ Nothing serves until every startup step succeeds, so a failure is downtime, neve
 | Refuses to serve after joining | the joined name doesn't match `node.tailnet`, usually because the control server suffixed a taken hostname | delete the stale node in the admin console and [rejoin](#node-key-rotation) |
 | Favicon error | the optional `favicon` path can't be read or is empty | fix the path or file |
 | Config refused for an unknown key | an `oidc` section from a release that used tsidp | delete it (`tailgate grant` and the tsidp client and ACL grant it wrote are no longer used) |
-| Mode error | config or `state_dir` readable beyond its owner | see [Running as a Service](#running-as-a-service) |
+| Mode or owner error | config or `state_dir` readable beyond its owner or owned by another user, or the config's directory writable by others | see [Running as a Service](#running-as-a-service) |
 
 `favicon` is served at `/favicon.ico` under a root page that links it. Without one, icon crawlers give a client like claude.ai Tailscale's logo for a `*.ts.net` node.
 
