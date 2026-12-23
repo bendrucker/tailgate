@@ -502,7 +502,7 @@ func (rt *Router) route(rec *responseRecorder, r *http.Request) {
 	// a client that reads the documents looks identical to one that never
 	// arrived. Volume is bounded: a client fetches these once per connection.
 	if isMetadataPath(r.URL) {
-		rt.logger.Info("discovery request", "method", r.Method, "path", r.URL.EscapedPath())
+		rt.logRequest("discovery request", r)
 		if rt.metadata == nil {
 			http.NotFound(rec, r)
 			return
@@ -517,7 +517,7 @@ func (rt *Router) route(rec *responseRecorder, r *http.Request) {
 	// rather than a bearer. They resolve ahead of upstream routing and can
 	// never reach one.
 	if rt.authServer != nil && rt.authServer.Handles(r.URL.Path) {
-		rt.logger.Info("authorization server request", "method", r.Method, "path", r.URL.EscapedPath())
+		rt.logRequest("authorization server request", r)
 		rt.authServer.ServeHTTP(rec, r)
 		return
 	}
@@ -527,7 +527,7 @@ func (rt *Router) route(rec *responseRecorder, r *http.Request) {
 	// that never came, and the crawl is the event the operator is waiting on
 	// after configuring an icon.
 	if rt.site != nil && rt.site.Handles(r.URL.Path) {
-		rt.logger.Info("site request", "method", r.Method, "path", r.URL.EscapedPath())
+		rt.logRequest("site request", r)
 		rt.site.ServeHTTP(rec, r)
 		return
 	}
@@ -538,7 +538,7 @@ func (rt *Router) route(rec *responseRecorder, r *http.Request) {
 		// Info because the alternative is a client probing paths tailgate does
 		// not serve, which is invisible at any lower level and is exactly how a
 		// client that guesses its endpoints fails.
-		rt.logger.Info("no route", "method", r.Method, "path", r.URL.EscapedPath())
+		rt.logRequest("no route", r)
 		rt.answer(ex, refuse(proxy.StatusOf(proxy.ErrUnknownUpstream), "not found"))
 		return
 	}

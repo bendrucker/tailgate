@@ -2,6 +2,7 @@ package router
 
 import (
 	"errors"
+	"log/slog"
 	"net/http"
 	"runtime/debug"
 )
@@ -73,12 +74,10 @@ func (rt *Router) recoverPanic(rec *responseRecorder, r *http.Request) {
 	if err, ok := recovered.(error); ok && errors.Is(err, http.ErrAbortHandler) {
 		panic(recovered)
 	}
-	rt.logger.Error("panic serving request",
-		"method", r.Method,
-		"path", r.URL.EscapedPath(),
-		"panic", recovered,
-		"stack", string(debug.Stack()),
-	)
+	rt.logger.LogAttrs(r.Context(), slog.LevelError, "panic serving request", append(requestAttrs(r),
+		slog.Any("panic", recovered),
+		slog.String("stack", string(debug.Stack())),
+	)...)
 	if !rec.wroteHeader {
 		// The panic may have escaped before the request reached a pipeline
 		// step, so there is no exchange to answer on. One is assembled here
