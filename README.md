@@ -18,9 +18,11 @@ You have an MCP server running on a desktop machine, and you want to reach it fr
 
 IP allowlisting is useless here. [All Anthropic customers share the same addresses](https://platform.claude.com/docs/en/api/ip-addresses), and anybody can sign up for an account and point a Claude cloud session at your server. If you're going to expose an MCP server this way, you should be prepared to adopt a full zero trust posture.
 
+ChatGPT works the same way. OpenAI says an allowlist of its addresses identifies its network, ["not a specific user or workspace"](https://developers.openai.com/api/docs/guides/ip-addresses).
+
 That's what Tailgate is for. It joins your tailnet as its own node and gets a public HTTPS hostname through [Tailscale Funnel](https://tailscale.com/docs/features/tailscale-funnel), so you don't need a domain or an open port. Every MCP request needs an OAuth token, wherever it comes from. You approve each client with a passkey, from a device on your tailnet, and each approval covers one server.
 
-Anthropic also has [MCP tunnels](https://claude.com/docs/connectors/mcp-tunnels/overview), which go in the other direction. You run a tunnel client inside your network, and it dials out to Anthropic. That's certainly an option, but in the Claude app it's only available to Enterprise organizations. It's also a different philosophy. A tunnel keeps your server off the internet. Tailgate puts it on the internet and secures it.
+The alternative is a tunnel that goes in the other direction. [Anthropic](https://claude.com/docs/connectors/mcp-tunnels/overview) and [OpenAI](https://developers.openai.com/api/docs/guides/secure-mcp-tunnels) each have one. You run their client inside your network, and it dials out to them. That's certainly an option, but each one only serves its own vendor, and Anthropic limits its tunnels in the Claude app to Enterprise organizations. It's also a different philosophy. A tunnel keeps your server off the internet. Tailgate puts it on the internet and secures it.
 
 ## Setup
 
