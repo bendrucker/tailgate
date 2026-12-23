@@ -185,6 +185,8 @@ tailgate speaks every MCP revision from [2024-11-05](https://modelcontextprotoco
 
 - `Parse` resolves `MCP-Protocol-Version`. An absent header means 2025-03-26, and an unrecognized value is refused with the supported list attached. The router refuses a duplicated header before parsing.
 - `ValidateMirrored` requires `Mcp-Method` to equal the body's method, the header and `_meta` protocol versions to agree, and `Mcp-Name` (decoded through the `=?base64?…?=` sentinel) to equal the named tool, prompt, or resource. Disagreement is a `400` with JSON-RPC code `-32020`, naming the offending header but not the caller's value.
+- `ReadEnvelope` is the one reading of a message that `ValidateMirrored` and the stdio transport share. It refuses a repeated or case-variant member name and an ill-formed compared string in the message, `params`, and `params._meta`, so the bytes forwarded read the way they were checked.
+- `DroppedByConnection` names a validated header a request's `Connection` header lists, which the router refuses with a `400`, since a proxy deletes what that header lists.
 - `Mcp-Param-*` headers are forwarded unchecked, and a notification that carries no mirrored headers is left alone.
 
 ## Startup
