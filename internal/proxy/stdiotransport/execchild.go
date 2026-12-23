@@ -248,8 +248,18 @@ func (c *execChild) Send(line []byte, timeout time.Duration) error {
 }
 
 // Wait reaps the child once both its pipes have reached EOF.
+//
+// The process group is killed first. A leader that exits on its own, as a
+// well-behaved one does when its stdin closes, may leave behind a process that
+// pointed its descriptors elsewhere: nothing holds the pipes open for it, and
+// once the leader is collected nothing may signal the group either. Between
+// the two the leader is at most a zombie, which still reserves the group's id
+// and which the signal cannot touch, so its exit status is reported as it left
+// it. A leader still running with both pipes closed can say nothing further
+// and goes with the group.
 func (c *execChild) Wait() error {
 	c.pipes.Wait()
+	c.killGroup()
 	err := c.cmd.Wait()
 	// The pid is the OS's to hand out again the moment Wait returns, so it is
 	// retired as a signal target before anything that can block, and before
