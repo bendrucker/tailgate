@@ -5,6 +5,8 @@ import (
 	"net/http"
 	"strconv"
 	"unicode/utf8"
+
+	"github.com/bendrucker/tailgate/internal/audit"
 )
 
 // Bounds on the request fields a log line repeats. The request line is the
@@ -25,11 +27,13 @@ func (rt *Router) logRequest(msg string, r *http.Request) {
 }
 
 // requestAttrs describes a request with fields of bounded size, for any line
-// that can be written before the caller has been authenticated.
+// that can be written before the caller has been authenticated. The client
+// address is the only thing such a line has to tell one caller from another.
 func requestAttrs(r *http.Request) []slog.Attr {
 	return []slog.Attr{
 		slog.String("method", boundLogged(r.Method, maxLoggedMethodBytes)),
 		slog.String("path", boundLogged(r.URL.EscapedPath(), maxLoggedPathBytes)),
+		audit.ClientAddr(r.Context()),
 	}
 }
 

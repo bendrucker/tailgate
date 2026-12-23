@@ -28,6 +28,10 @@ const (
 	// KeyRule names the policy rule that allowed the request, by its position
 	// in the configured policy. It is empty on a denial, where no rule matched.
 	KeyRule = "rule"
+	// KeyClientAddr is the address the request came from: the public client
+	// over Funnel, the tailnet peer otherwise. It is empty when the address
+	// could not be recovered or the decision was made outside a request.
+	KeyClientAddr = "client_addr"
 )
 
 // Outcome values for KeyOutcome.
@@ -64,7 +68,23 @@ func (l *Logger) Record(ctx context.Context, d auth.Decision) {
 		slog.String(KeyUpstream, d.Upstream),
 		slog.String(KeyReason, d.Reason),
 		slog.String(KeyRule, d.Rule),
+		ClientAddr(ctx),
 	)
+}
+
+// ClientAddr is the attribute naming the address ctx's request came from. It
+// is exported so a request line written outside this package attributes the
+// caller under the same key and spelling as a decision does, and the two can
+// be joined on it.
+func ClientAddr(ctx context.Context) slog.Attr {
+	addr := auth.ClientAddrFrom(ctx)
+	if !addr.IsValid() {
+		return slog.String(KeyClientAddr, "")
+	}
+	// An IPv4 client reaching a dual-stack listener is reported as an
+	// IPv4-mapped IPv6 address, which would split one client across two
+	// spellings.
+	return slog.String(KeyClientAddr, addr.Unmap().String())
 }
 
 // Allow records an authorized request for upstream. reason identifies what
