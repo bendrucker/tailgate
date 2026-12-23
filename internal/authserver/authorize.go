@@ -224,7 +224,10 @@ func (s *Server) serveDecision(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if pending.passkey.enroll {
-		s.logger.Info("passkey enrolled", "sub", identity.Subject)
+		// A warning every time, since nothing here can tell a person's first
+		// enrollment from one that follows a lost record, and the second is
+		// when someone else may have got there before them.
+		s.logger.Warn("passkey enrolled for a person with none on record", "sub", identity.Subject, "email", identity.Email, "peer", peer, "client_id", logValue(pending.clientID))
 	}
 
 	code, ok := s.codes.put(authorizationCode{

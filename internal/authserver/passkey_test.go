@@ -1,6 +1,7 @@
 package authserver
 
 import (
+	"bytes"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
@@ -9,6 +10,7 @@ import (
 	"encoding/binary"
 	"encoding/json"
 	"html"
+	"log/slog"
 	"net/http"
 	"net/url"
 	"reflect"
@@ -224,6 +226,48 @@ func (f *fixture) answerWith(t *testing.T, request, credential string) string {
 		t.Fatal("redirect carries neither a code nor an error")
 	}
 	return location.Get("error")
+}
+
+// Every enrollment is logged as a warning naming the person and the device
+// they approved from, and an approval signed by the passkey on record is not.
+func TestPasskeyEnrollmentLoggedAsWarning(t *testing.T) {
+	f := newFixture(t)
+	var logs bytes.Buffer
+	f.server.logger = slog.New(slog.NewJSONHandler(&logs, nil))
+	enrollments := func() []map[string]any {
+		var records []map[string]any
+		for line := range strings.Lines(logs.String()) {
+			var r map[string]any
+			if err := json.Unmarshal([]byte(line), &r); err == nil && r["msg"] == "passkey enrolled for a person with none on record" {
+				records = append(records, r)
+			}
+		}
+		return records
+	}
+
+	request, c := f.consentPage(t)
+	if err := f.answerWith(t, request, f.passkey.answer(t, c)); err != "" {
+		t.Fatalf("enrollment refused: %s", err)
+	}
+	records := enrollments()
+	if len(records) != 1 {
+		t.Fatalf("enrollment logged %d times, want once:\n%s", len(records), logs.String())
+	}
+	want := map[string]any{"level": "WARN", "sub": "12345", "email": person().UserProfile.LoginName, "peer": peer.String(), "client_id": f.clientID}
+	for key, value := range want {
+		if records[0][key] != value {
+			t.Errorf("%s = %v, want %v", key, records[0][key], value)
+		}
+	}
+
+	logs.Reset()
+	request, c = f.consentPage(t)
+	if err := f.answerWith(t, request, f.passkey.answer(t, c)); err != "" {
+		t.Fatalf("approval with the enrolled passkey refused: %s", err)
+	}
+	if records := enrollments(); len(records) != 0 {
+		t.Errorf("an approval with the passkey on record logged an enrollment: %v", records)
+	}
 }
 
 func TestPasskeyEnrollsOnFirstApprovalThenSigns(t *testing.T) {
