@@ -28,7 +28,7 @@ Every check fails closed. On an MCP path:
 | [Session Binding](#session-binding) | Another identity's session | `404` |
 | [Auth Before Spawn](#auth-before-spawn) | A caller at its child cap | `429` |
 | [Resource Limits](#resource-limits) | A body over the size cap | `413` |
-| [Header and Body Agreement](#header-and-body-agreement) | Disagreeing or repeated headers | `400` |
+| [Header and Body Agreement](#header-and-body-agreement) | Disagreeing or repeated headers, or a body that reads two ways | `400` |
 
 ### Fail Closed
 
@@ -40,11 +40,16 @@ Any verification or authorization error denies the request.
 
 ### Credential Stripping
 
-No header an upstream could take for tailgate's own assertion about the caller survives. `proxy.StripRequest` runs in the router before dispatch and again in the HTTP transport on the way out, since `httputil.ReverseProxy` forwards inbound headers by default. It removes:
+`proxy.StripRequest` removes the headers an upstream is known to take for a proxy's assertion about the caller. It runs in the router before dispatch and again in the HTTP transport on the way out, since `httputil.ReverseProxy` forwards inbound headers by default. Every name is compared case-insensitively and with `_` read as `-`. It removes:
 
-- `Authorization`, `Proxy-Authorization`, `Cookie`, `Forwarded`, `X-Real-IP`, `X-Original-URL`, `X-Rewrite-URL`
-- any `X-Forwarded-` or `X-Tailgate-` header, case-insensitively and with `_` read as `-`
+- credentials: `Authorization`, `Proxy-Authorization`, `Cookie`
+- forwarding and client address: `Forwarded`, `X-Forwarded`, any `X-Forwarded-` header, `X-Real-IP`, `X-Client-IP`, `X-Cluster-Client-IP`, `True-Client-IP`, `CF-Connecting-IP`
+- request rewriting: `X-Original-URL`, `X-Rewrite-URL`
+- tailgate's own identity headers: any `X-Tailgate-` header
+- identity other authenticating proxies assert: `Remote-User`, `X-Remote-User`, `X-Remote-Email`, `X-Remote-Groups`, and any header starting `Tailscale-`, `X-Auth-Request-`, `X-Authenticated-`, `X-Webauth-`, `X-Goog-Authenticated-User-`, `X-Amzn-Oidc-`, or `X-Ms-Client-Principal`
 - every trailer
+
+This is a denylist. Any other header reaches the upstream as the caller sent it, so an upstream must not take identity, a client address, or authorization from a header outside the `X-Tailgate-` set below.
 
 The caller's identity travels in the request context, which no caller can write. `forward_identity` sends it to an HTTP upstream as `X-Tailgate-Subject`, `X-Tailgate-Email`, and `X-Tailgate-Client-Id`, written after the strip. It is off by default so a third-party upstream does not learn every caller's tailnet login name.
 
@@ -128,7 +133,7 @@ This is a uid boundary, not a sandbox. The child shares tailgate's network, file
 
 ### Header and Body Agreement
 
-Where the `2026-07-28` revision mirrors body fields into headers, a request whose pair disagree gets the `400` and JSON-RPC code the spec assigns: routing on a header while the upstream executes the body turns one request into two. The revision header, `Authorization`, and each mirrored header may appear at most once, since a downstream reading another copy is request smuggling.
+Where the `2026-07-28` revision mirrors body fields into headers, a request whose pair disagree gets the `400` and JSON-RPC code the spec assigns: routing on a header while the upstream executes the body turns one request into two. The revision header, `Authorization`, and each mirrored header may appear at most once, since a downstream reading another copy is request smuggling. The body is held to one reading for the same reason, since tailgate forwards the bytes it compared: in the message, `params`, and `params._meta`, a repeated member name, a name differing only in case from one tailgate reads, or an ill-formed string in a compared value is refused, and so is a `null` id, which would otherwise pass as a notification that owes no headers. The stdio transport reads every message through the same reader. A `Connection` header naming a header these checks read is refused, since a proxy deletes what it lists before forwarding.
 
 ### JSON-RPC Refusals
 

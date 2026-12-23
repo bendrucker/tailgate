@@ -68,6 +68,59 @@ func TestParseMessage(t *testing.T) {
 			wantError: false,
 		},
 		{
+			// The child reads the line it is handed with its own parser, so
+			// a message tailgate could dispatch on one reading of and the
+			// child execute on another is refused.
+			name:      "id and method respelled in another case",
+			raw:       `{"jsonrpc":"2.0","id":1,"ID":2,"method":"a","Method":"b"}`,
+			wantError: true,
+		},
+		{
+			name:      "repeated method",
+			raw:       `{"jsonrpc":"2.0","id":1,"method":"tools/list","method":"tools/call"}`,
+			wantError: true,
+		},
+		{
+			name:      "repeated id",
+			raw:       `{"jsonrpc":"2.0","id":1,"id":"tailgate-1","method":"tools/list"}`,
+			wantError: true,
+		},
+		{
+			name:      "respelled jsonrpc",
+			raw:       `{"JSONRPC":"2.0","id":1,"method":"tools/list"}`,
+			wantError: true,
+		},
+		{
+			name:      "repeated tool name",
+			raw:       `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"a","name":"b"}}`,
+			wantError: true,
+		},
+		{
+			name:      "method that is not valid UTF-8",
+			raw:       "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"\xff\"}",
+			wantError: true,
+		},
+		{
+			name:      "null method is not a response",
+			raw:       `{"jsonrpc":"2.0","id":1,"method":null}`,
+			wantError: true,
+		},
+		{
+			name:      "second message on the line",
+			raw:       `{"jsonrpc":"2.0","id":1,"method":"a"} {"jsonrpc":"2.0","id":2,"method":"b"}`,
+			wantError: true,
+		},
+		{
+			name: "ill-formed text in arguments is the child's to read",
+			raw:  `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"echo","arguments":{"text":"\ud83d"}}}`,
+			expected: message{
+				Line:   []byte(`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"echo","arguments":{"text":"\ud83d"}}}`),
+				Method: "tools/call",
+				ID:     json.RawMessage("1"),
+				Key:    "n:1",
+			},
+		},
+		{
 			name:      "missing jsonrpc version",
 			raw:       `{"id":1,"method":"ping"}`,
 			wantError: true,
