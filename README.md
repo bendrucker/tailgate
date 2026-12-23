@@ -16,9 +16,7 @@ Tailgate is in active development. I use it daily with Claude and am fixing bugs
 
 You have an MCP server running on a desktop machine, and you want to reach it from the Claude app on your phone. In reality, that means Anthropic's servers need to access your computer. Every Claude app, including mobile, [connects from Anthropic's cloud](https://support.claude.com/en/articles/11175166-get-started-with-custom-connectors-using-remote-mcp).
 
-IP allowlisting is useless here. [All Anthropic customers share the same addresses](https://platform.claude.com/docs/en/api/ip-addresses), and anybody can sign up for an account and point a Claude cloud session at your server. If you're going to expose an MCP server this way, you should be prepared to adopt a full zero trust posture.
-
-ChatGPT works the same way. OpenAI says an allowlist of its addresses identifies its network, ["not a specific user or workspace"](https://developers.openai.com/api/docs/guides/ip-addresses).
+IP allowlisting is useless here. [All Anthropic customers share the same addresses](https://platform.claude.com/docs/en/api/ip-addresses), and anybody can sign up for an account and point a Claude cloud session at your server. ChatGPT works the same way. OpenAI says an allowlist of its addresses identifies its network, ["not a specific user or workspace"](https://developers.openai.com/api/docs/guides/ip-addresses). If you're going to expose an MCP server this way, you should be prepared to adopt a full zero trust posture.
 
 That's what Tailgate is for. It joins your tailnet as its own node and gets a public HTTPS hostname through [Tailscale Funnel](https://tailscale.com/docs/features/tailscale-funnel), so you don't need a domain or an open port. Every MCP request needs an OAuth token, wherever it comes from. You approve each client with a passkey, from a device on your tailnet, and each approval covers one server.
 
