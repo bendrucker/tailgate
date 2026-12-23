@@ -59,16 +59,18 @@ Every token carries an [RFC 8707](https://www.rfc-editor.org/rfc/rfc8707) audien
 
 ### Client Identification
 
-A `client_id` must be an HTTPS URL with a path and no userinfo, fragment, or dot segments. The document there must repeat that exact URL and carry no secret or shared-secret auth method. A token request carrying a secret is refused too.
+A `client_id` must be an HTTPS URL with a path and no userinfo, fragment, or dot segments, whether or not they are percent-encoded. Its host must be in lower case and its port, if it names one, a plain port number, so one client has one spelling. The document there must repeat that exact URL and carry no secret or shared-secret auth method. A token request carrying a secret is refused too.
 
-Fetching a stranger's URL is an egress path, so it waits until tailgate has identified the tailnet peer. The fetch:
+Fetching a stranger's URL is an egress path, so it waits until tailgate has identified the tailnet peer and found no policy refusal for the upstream the request names. A request naming no configured upstream is refused only after the fetch, once there is a client to report it to. The fetch:
 
-- dials only global unicast addresses after DNS resolution, never private, loopback, or tailnet ranges
+- dials only global unicast addresses after DNS resolution, never private, loopback, or tailnet ranges, an IPv6 range that embeds an IPv4 address (NAT64, 6to4, Teredo, IPv4-compatible, IPv4-translated), or a documentation, benchmarking, or reserved block
 - follows no redirects
-- caps the document at 16 KiB
+- caps the document at 16 KiB and the response headers at 32 KiB
 - never caches a failure
 
-The `redirect_uri` must exactly match the document, except the loopback port [RFC 8252](https://www.rfc-editor.org/rfc/rfc8252#section-7.3) requires. The consent page shows the document's host and warns by name when the code goes elsewhere, since a hosted client naming a `localhost` redirect is the impersonation the draft warns about.
+The `redirect_uri` must exactly match the document, except the loopback port [RFC 8252](https://www.rfc-editor.org/rfc/rfc8252#section-7.3) requires, and there the rest is compared as written with no userinfo on either side. The consent page shows the document's host beside the name the document claims, which is cut to 128 characters and stripped of control and bidirectional-override characters. It warns by name when the code goes elsewhere, since a hosted client naming a `localhost` redirect is the impersonation the draft warns about.
+
+A document registering a redirect URI with a `javascript`, `data`, `vbscript`, `file`, `blob`, or `about` scheme is refused. A request that fails after its redirect URI validates and before a consent page is shown gets an error page with a link that carries the error to the client, never a redirect, so a request built to fail cannot send a tailnet visitor to a registered URI unasked ([RFC 9700](https://www.rfc-editor.org/rfc/rfc9700#section-4.11)). Once a person answers a consent page, errors redirect.
 
 ### Consent
 
@@ -76,7 +78,8 @@ The approver is the user the tailnet puts behind the connection, recorded when t
 
 - The decision must come from that user over the tailnet within ten minutes, and each pending entry answers once.
 - The `Origin` check guards the form, and the pending handle is unguessable.
-- A tagged node has no person behind it and is refused.
+- The page renders only for a navigation. A `GET` whose `Sec-Fetch-Dest` or `Sec-Fetch-Mode` says otherwise, such as an image on another site, is refused before anything is identified or fetched. A request without those headers passes.
+- A tagged node has no person behind it and is refused. So is a peer that is a Funnel ingress relay by its node or its capabilities, whatever the listener made of the connection.
 - Policy is checked before the page offers a grant and again at the decision, so a person no rule allows gets nothing to approve.
 
 The tailnet names the device, not who is at it, so any program there could post the form. Approving therefore requires the person's passkey; denying does not. The page carries a fresh 32-byte challenge and one script, allowed by digest in its content security policy, which also lets it post to its own origin and nowhere else. A ceremony the browser refuses never posts the form, so the script reports the error's name and message to `/authorize/passkey-failure`, which logs them for the person the page was shown to and changes nothing. tailgate checks:
@@ -129,7 +132,7 @@ This is a uid boundary, not a sandbox. The child shares tailgate's network, file
 - A request body has 30 seconds to arrive. The deadline ends with the body and never cuts a response stream.
 - Bodies are buffered against a [size cap](deploying.md#limits).
 - Per-exchange timeouts bound every response except contractually open-ended streams.
-- Every in-memory table is capped. Token tables evict the least recently used entry, and a full pending-authorization table refuses new consent pages. The rotated-refresh record refuses new entries rather than evict, so a lineage rotating in a loop cannot push out the entry that catches it, and logs each miss at warn.
+- Every in-memory table is capped. Token tables evict the least recently used entry, and a full pending-authorization table refuses new consent pages. One person holds at most eight pending authorizations, and a ninth evicts their oldest, so no one person's browser fills the table for everyone. The rotated-refresh record refuses new entries rather than evict, so a lineage rotating in a loop cannot push out the entry that catches it, and logs each miss at warn.
 
 ### Header and Body Agreement
 

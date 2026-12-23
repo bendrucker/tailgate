@@ -2,7 +2,9 @@ package authserver
 
 import (
 	"fmt"
+	"net/url"
 	"slices"
+	"strings"
 	"testing"
 
 	"hegel.dev/go/hegel"
@@ -62,10 +64,74 @@ func TestResolveRedirectURIIgnoresOnlyTheLoopbackPort(t *testing.T) {
 		if got, ok := resolveRedirectURI(requested, registered); !ok || got != requested {
 			ht.Fatalf("resolveRedirectURI(%q, %q) = %q, %v", requested, registered, got, ok)
 		}
-		for _, other := range []string{uri("https", path), uri("http", path+"x"), uri("http", "/x"+path)} {
+		userinfo := hegel.Draw(ht, hegel.FromRegex(`[a-z0-9]{0,6}(:[a-z0-9]{0,6})?@`, true))
+		others := []string{
+			uri("https", path),
+			uri("http", path+"x"),
+			uri("http", "/x"+path),
+			uri("HTTP", path),
+			uri("http", path+"#"),
+			uri("http", path+"#"+hegel.Draw(ht, hegel.FromRegex(`[a-z]{0,4}`, true))),
+			strings.Replace(uri("http", path), "://", "://"+userinfo, 1),
+		}
+		if !strings.Contains(path, "?") {
+			others = append(others, uri("http", path+"?"))
+		}
+		for _, other := range others {
 			if got, ok := resolveRedirectURI(other, registered); ok {
 				ht.Fatalf("resolveRedirectURI(%q, %q) = %q", other, registered, got)
 			}
+		}
+
+		// The same path spelled with and without an escape is two paths.
+		escaped, plain := []string{uri("http", "/a%2Fb"+path)}, uri("http", "/a/b"+path)
+		if got, ok := resolveRedirectURI(plain, escaped); ok {
+			ht.Fatalf("resolveRedirectURI(%q, %q) = %q", plain, escaped, got)
+		}
+		// Neither side of a match may carry userinfo, even the same userinfo.
+		withUser := strings.Replace(uri("http", path), "://", "://"+userinfo, 1)
+		otherPort := strings.Replace(uri("http", path), "://", "://"+userinfo, 1)
+		if got, ok := resolveRedirectURI(otherPort, []string{withUser}); ok != (otherPort == withUser) {
+			ht.Fatalf("resolveRedirectURI(%q, %q) = %q, %v", otherPort, withUser, got, ok)
+		}
+	})
+}
+
+// A link back to the client goes where the redirect URI does, with the error
+// added, and is never rendered for a scheme the browser would run or open
+// itself, however the scheme is cased.
+func TestErrorLinkKeepsTheTargetAndRefusesUnsafeSchemes(t *testing.T) {
+	targets := hegel.OneOf(
+		hegel.FromRegex(`https://[a-z]{1,8}\.example(:[1-9][0-9]{0,3})?/[A-Za-z0-9]{0,8}(\?[a-z]=[a-z0-9]{0,4})?`, true),
+		hegel.FromRegex(`http://(localhost|127\.0\.0\.1|\[::1\])(:[1-9][0-9]{0,3})?/[a-z]{0,8}`, true),
+		hegel.FromRegex(`com\.example\.[a-z]{1,8}:/[a-z]{1,8}`, true),
+	)
+	unsafe := hegel.FromRegex(`(?i:javascript|data|vbscript|file|blob|about)`, true)
+
+	hegel.Test(t, func(ht *hegel.T) {
+		target := hegel.Draw(ht, targets)
+		state := hegel.Draw(ht, hegel.Text().MaxSize(12))
+		link, _, ok := errorLink(target, state, "invalid_request", "")
+		if !ok {
+			ht.Fatalf("errorLink(%q) offered no link", target)
+		}
+		parsed, err := url.Parse(string(link))
+		if err != nil {
+			ht.Fatalf("errorLink(%q) = %q: %v", target, link, err)
+		}
+		query := parsed.Query()
+		if query.Get("error") != "invalid_request" || query.Get("state") != state {
+			ht.Fatalf("errorLink(%q) = %q, which does not carry the error and state %q", target, link, state)
+		}
+		before, _, _ := strings.Cut(target, "?")
+		if after, _, _ := strings.Cut(string(link), "?"); after != before {
+			ht.Fatalf("errorLink(%q) = %q, which goes somewhere else", target, link)
+		}
+
+		_, rest, _ := strings.Cut(target, ":")
+		twisted := hegel.Draw(ht, unsafe) + ":" + rest
+		if link, _, ok := errorLink(twisted, state, "invalid_request", ""); ok {
+			ht.Fatalf("errorLink(%q) = %q", twisted, link)
 		}
 	})
 }

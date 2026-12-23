@@ -38,6 +38,31 @@ func TestAllowedAddr(t *testing.T) {
 		{name: "ipv4 mapped private", addr: "::ffff:10.0.0.1"},
 		{name: "ipv4 mapped cgnat", addr: "::ffff:100.64.0.1"},
 		{name: "ipv4 mapped public", addr: "::ffff:93.184.216.34", want: true},
+		{name: "nat64 of loopback", addr: "64:ff9b::7f00:1"},
+		{name: "nat64 of a private address", addr: "64:ff9b::a00:1"},
+		{name: "local-use nat64", addr: "64:ff9b:1::a00:1"},
+		{name: "6to4 of a private address", addr: "2002:a00:1::1"},
+		{name: "teredo", addr: "2001:0:4136:e378:8000:63bf:3fff:fdd2"},
+		{name: "ipv4 compatible", addr: "::10.0.0.1"},
+		{name: "ipv4 translated", addr: "::ffff:0:10.0.0.1"},
+		{name: "site local", addr: "fec0::1"},
+		{name: "discard", addr: "100::1"},
+		{name: "ipv6 documentation", addr: "2001:db8::1"},
+		{name: "newer ipv6 documentation", addr: "3fff::1"},
+		{name: "ipv6 benchmarking", addr: "2001:2::1"},
+		{name: "orchid", addr: "2001:20::1"},
+		{name: "srv6", addr: "5f00::1"},
+		{name: "protocol assignments", addr: "192.0.0.8"},
+		{name: "test net one", addr: "192.0.2.1"},
+		{name: "6to4 relay anycast", addr: "192.88.99.1"},
+		{name: "ipv4 benchmarking", addr: "198.18.0.1"},
+		{name: "ipv4 benchmarking upper half", addr: "198.19.255.255"},
+		{name: "test net two", addr: "198.51.100.1"},
+		{name: "test net three", addr: "203.0.113.1"},
+		{name: "reserved", addr: "240.0.0.1"},
+		{name: "ipv4 mapped reserved", addr: "::ffff:240.0.0.1"},
+		{name: "just past benchmarking", addr: "198.20.0.1", want: true},
+		{name: "just past teredo", addr: "2001:1::1", want: true},
 		{name: "invalid", addr: ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -85,5 +110,8 @@ func TestClientFollowsNoRedirects(t *testing.T) {
 	}
 	if transport.Proxy != nil {
 		t.Error("transport uses a proxy")
+	}
+	if got := transport.MaxResponseHeaderBytes; got != maxResponseHeaderBytes {
+		t.Errorf("MaxResponseHeaderBytes = %d, want %d", got, maxResponseHeaderBytes)
 	}
 }
