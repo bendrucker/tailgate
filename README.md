@@ -1,6 +1,6 @@
 # tailgate
 
-> Inbound MCP gateway server that makes it simple to proxy multiple MCP servers from your [tailnet](https://tailscale.com/docs/concepts/tailnet), with OAuth required, accessible from anywhere on the public internet. Most commonly: the Claude and ChatGPT web/mobile apps.
+Inbound MCP gateway server that makes it simple to proxy multiple MCP servers from your [tailnet](https://tailscale.com/docs/concepts/tailnet), with OAuth required, accessible from anywhere on the public internet. Most commonly: the Claude and ChatGPT web/mobile apps.
 
 <p align="center">
   <a href="docs/architecture.md">
@@ -12,13 +12,15 @@
 
 Tailgate is in active development. I use it daily with Claude and am fixing bugs quickly. But individual versions may change significantly and release notes and documentation will be light.
 
-## Motivation
+## Use Case
 
-Claude on your phone or the web connects to MCP servers from Anthropic's cloud. If a server only runs on your laptop or your tailnet, Claude can't reach it. Putting it on the internet takes a public hostname, TLS, and OAuth, and most MCP servers leave all three to you.
+You have an MCP server running on a desktop machine, and you want to reach it from the Claude app on your phone. In reality, that means Anthropic's servers need to access your computer. Every Claude app, including mobile, [connects from Anthropic's cloud](https://support.claude.com/en/articles/11175166-get-started-with-custom-connectors-using-remote-mcp).
 
-Tailgate handles them in front of the servers you already have. It joins your tailnet as its own node and gets a public HTTPS hostname through [Tailscale Funnel](https://tailscale.com/docs/features/tailscale-funnel), so you don't need a domain or an open port. Each server gets its own path, like `/mcp/files`. If a server only speaks stdio, Tailgate runs it for you.
+IP allowlisting is useless here. [All Anthropic customers share the same addresses](https://platform.claude.com/docs/en/api/ip-addresses), and anybody can sign up for an account and point a Claude cloud session at your server. If you're going to expose an MCP server this way, you should be prepared to adopt a full zero trust posture.
 
-To connect Claude, you paste in a URL. Then you approve it with a passkey, from a device on your tailnet. Each approval covers one client and one server.
+That's what Tailgate is for. It joins your tailnet as its own node and gets a public HTTPS hostname through [Tailscale Funnel](https://tailscale.com/docs/features/tailscale-funnel), so you don't need a domain or an open port. Every MCP request needs an OAuth token, wherever it comes from. You approve each client with a passkey, from a device on your tailnet, and each approval covers one server.
+
+Anthropic also has [MCP tunnels](https://claude.com/docs/connectors/mcp-tunnels/overview), which go in the other direction. You run a tunnel client inside your network, and it dials out to Anthropic. That's certainly an option, but in the Claude app it's only available to Enterprise organizations. It's also a different philosophy. A tunnel keeps your server off the internet. Tailgate puts it on the internet and secures it.
 
 ## Setup
 
