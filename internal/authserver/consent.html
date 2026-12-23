@@ -55,6 +55,10 @@ button.revoke:hover{background:#fef2f2}
 .err{display:flex;align-items:center;justify-content:center;width:36px;height:36px;border-radius:50%;background:#fef3c7;color:#92400e;margin-bottom:.875rem}
 .err svg{width:18px;height:18px}
 p.detail{margin:.5rem 0 0;color:#374151;overflow-wrap:anywhere}
+p.back{margin:1.25rem 0 0}
+p.back a{display:block;font-weight:600;padding:.625rem 1rem;border-radius:9px;border:1px solid #d1d5db;color:var(--ink);text-align:center;text-decoration:none;overflow-wrap:anywhere}
+p.back a:hover{background:#f9fafb}
+p.back a:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
 </style>{{end}}
 
 {{define "brand"}}<p class="brand"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.6"><rect x="2" y="3" width="12" height="11" rx="2"/><path d="M5 14V8h6v6M2 6h12"/></svg>tailgate</p>{{end}}
@@ -107,6 +111,7 @@ p.detail{margin:.5rem 0 0;color:#374151;overflow-wrap:anywhere}
 <h1>{{.Title}}</h1>
 <p class="detail">{{.Detail}}</p>
 {{if .Technical}}<details><summary>Technical details</summary><p><code>{{.Technical}}</code></p></details>{{end}}
+{{if .Return}}<p class="back"><a href="{{.Return}}" rel="noreferrer">Return to {{.ReturnTo}}</a></p>{{end}}
 </main>
 </div>
 </body>

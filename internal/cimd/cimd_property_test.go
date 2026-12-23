@@ -119,6 +119,7 @@ func TestParseDocumentAcceptsOnlyUntwistedDocuments(t *testing.T) {
 			u.host = hegel.Draw(tc, nonASCIIHosts(u.host))
 			return u.String()
 		}),
+		hegel.FromRegex(`(?i:javascript|data|vbscript|file|blob|about):[a-z0-9/,.()]{0,12}`, true),
 	)
 	secrets := hegel.SampledFrom([]any{"s3cret", "", 0, false, nil, []string{}, map[string]string{}})
 	authMethods := hegel.SampledFrom([]string{"client_secret_basic", "client_secret_post", "client_secret_jwt", "private_key_jwt", "None"})

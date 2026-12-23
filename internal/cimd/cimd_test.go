@@ -110,6 +110,9 @@ func TestParseDocument(t *testing.T) {
 		{name: "relative redirect uri", body: `{"client_id":"https://claude.ai/oauth/client","redirect_uris":["/callback"]}`, reason: "must be absolute"},
 		{name: "redirect uri with fragment", body: `{"client_id":"https://claude.ai/oauth/client","redirect_uris":["https://claude.ai/cb#x"]}`, reason: "fragment"},
 		{name: "redirect uri host outside ASCII", body: `{"client_id":"https://claude.ai/oauth/client","redirect_uris":["https://b%C3%BCcher.example/cb"]}`, reason: "ASCII"},
+		{name: "javascript redirect uri", body: `{"client_id":"https://claude.ai/oauth/client","redirect_uris":["javascript:alert(1)//"]}`, reason: "javascript scheme"},
+		{name: "data redirect uri", body: `{"client_id":"https://claude.ai/oauth/client","redirect_uris":["DATA:text/html,x"]}`, reason: "data scheme"},
+		{name: "file redirect uri", body: `{"client_id":"https://claude.ai/oauth/client","redirect_uris":["file:///etc/passwd"]}`, reason: "file scheme"},
 		{name: "plain http redirect uri", body: `{"client_id":"https://claude.ai/oauth/client","redirect_uris":["http://claude.ai/cb"]}`, reason: "loopback"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

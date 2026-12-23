@@ -140,7 +140,9 @@ func parseDocument(clientID string, body []byte) (*Document, error) {
 }
 
 // validateRedirectURI applies what RFC 6749 section 3.1.2 requires of a
-// registered redirect URI: absolute, and free of a fragment.
+// registered redirect URI: absolute, and free of a fragment. tailgate puts
+// these URIs in a Location header and in a link, so a scheme that would run
+// or open something in the person's browser is refused as well.
 func validateRedirectURI(raw string) error {
 	parsed, err := url.Parse(raw)
 	if err != nil {
@@ -149,6 +151,8 @@ func validateRedirectURI(raw string) error {
 	switch {
 	case parsed.Scheme == "":
 		return errors.New("must be absolute")
+	case UnsafeRedirectScheme(parsed.Scheme):
+		return fmt.Errorf("the %s scheme is not allowed", parsed.Scheme)
 	case parsed.Fragment != "" || parsed.RawFragment != "" || strings.HasSuffix(raw, "#"):
 		return errors.New("must not carry a fragment")
 	case parsed.Scheme == "http" && !IsLoopbackHost(parsed.Hostname()):
@@ -172,6 +176,18 @@ func isASCII(host string) bool {
 		}
 	}
 	return true
+}
+
+// UnsafeRedirectScheme reports whether a redirect URI's scheme is one a
+// browser runs as script or resolves to content of its own rather than
+// handing to an app or a server. A native client's custom scheme is not
+// among them. The comparison ignores case, as URI schemes do.
+func UnsafeRedirectScheme(scheme string) bool {
+	switch strings.ToLower(scheme) {
+	case "javascript", "data", "vbscript", "file", "blob", "about":
+		return true
+	}
+	return false
 }
 
 // IsLoopbackHost reports whether host is one RFC 8252 section 7.3 treats as a
