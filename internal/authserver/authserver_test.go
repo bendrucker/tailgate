@@ -6,12 +6,14 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"html"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
 	"net/url"
 	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -21,6 +23,7 @@ import (
 	"github.com/google/go-cmp/cmp"
 	"tailscale.com/client/tailscale/apitype"
 	"tailscale.com/tailcfg"
+	"tailscale.com/tailcfg/peercap"
 
 	"github.com/bendrucker/tailgate/internal/auth"
 	"github.com/bendrucker/tailgate/internal/cimd"
@@ -329,6 +332,28 @@ func redirectQuery(t *testing.T, rec *httptest.ResponseRecorder, redirectURI str
 	return location.Query()
 }
 
+var backLink = regexp.MustCompile(`<p class="back"><a href="([^"]+)"`)
+
+// returnLink checks an error page links to redirectURI and returns the
+// link's query.
+func returnLink(t *testing.T, rec *httptest.ResponseRecorder, redirectURI string) url.Values {
+	t.Helper()
+	match := backLink.FindStringSubmatch(rec.Body.String())
+	if match == nil {
+		t.Fatalf("page carries no link back to the client:\n%s", rec.Body.String())
+	}
+	location, err := url.Parse(html.UnescapeString(match[1]))
+	if err != nil {
+		t.Fatalf("parse link %q: %v", match[1], err)
+	}
+	base := *location
+	base.RawQuery = ""
+	if base.String() != redirectURI {
+		t.Fatalf("link goes to %s, want %s", base.String(), redirectURI)
+	}
+	return location.Query()
+}
+
 func oauthError(t *testing.T, rec *httptest.ResponseRecorder) string {
 	t.Helper()
 	var body struct {
@@ -572,7 +597,11 @@ func TestAuthorizeRefusalsBeforeRedirect(t *testing.T) {
 	}
 }
 
-func TestAuthorizeRefusalsThroughRedirect(t *testing.T) {
+// A request that fails after its redirect URI validates, and before anyone
+// has seen a consent page, is answered with a page that links to the client
+// with the error. Redirecting there would send whoever opened the link to a
+// URI of the client's choosing with no one having agreed to anything.
+func TestAuthorizeRefusalsBeforeConsentLinkToTheClient(t *testing.T) {
 	for _, tc := range []struct {
 		name string
 		edit func(q url.Values)
@@ -624,10 +653,16 @@ func TestAuthorizeRefusalsThroughRedirect(t *testing.T) {
 			query := f.authorizeQuery()
 			tc.edit(query)
 			rec := f.get(AuthorizePath, query, true)
-			if rec.Code != http.StatusFound {
-				t.Fatalf("status = %d, want 302: %s", rec.Code, rec.Body.String())
+			if rec.Code != http.StatusBadRequest {
+				t.Fatalf("status = %d, want 400: %s", rec.Code, rec.Body.String())
 			}
-			location := redirectQuery(t, rec, callback)
+			if got := rec.Header().Get("Location"); got != "" {
+				t.Errorf("redirected to %q before anyone saw a consent page", got)
+			}
+			if requestField.MatchString(rec.Body.String()) {
+				t.Error("refusal page carries a request a person could approve")
+			}
+			location := returnLink(t, rec, callback)
 			if got := location.Get("error"); got != tc.want {
 				t.Errorf("error = %q, want %q (%s)", got, tc.want, location.Get("error_description"))
 			}
@@ -635,7 +670,54 @@ func TestAuthorizeRefusalsThroughRedirect(t *testing.T) {
 				t.Errorf("state = %q, want xyz", got)
 			}
 			if location.Get("code") != "" {
-				t.Error("an error redirect carries a code")
+				t.Error("an error link carries a code")
+			}
+		})
+	}
+}
+
+// A pending table full of other people's requests is reported the same way:
+// on a page, with the redirect left to the person.
+func TestAuthorizeRefusesWhenThePendingTableIsFull(t *testing.T) {
+	f := newFixture(t)
+	for i := range maxPending {
+		f.server.pending.put(pendingAuthorization{subject: "other-" + strconv.Itoa(i)})
+	}
+	rec := f.get(AuthorizePath, f.authorizeQuery(), true)
+	if rec.Code != http.StatusServiceUnavailable {
+		t.Fatalf("status = %d, want 503: %s", rec.Code, rec.Body.String())
+	}
+	if got := rec.Header().Get("Location"); got != "" {
+		t.Errorf("redirected to %q before anyone saw a consent page", got)
+	}
+	if got := returnLink(t, rec, callback).Get("error"); got != "temporarily_unavailable" {
+		t.Errorf("error = %q, want temporarily_unavailable", got)
+	}
+}
+
+func TestErrorLink(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		redirectURI string
+		want        string
+		to          string
+	}{
+		{name: "https", redirectURI: callback, want: callback + "?error=invalid_request&state=xyz", to: "client.example.com"},
+		{name: "registered query is kept", redirectURI: callback + "?app=1", want: callback + "?app=1&error=invalid_request&state=xyz", to: "client.example.com"},
+		{name: "loopback", redirectURI: "http://127.0.0.1:5000/cb", want: "http://127.0.0.1:5000/cb?error=invalid_request&state=xyz", to: "127.0.0.1:5000"},
+		{name: "custom app scheme", redirectURI: "com.example.app:/callback", want: "com.example.app:/callback?error=invalid_request&state=xyz", to: "the client"},
+		{name: "javascript", redirectURI: "javascript:alert(1)//"},
+		{name: "javascript in another case", redirectURI: "JavaScript:alert(1)//"},
+		{name: "data", redirectURI: "data:text/html,<script>alert(1)</script>"},
+		{name: "vbscript", redirectURI: "vbscript:msgbox(1)"},
+		{name: "file", redirectURI: "file:///etc/passwd"},
+		{name: "relative", redirectURI: "/callback"},
+		{name: "unparseable", redirectURI: "https://client.example.com/%zz"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			link, to, ok := errorLink(tc.redirectURI, "xyz", "invalid_request", "")
+			if string(link) != tc.want || to != tc.to || ok != (tc.want != "") {
+				t.Errorf("errorLink(%q) = %q, %q, %v, want %q, %q", tc.redirectURI, link, to, ok, tc.want, tc.to)
 			}
 		})
 	}
@@ -661,6 +743,21 @@ func TestAuthorizeRefusesUnidentifiedPeersBeforeFetching(t *testing.T) {
 			}},
 		},
 		{
+			name: "funnel relay by capability",
+			identify: &fakeIdentify{who: &apitype.WhoIsResponse{
+				Node:        &tailcfg.Node{Name: "ingress.example.ts.net."},
+				UserProfile: &tailcfg.UserProfile{ID: 7, LoginName: "relay@example.com"},
+				CapMap:      tailcfg.PeerCapMap{peercap.Ingress: nil},
+			}},
+		},
+		{
+			name: "funnel relay by node",
+			identify: &fakeIdentify{who: &apitype.WhoIsResponse{
+				Node:        &tailcfg.Node{Name: "ingress.example.ts.net.", UnsignedPeerAPIOnly: true},
+				UserProfile: &tailcfg.UserProfile{ID: 7, LoginName: "relay@example.com"},
+			}},
+		},
+		{
 			name:     "no user behind the node",
 			identify: &fakeIdentify{who: &apitype.WhoIsResponse{Node: &tailcfg.Node{}, UserProfile: &tailcfg.UserProfile{}}},
 		},
@@ -682,6 +779,103 @@ func TestAuthorizeRefusesUnidentifiedPeersBeforeFetching(t *testing.T) {
 				t.Errorf("fetched the client's metadata document %d times for an unidentified peer", got)
 			}
 		})
+	}
+}
+
+// Policy is asked before the client's metadata document is fetched, so a
+// tailnet member no rule lets reach the upstream cannot make tailgate fetch a
+// URL of their choosing.
+func TestConsentAsksPolicyBeforeFetching(t *testing.T) {
+	f := newFixture(t)
+	f.policy.deny(testUpstream)
+	query := f.authorizeQuery()
+	query.Set("client_id", f.clientID+"-uncached")
+
+	rec := f.get(AuthorizePath, query, true)
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("GET /authorize = %d, want 403: %s", rec.Code, rec.Body.String())
+	}
+	if rec.Header().Get("Location") != "" {
+		t.Errorf("redirected to %q before the redirect_uri was validated", rec.Header().Get("Location"))
+	}
+	if got := f.fetches.Load(); got != 0 {
+		t.Errorf("fetched the client's metadata document %d times for a person policy denies", got)
+	}
+}
+
+// A page that is not the browser's own navigation, such as a cross-site image
+// naming /authorize, is refused before the person is identified or anything
+// is fetched. A request with no fetch metadata is no such page.
+func TestAuthorizeRefusesRequestsThatAreNotNavigations(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		headers map[string]string
+		status  int
+	}{
+		{name: "no fetch metadata", status: http.StatusOK},
+		{name: "navigation", headers: map[string]string{"Sec-Fetch-Dest": "document", "Sec-Fetch-Mode": "navigate", "Sec-Fetch-Site": "cross-site"}, status: http.StatusOK},
+		{name: "image", headers: map[string]string{"Sec-Fetch-Dest": "image", "Sec-Fetch-Mode": "no-cors"}, status: http.StatusBadRequest},
+		{name: "fetch", headers: map[string]string{"Sec-Fetch-Dest": "empty", "Sec-Fetch-Mode": "cors"}, status: http.StatusBadRequest},
+		{name: "frame", headers: map[string]string{"Sec-Fetch-Dest": "iframe", "Sec-Fetch-Mode": "navigate"}, status: http.StatusBadRequest},
+		{name: "destination alone", headers: map[string]string{"Sec-Fetch-Dest": "script"}, status: http.StatusBadRequest},
+		{name: "mode alone", headers: map[string]string{"Sec-Fetch-Mode": "no-cors"}, status: http.StatusBadRequest},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFixture(t)
+			req := onTailnet(httptest.NewRequest(http.MethodGet, AuthorizePath+"?"+f.authorizeQuery().Encode(), nil))
+			for name, value := range tc.headers {
+				req.Header.Set(name, value)
+			}
+			rec := httptest.NewRecorder()
+			f.server.ServeHTTP(rec, req)
+			if rec.Code != tc.status {
+				t.Fatalf("status = %d, want %d: %s", rec.Code, tc.status, rec.Body.String())
+			}
+			if tc.status == http.StatusOK {
+				return
+			}
+			if got := f.identify.count(); got != 0 {
+				t.Errorf("identify called %d times", got)
+			}
+			if got := f.fetches.Load(); got != 0 {
+				t.Errorf("fetched the client's metadata document %d times", got)
+			}
+			if got := f.server.pending.len(); got != 0 {
+				t.Errorf("refusal left %d pending requests", got)
+			}
+		})
+	}
+}
+
+// One person opening consent pages without end, or a page doing it from
+// their browser, holds only their own share of the pending table: their
+// oldest page gives way to each new one, and everyone else is still served.
+func TestPendingRequestsAreBoundedPerPerson(t *testing.T) {
+	f := newFixture(t)
+	first := f.consent(t, f.authorizeQuery())
+	var last string
+	for range maxPending {
+		last = f.consent(t, f.authorizeQuery())
+	}
+	if got := f.server.pending.len(); got != maxPendingPerSubject {
+		t.Errorf("one person holds %d pending requests, want %d", got, maxPendingPerSubject)
+	}
+	if _, ok := f.server.pending.peek(first); ok {
+		t.Error("the person's oldest request outlived their cap")
+	}
+	if _, ok := f.server.pending.peek(last); !ok {
+		t.Error("the person's newest request was evicted")
+	}
+
+	f.identify.who = &apitype.WhoIsResponse{
+		Node:        &tailcfg.Node{Name: "desktop.example.ts.net."},
+		UserProfile: &tailcfg.UserProfile{ID: 999, LoginName: "them@example.com", DisplayName: "Them"},
+	}
+	if rec := f.get(AuthorizePath, f.authorizeQuery(), true); rec.Code != http.StatusOK {
+		t.Fatalf("a second person's GET /authorize = %d: %s", rec.Code, rec.Body.String())
+	}
+	if _, ok := f.server.pending.peek(last); !ok {
+		t.Error("a second person's request evicted the first person's")
 	}
 }
 
@@ -1308,6 +1502,11 @@ func TestResolveRedirectURI(t *testing.T) {
 		{name: "loopback path differs", requested: "http://127.0.0.1:61234/other"},
 		{name: "loopback host differs", requested: "http://localhost:61234/cb"},
 		{name: "loopback query differs", requested: "http://localhost:4000/cb?app=2"},
+		{name: "loopback with userinfo", requested: "http://user@127.0.0.1:61234/cb"},
+		{name: "loopback scheme case differs", requested: "HTTP://127.0.0.1:61234/cb"},
+		{name: "loopback path escape differs", requested: "http://127.0.0.1:61234/%63b"},
+		{name: "loopback empty query added", requested: "http://127.0.0.1:61234/cb?"},
+		{name: "loopback empty fragment added", requested: "http://127.0.0.1:61234/cb#"},
 		{name: "https port change", requested: "https://client.example.com:8443/callback"},
 		{name: "trailing slash", requested: callback + "/"},
 		{name: "case differs", requested: "https://client.example.com/Callback"},

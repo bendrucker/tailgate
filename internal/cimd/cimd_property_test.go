@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"unicode"
 
 	"github.com/google/go-cmp/cmp"
 	"hegel.dev/go/hegel"
@@ -52,6 +53,12 @@ func nonASCIIHosts(host string) hegel.Generator[string] {
 	})
 }
 
+// clientNames are names a document can claim and see shown unchanged: no
+// control or format characters, and no space to trim at either end.
+func clientNames() hegel.Generator[string] {
+	return hegel.Text().MinSize(1).MaxSize(20).ExcludeCategories([]string{"Cc", "Cf", "Cs", "Zs", "Zl", "Zp"})
+}
+
 func TestParseClientIDAcceptsOnlyUntwistedURLs(t *testing.T) {
 	twists := map[string]func(*hegel.T, *clientURL){
 		"scheme": func(ht *hegel.T, u *clientURL) {
@@ -72,6 +79,29 @@ func TestParseClientIDAcceptsOnlyUntwistedURLs(t *testing.T) {
 			at := hegel.Draw(ht, hegel.Integers(1, len(segments)))
 			dots := hegel.Draw(ht, hegel.SampledFrom([]string{".", ".."}))
 			u.path = strings.Join(slices.Insert(segments, at, dots), "/")
+		},
+		"escaped dot segment": func(ht *hegel.T, u *clientURL) {
+			segments := strings.Split(u.path, "/")
+			at := hegel.Draw(ht, hegel.Integers(1, len(segments)))
+			dots := hegel.Draw(ht, hegel.FromRegex(`(\.|%2[eE]){1,2}`, true))
+			u.path = strings.Join(slices.Insert(segments, at, dots), "/")
+		},
+		"dot segment behind an escaped slash": func(ht *hegel.T, u *clientURL) {
+			u.path += hegel.Draw(ht, hegel.FromRegex(`%2[fF]\.{1,2}(%2[fF][a-z]{0,4})?`, true))
+		},
+		"uppercase host": func(ht *hegel.T, u *clientURL) {
+			at := hegel.Draw(ht, hegel.Integers(0, len(u.host)-1))
+			upper := u.host[:at] + strings.ToUpper(u.host[at:at+1]) + u.host[at+1:]
+			if upper == u.host {
+				upper = "X" + u.host
+			}
+			u.host = upper
+		},
+		"port": func(ht *hegel.T, u *clientURL) {
+			u.port = ":" + hegel.Draw(ht, hegel.FromRegex(`|0[0-9]{0,4}|6553[6-9]|[1-9][0-9]{5,8}`, true))
+		},
+		"escaped control byte": func(ht *hegel.T, u *clientURL) {
+			u.path += hegel.Draw(ht, hegel.FromRegex(`%([01][0-9a-fA-F]|7[fF])`, true))
 		},
 		"fragment": func(ht *hegel.T, u *clientURL) {
 			u.fragment = hegel.Draw(ht, hegel.FromRegex(`#[a-z0-9/]{0,8}`, true))
@@ -119,6 +149,7 @@ func TestParseDocumentAcceptsOnlyUntwistedDocuments(t *testing.T) {
 			u.host = hegel.Draw(tc, nonASCIIHosts(u.host))
 			return u.String()
 		}),
+		hegel.FromRegex(`(?i:javascript|data|vbscript|file|blob|about):[a-z0-9/,.()]{0,12}`, true),
 	)
 	secrets := hegel.SampledFrom([]any{"s3cret", "", 0, false, nil, []string{}, map[string]string{}})
 	authMethods := hegel.SampledFrom([]string{"client_secret_basic", "client_secret_post", "client_secret_jwt", "private_key_jwt", "None"})
@@ -153,7 +184,7 @@ func TestParseDocumentAcceptsOnlyUntwistedDocuments(t *testing.T) {
 		clientID := hegel.Draw(ht, clientURLs()).String()
 		want := &Document{
 			ClientID:                clientID,
-			ClientName:              hegel.Draw(ht, hegel.Text().MinSize(1).MaxSize(20)),
+			ClientName:              hegel.Draw(ht, clientNames()),
 			RedirectURIs:            hegel.Draw(ht, hegel.Lists(redirects).MinSize(1).MaxSize(4)),
 			TokenEndpointAuthMethod: hegel.Draw(ht, hegel.SampledFrom([]string{"", "none"})),
 		}
@@ -182,6 +213,36 @@ func TestParseDocumentAcceptsOnlyUntwistedDocuments(t *testing.T) {
 		twists[twist](ht, doc)
 		if got, err := parseDocument(clientID, marshal(ht, doc)); got != nil || !errors.Is(err, ErrInvalidDocument) {
 			ht.Fatalf("%s: parseDocument(%v) = %+v, %v, want %v", twist, doc, got, err, ErrInvalidDocument)
+		}
+	})
+}
+
+func TestDisplayNameIsBoundedCleanAndIdempotent(t *testing.T) {
+	hostile := hegel.SampledFrom([]string{"\u202E", "\u202D", "\u2066", "\u2069", "\u200F", "\u061C", "\n", "\r", "\x00", "\x1b", "\x7f", "\u0085"})
+
+	hegel.Test(t, func(ht *hegel.T) {
+		name := hegel.Draw(ht, clientNames())
+		if got := displayName(name); got != name {
+			ht.Fatalf("displayName(%q) = %q", name, got)
+		}
+
+		at := hegel.Draw(ht, hegel.Integers(0, len([]rune(name))))
+		twist := hegel.Draw(ht, hostile)
+		twisted := string([]rune(name)[:at]) + twist + string([]rune(name)[at:])
+		if got := displayName(twisted); got != name {
+			ht.Fatalf("displayName(%q) = %q, want %q", twisted, got, name)
+		}
+
+		arbitrary := hegel.Draw(ht, hegel.Text().MaxSize(300))
+		got := displayName(arbitrary)
+		if n := len([]rune(got)); n > maxClientNameRunes {
+			ht.Fatalf("displayName(%q) is %d runes", arbitrary, n)
+		}
+		if strings.ContainsFunc(got, func(r rune) bool { return unicode.IsControl(r) || unicode.Is(unicode.Bidi_Control, r) }) {
+			ht.Fatalf("displayName(%q) = %q keeps a control character", arbitrary, got)
+		}
+		if again := displayName(got); again != got {
+			ht.Fatalf("displayName(%q) = %q, then %q", arbitrary, got, again)
 		}
 	})
 }

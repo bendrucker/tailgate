@@ -20,13 +20,16 @@ import (
 	"fmt"
 	"net/url"
 	"slices"
+	"strconv"
 	"strings"
+	"unicode"
 )
 
 var (
 	// ErrInvalidClientID means the client_id is not a usable metadata document
 	// URL. The rules are the draft's: https, a host, a path, and no userinfo,
-	// fragment, or dot segments.
+	// fragment, or dot segments. The host and port must also be written the
+	// one canonical way.
 	ErrInvalidClientID = errors.New("cimd: invalid client_id")
 	// ErrInvalidDocument means the document was fetched but does not describe
 	// the client that named it, or describes one this server cannot serve.
@@ -46,8 +49,9 @@ const maxDocumentBytes = 16 << 10
 type Document struct {
 	// ClientID is the document URL, which the document must repeat exactly.
 	ClientID string `json:"client_id"`
-	// ClientName is what the consent page shows. It falls back to the client
-	// ID's host when the document names none.
+	// ClientName is what the consent page shows, cut to a heading's length
+	// and stripped of characters that would disguise it. It falls back to
+	// the client ID's host when the document names none.
 	ClientName string `json:"client_name"`
 	ClientURI  string `json:"client_uri"`
 	// RedirectURIs are the only redirect targets the client may name on an
@@ -80,16 +84,37 @@ func ParseClientID(raw string) (*url.URL, error) {
 		return nil, fmt.Errorf("%w: fragment is not allowed", ErrInvalidClientID)
 	case parsed.Path == "" || parsed.Path == "/":
 		return nil, fmt.Errorf("%w: a path component is required", ErrInvalidClientID)
+	case parsed.Host != strings.ToLower(parsed.Host):
+		return nil, fmt.Errorf("%w: the host must be in lower case", ErrInvalidClientID)
+	case !validPort(parsed):
+		return nil, fmt.Errorf("%w: the port is not a port number", ErrInvalidClientID)
 	}
-	for segment := range strings.SplitSeq(parsed.EscapedPath(), "/") {
+	// The decoded path is what an origin that unescapes before routing sees,
+	// so a dot segment or a slash hidden behind an escape counts as one.
+	for segment := range strings.SplitSeq(parsed.Path, "/") {
 		if segment == "." || segment == ".." {
 			return nil, fmt.Errorf("%w: dot segments are not allowed", ErrInvalidClientID)
 		}
+	}
+	if strings.ContainsFunc(parsed.Path, unicode.IsControl) {
+		return nil, fmt.Errorf("%w: control characters are not allowed in the path", ErrInvalidClientID)
 	}
 	if parsed.String() != raw {
 		return nil, fmt.Errorf("%w: not in canonical form", ErrInvalidClientID)
 	}
 	return parsed, nil
+}
+
+// validPort reports whether u names no port or one a connection can be made
+// to, written the one way a number is. The client_id is the cache key and
+// the client's identity, so a host must not have several spellings: a bare
+// trailing colon and a zero-padded port would each be one more.
+func validPort(u *url.URL) bool {
+	if !strings.HasSuffix(u.Host, ":"+u.Port()) {
+		return true
+	}
+	port, err := strconv.Atoi(u.Port())
+	return err == nil && port >= 1 && port <= 65535 && strconv.Itoa(port) == u.Port()
 }
 
 // wireDocument is the document as decoded, with the fields whose presence
@@ -118,17 +143,18 @@ func parseDocument(clientID string, body []byte) (*Document, error) {
 	case wire.ClientSecret != nil || wire.ClientSecretExpiresAt != nil:
 		return nil, fmt.Errorf("%w: a metadata document cannot carry a client secret", ErrInvalidDocument)
 	case wire.TokenEndpointAuthMethods != nil && !slices.Contains(wire.TokenEndpointAuthMethods, "none"):
-		return nil, fmt.Errorf("%w: token_endpoint_auth_methods_supported %q does not include none", ErrInvalidDocument, wire.TokenEndpointAuthMethods)
+		return nil, fmt.Errorf("%w: token_endpoint_auth_methods_supported %s does not include none", ErrInvalidDocument, excerpt(fmt.Sprintf("%q", wire.TokenEndpointAuthMethods)))
 	case wire.TokenEndpointAuthMethods == nil && doc.TokenEndpointAuthMethod != "" && doc.TokenEndpointAuthMethod != "none":
-		return nil, fmt.Errorf("%w: token_endpoint_auth_method %q is not supported, only none", ErrInvalidDocument, doc.TokenEndpointAuthMethod)
+		return nil, fmt.Errorf("%w: token_endpoint_auth_method %q is not supported, only none", ErrInvalidDocument, excerpt(doc.TokenEndpointAuthMethod))
 	case len(doc.RedirectURIs) == 0:
 		return nil, fmt.Errorf("%w: redirect_uris is required", ErrInvalidDocument)
 	}
 	for _, redirect := range doc.RedirectURIs {
 		if err := validateRedirectURI(redirect); err != nil {
-			return nil, fmt.Errorf("%w: redirect_uri %q: %w", ErrInvalidDocument, redirect, err)
+			return nil, fmt.Errorf("%w: redirect_uri %q: %s", ErrInvalidDocument, excerpt(redirect), excerpt(err.Error()))
 		}
 	}
+	doc.ClientName = displayName(doc.ClientName)
 	if doc.ClientName == "" {
 		parsed, err := url.Parse(clientID)
 		if err != nil {
@@ -139,8 +165,46 @@ func parseDocument(clientID string, body []byte) (*Document, error) {
 	return &doc, nil
 }
 
+const (
+	// maxClientNameRunes bounds the name the consent page shows as its
+	// heading, so a document cannot push what the person is agreeing to off
+	// the screen.
+	maxClientNameRunes = 128
+	// maxExcerptBytes bounds what an error quotes from an origin's answer.
+	// The authorization server logs these errors, and an origin chooses the
+	// answer, so unbounded it chooses the size of the log line.
+	maxExcerptBytes = 128
+)
+
+// displayName is a client's name made fit to show: no control characters,
+// no bidirectional controls that would reorder the text around it, no space
+// at either end, and no longer than a heading.
+func displayName(name string) string {
+	name = strings.Map(func(r rune) rune {
+		if unicode.IsControl(r) || unicode.Is(unicode.Bidi_Control, r) {
+			return -1
+		}
+		return r
+	}, name)
+	name = strings.TrimSpace(name)
+	if runes := []rune(name); len(runes) > maxClientNameRunes {
+		name = strings.TrimSpace(string(runes[:maxClientNameRunes]))
+	}
+	return name
+}
+
+// excerpt cuts a value an origin sent to a length an error can quote.
+func excerpt(s string) string {
+	if len(s) <= maxExcerptBytes {
+		return s
+	}
+	return s[:maxExcerptBytes] + "..."
+}
+
 // validateRedirectURI applies what RFC 6749 section 3.1.2 requires of a
-// registered redirect URI: absolute, and free of a fragment.
+// registered redirect URI: absolute, and free of a fragment. tailgate puts
+// these URIs in a Location header and in a link, so a scheme that would run
+// or open something in the person's browser is refused as well.
 func validateRedirectURI(raw string) error {
 	parsed, err := url.Parse(raw)
 	if err != nil {
@@ -149,6 +213,8 @@ func validateRedirectURI(raw string) error {
 	switch {
 	case parsed.Scheme == "":
 		return errors.New("must be absolute")
+	case UnsafeRedirectScheme(parsed.Scheme):
+		return fmt.Errorf("the %s scheme is not allowed", parsed.Scheme)
 	case parsed.Fragment != "" || parsed.RawFragment != "" || strings.HasSuffix(raw, "#"):
 		return errors.New("must not carry a fragment")
 	case parsed.Scheme == "http" && !IsLoopbackHost(parsed.Hostname()):
@@ -172,6 +238,18 @@ func isASCII(host string) bool {
 		}
 	}
 	return true
+}
+
+// UnsafeRedirectScheme reports whether a redirect URI's scheme is one a
+// browser runs as script or resolves to content of its own rather than
+// handing to an app or a server. A native client's custom scheme is not
+// among them. The comparison ignores case, as URI schemes do.
+func UnsafeRedirectScheme(scheme string) bool {
+	switch strings.ToLower(scheme) {
+	case "javascript", "data", "vbscript", "file", "blob", "about":
+		return true
+	}
+	return false
 }
 
 // IsLoopbackHost reports whether host is one RFC 8252 section 7.3 treats as a
