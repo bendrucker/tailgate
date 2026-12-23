@@ -19,11 +19,15 @@ type table[T any] struct {
 
 	mu      sync.Mutex
 	entries map[string]tableEntry[T]
+	// stored counts every entry ever stored, which orders entries stored at
+	// the same instant.
+	stored uint64
 }
 
 type tableEntry[T any] struct {
 	value   T
 	expires time.Time
+	order   uint64
 }
 
 func newTable[T any](limit int, ttl time.Duration, now func() time.Time) *table[T] {
@@ -40,6 +44,43 @@ func (t *table[T]) put(value T) (string, bool) {
 	return handle, true
 }
 
+// putWithin is put for a table that also bounds how many live entries one
+// owner holds. mine picks out the owner's entries, and when limit of them are
+// already live the oldest gives way to the new one. The owner's own cap never
+// refuses them, so whoever fills their share, the person or a page driving
+// their browser, costs that person only their own stale entries and costs
+// nobody else anything. A table full of other owners' live entries still
+// reports false.
+func (t *table[T]) putWithin(value T, limit int, mine func(T) bool) (string, bool) {
+	handle := newHandle()
+	now := t.now()
+
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.sweep(now)
+	for {
+		var oldest string
+		held := 0
+		for key, entry := range t.entries {
+			if !mine(entry.value) {
+				continue
+			}
+			held++
+			if oldest == "" || entry.order < t.entries[oldest].order {
+				oldest = key
+			}
+		}
+		if held < limit {
+			break
+		}
+		delete(t.entries, oldest)
+	}
+	if !t.store(handle, value, now) {
+		return "", false
+	}
+	return handle, true
+}
+
 // set stores value under a handle the caller already holds, which is how a
 // redeemed code is remembered under the code itself.
 func (t *table[T]) set(handle string, value T) bool {
@@ -50,10 +91,16 @@ func (t *table[T]) set(handle string, value T) bool {
 	if len(t.entries) >= t.max {
 		t.sweep(now)
 	}
+	return t.store(handle, value, now)
+}
+
+// store runs under t.mu.
+func (t *table[T]) store(handle string, value T, now time.Time) bool {
 	if len(t.entries) >= t.max {
 		return false
 	}
-	t.entries[digest(handle)] = tableEntry[T]{value: value, expires: now.Add(t.ttl)}
+	t.stored++
+	t.entries[digest(handle)] = tableEntry[T]{value: value, expires: now.Add(t.ttl), order: t.stored}
 	return true
 }
 

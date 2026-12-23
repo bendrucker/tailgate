@@ -685,6 +685,103 @@ func TestAuthorizeRefusesUnidentifiedPeersBeforeFetching(t *testing.T) {
 	}
 }
 
+// Policy is asked before the client's metadata document is fetched, so a
+// tailnet member no rule lets reach the upstream cannot make tailgate fetch a
+// URL of their choosing.
+func TestConsentAsksPolicyBeforeFetching(t *testing.T) {
+	f := newFixture(t)
+	f.policy.deny(testUpstream)
+	query := f.authorizeQuery()
+	query.Set("client_id", f.clientID+"-uncached")
+
+	rec := f.get(AuthorizePath, query, true)
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("GET /authorize = %d, want 403: %s", rec.Code, rec.Body.String())
+	}
+	if rec.Header().Get("Location") != "" {
+		t.Errorf("redirected to %q before the redirect_uri was validated", rec.Header().Get("Location"))
+	}
+	if got := f.fetches.Load(); got != 0 {
+		t.Errorf("fetched the client's metadata document %d times for a person policy denies", got)
+	}
+}
+
+// A page that is not the browser's own navigation, such as a cross-site image
+// naming /authorize, is refused before the person is identified or anything
+// is fetched. A request with no fetch metadata is no such page.
+func TestAuthorizeRefusesRequestsThatAreNotNavigations(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		headers map[string]string
+		status  int
+	}{
+		{name: "no fetch metadata", status: http.StatusOK},
+		{name: "navigation", headers: map[string]string{"Sec-Fetch-Dest": "document", "Sec-Fetch-Mode": "navigate", "Sec-Fetch-Site": "cross-site"}, status: http.StatusOK},
+		{name: "image", headers: map[string]string{"Sec-Fetch-Dest": "image", "Sec-Fetch-Mode": "no-cors"}, status: http.StatusBadRequest},
+		{name: "fetch", headers: map[string]string{"Sec-Fetch-Dest": "empty", "Sec-Fetch-Mode": "cors"}, status: http.StatusBadRequest},
+		{name: "frame", headers: map[string]string{"Sec-Fetch-Dest": "iframe", "Sec-Fetch-Mode": "navigate"}, status: http.StatusBadRequest},
+		{name: "destination alone", headers: map[string]string{"Sec-Fetch-Dest": "script"}, status: http.StatusBadRequest},
+		{name: "mode alone", headers: map[string]string{"Sec-Fetch-Mode": "no-cors"}, status: http.StatusBadRequest},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFixture(t)
+			req := onTailnet(httptest.NewRequest(http.MethodGet, AuthorizePath+"?"+f.authorizeQuery().Encode(), nil))
+			for name, value := range tc.headers {
+				req.Header.Set(name, value)
+			}
+			rec := httptest.NewRecorder()
+			f.server.ServeHTTP(rec, req)
+			if rec.Code != tc.status {
+				t.Fatalf("status = %d, want %d: %s", rec.Code, tc.status, rec.Body.String())
+			}
+			if tc.status == http.StatusOK {
+				return
+			}
+			if got := f.identify.count(); got != 0 {
+				t.Errorf("identify called %d times", got)
+			}
+			if got := f.fetches.Load(); got != 0 {
+				t.Errorf("fetched the client's metadata document %d times", got)
+			}
+			if got := f.server.pending.len(); got != 0 {
+				t.Errorf("refusal left %d pending requests", got)
+			}
+		})
+	}
+}
+
+// One person opening consent pages without end, or a page doing it from
+// their browser, holds only their own share of the pending table: their
+// oldest page gives way to each new one, and everyone else is still served.
+func TestPendingRequestsAreBoundedPerPerson(t *testing.T) {
+	f := newFixture(t)
+	first := f.consent(t, f.authorizeQuery())
+	var last string
+	for range maxPending {
+		last = f.consent(t, f.authorizeQuery())
+	}
+	if got := f.server.pending.len(); got != maxPendingPerSubject {
+		t.Errorf("one person holds %d pending requests, want %d", got, maxPendingPerSubject)
+	}
+	if _, ok := f.server.pending.peek(first); ok {
+		t.Error("the person's oldest request outlived their cap")
+	}
+	if _, ok := f.server.pending.peek(last); !ok {
+		t.Error("the person's newest request was evicted")
+	}
+
+	f.identify.who = &apitype.WhoIsResponse{
+		Node:        &tailcfg.Node{Name: "desktop.example.ts.net."},
+		UserProfile: &tailcfg.UserProfile{ID: 999, LoginName: "them@example.com", DisplayName: "Them"},
+	}
+	if rec := f.get(AuthorizePath, f.authorizeQuery(), true); rec.Code != http.StatusOK {
+		t.Fatalf("a second person's GET /authorize = %d: %s", rec.Code, rec.Body.String())
+	}
+	if _, ok := f.server.pending.peek(last); !ok {
+		t.Error("a second person's request evicted the first person's")
+	}
+}
+
 func TestAuthorizeDefaultsAndLoopback(t *testing.T) {
 	f := newFixture(t)
 	query := f.authorizeQuery()
