@@ -141,6 +141,10 @@ func New(target *url.URL, logger *slog.Logger, options ...Option) *Transport {
 			}
 			return nil
 		},
+		// A stream cut after its headers went out is reported here and nowhere
+		// else, and unset it goes to the standard logger, past the configured
+		// level and format.
+		ErrorLog: slog.NewLogLogger(logger.Handler(), slog.LevelDebug),
 		ErrorHandler: func(w http.ResponseWriter, r *http.Request, err error) {
 			cause := context.Cause(r.Context())
 			switch {

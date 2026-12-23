@@ -148,6 +148,7 @@ The OAuth endpoints answer in OAuth's grammar, since no client probes them for a
 
 - Token tables key on HMAC-SHA256 digests, and code and pending-authorization tables on SHA-256 digests.
 - Every authorization decision is logged, denials at warn so a warn-filtered operator still sees them. Each grant logs its client, subject, and resource. Claims, codes, and tokens are never logged.
+- Every decision, and every request line the router writes before one (discovery, authorization server, site, and unrouted paths), carries `client_addr`: the public client's address over Funnel, the tailnet peer's otherwise, and an empty string when it could not be recovered. Those request lines repeat the method and path cut to 32 and 256 bytes, so the size of a line does not grow with the request.
 - `WWW-Authenticate` values are reduced to printable ASCII with quotes and backslashes escaped, blocking header splitting.
 - Authorization-server forms cap at 64 KiB, and `/authorize` and `/token` answer `Cache-Control: no-store`.
 - `debug` logs header names. `trace` logs values, but `Authorization`, `Proxy-Authorization`, and `Cookie` show only a scheme or cookie name and a 12-digit SHA-256 fingerprint. Any other header is logged as sent, so a secret in a custom header shows at trace.

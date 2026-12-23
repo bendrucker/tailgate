@@ -2,12 +2,15 @@ package stdiotransport
 
 import (
 	"bufio"
+	"encoding/json"
 	"errors"
 	"io"
 	"log/slog"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/google/go-cmp/cmp"
 )
 
 func testLogger() *slog.Logger {
@@ -87,22 +90,44 @@ func TestScanMessages(t *testing.T) {
 	}
 }
 
-// TestLogLinesDrainsPastTheFramingLimit covers the child that floods its
-// stderr. Nothing further can be framed as a line, but the child goes on
-// writing, and a pipe no one reads stops it on its next write with the session
-// otherwise healthy. Reading the rest away costs the diagnostics and keeps the
-// child running.
-func TestLogLinesDrainsPastTheFramingLimit(t *testing.T) {
-	stderr := strings.NewReader(strings.Repeat("x", maxLineBytes+1) + "\nand more\n")
+// TestLogLinesBoundsALoggedLine covers the child that floods its stderr. What
+// it writes there is its own choice and sometimes its caller's, so a line
+// reaches the log cut to a size someone would read. The remainder is still
+// read away: a pipe no one drains stops the child on its next write with the
+// session otherwise healthy.
+func TestLogLinesBoundsALoggedLine(t *testing.T) {
+	long := strings.Repeat("x", maxLineBytes+1)
+	exact := strings.Repeat("y", maxStderrLineBytes)
+	stderr := strings.NewReader("first\r\n" + long + "\n\n" + exact + "\nand more\nunterminated")
 	logs := &syncBuffer{}
 
-	logLines(stderr, slog.New(slog.NewJSONHandler(logs, nil)))
+	logLines(stderr, slog.New(slog.NewJSONHandler(logs, &slog.HandlerOptions{Level: slog.LevelDebug})))
 
 	if stderr.Len() != 0 {
 		t.Errorf("logLines left %d bytes for the child to block on", stderr.Len())
 	}
-	if !strings.Contains(logs.String(), "stdio child stderr ended in error") {
-		t.Errorf("expected the framing failure to be logged, got %q", logs.String())
+	type record struct {
+		Line      string `json:"line"`
+		Truncated bool   `json:"truncated"`
+	}
+	var got []record
+	for line := range strings.Lines(logs.String()) {
+		var r record
+		if err := json.Unmarshal([]byte(line), &r); err != nil {
+			t.Fatalf("decode log record %q: %v", line, err)
+		}
+		got = append(got, r)
+	}
+	want := []record{
+		{Line: "first"},
+		{Line: long[:maxStderrLineBytes], Truncated: true},
+		{Line: ""},
+		{Line: exact},
+		{Line: "and more"},
+		{Line: "unterminated"},
+	}
+	if diff := cmp.Diff(want, got); diff != "" {
+		t.Errorf("logged stderr lines (-want +got):\n%s", diff)
 	}
 }
 

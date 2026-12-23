@@ -2,6 +2,7 @@ package stdiotransport
 
 import (
 	"bufio"
+	"bytes"
 	"errors"
 	"fmt"
 	"io"
@@ -24,6 +25,11 @@ const DefaultShutdownGrace = 2 * time.Second
 // line ends the child's session, keeping an unbounded line from growing
 // tailgate's heap.
 const maxLineBytes = 4 << 20
+
+// maxStderrLineBytes bounds how much of one stderr line reaches the log. The
+// child chooses what it writes there, and at times so does whoever is calling
+// it, so a line is a diagnostic to read rather than a payload to keep.
+const maxStderrLineBytes = 4 << 10
 
 // errStdinBlocked reports a child that is alive but has stopped reading its
 // stdin, so the pipe buffer filled and the write hit its deadline. It ends the
@@ -182,19 +188,32 @@ func scanMessages(stdout io.Reader, out chan<- []byte) error {
 	return scanner.Err()
 }
 
+// logLines logs the child's stderr a line at a time, keeping the first
+// maxStderrLineBytes of each. The rest of a longer line is read and dropped: a
+// pipe no one drains stops the child on its next write with the session
+// otherwise healthy.
 func logLines(stderr io.Reader, logger *slog.Logger) {
-	scanner := bufio.NewScanner(stderr)
-	scanner.Buffer(make([]byte, 0, 4<<10), maxLineBytes)
-	for scanner.Scan() {
-		logger.Debug("stdio child stderr", "line", scanner.Text())
-	}
-	if err := scanner.Err(); err != nil {
-		// Past maxLineBytes nothing further can be framed as a line, but the
-		// child goes on writing, and a pipe no one drains stops it on its next
-		// write with the session otherwise healthy. Reading the rest away costs
-		// the diagnostics and keeps the child running.
-		logger.Warn("stdio child stderr ended in error", "err", err)
-		_, _ = io.Copy(io.Discard, stderr)
+	reader := bufio.NewReaderSize(stderr, maxStderrLineBytes)
+	for {
+		chunk, err := reader.ReadSlice('\n')
+		// ReadSlice lends its buffer until the next read, so the line is
+		// copied out before the remainder is read away.
+		line := string(bytes.TrimRight(chunk, "\r\n"))
+		truncated := false
+		for errors.Is(err, bufio.ErrBufferFull) {
+			var rest []byte
+			rest, err = reader.ReadSlice('\n')
+			truncated = truncated || len(bytes.TrimRight(rest, "\r\n")) > 0
+		}
+		switch {
+		case truncated:
+			logger.Debug("stdio child stderr", "line", line, "truncated", true)
+		case err == nil || line != "":
+			logger.Debug("stdio child stderr", "line", line)
+		}
+		if err != nil {
+			return
+		}
 	}
 }
 
