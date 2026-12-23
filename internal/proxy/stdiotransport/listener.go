@@ -35,10 +35,11 @@ type listener struct {
 // exchange timeout and holds its child off the idle sweep for as long as it
 // stays open, so it needs a bound of its own.
 //
-// The registry is the count, which is what makes the bound hold on every way a
-// stream can end: a listener is deleted from it by the caller's handler
-// returning, by the child's output ending, and by the stream falling behind,
-// so a slot is free as soon as nothing can be delivered to it.
+// The registry is the count, and a stream stays in it until the handler
+// serving it returns. One closed here for falling behind, or because the
+// child's output ended, can be delivered nothing further, but its handler may
+// still be writing to a client that has stopped reading, and a slot freed
+// before then would let that client hold more handlers than the bound allows.
 func (s *session) listen(limit int) (*listener, func(), error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -64,27 +65,27 @@ func (s *session) unlisten(l *listener) {
 //
 // It runs on the child's reader goroutine, which must never block: a stalled
 // reader stops correlating every other caller's responses. A stream whose
-// reader has fallen a full buffer behind is therefore closed and dropped, and
-// its client reopens.
+// reader has fallen a full buffer behind is therefore closed, and its client
+// reopens.
 func (s *session) broadcast(line []byte) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if len(s.listeners) == 0 {
-		s.logger.Debug("dropping notification with no open subscription stream")
-		return
-	}
+	delivered := false
 	for l := range s.listeners {
 		if l.closed {
 			continue
 		}
+		delivered = true
 		select {
 		case l.notifications <- line:
 		default:
 			s.logger.Warn("subscription stream fell behind, closing it")
 			l.overflowed = true
-			delete(s.listeners, l)
 			s.closeLocked(l)
 		}
+	}
+	if !delivered {
+		s.logger.Debug("dropping notification with no open subscription stream")
 	}
 }
 
@@ -94,7 +95,6 @@ func (s *session) closeAllListeners() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for l := range s.listeners {
-		delete(s.listeners, l)
 		s.closeLocked(l)
 	}
 }

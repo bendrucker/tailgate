@@ -181,7 +181,7 @@ func TestDrainNotifications(t *testing.T) {
 			}
 
 			recorder := httptest.NewRecorder()
-			open := drainNotifications(newEventStream(recorder), l)
+			open := drainNotifications(openEventStream(t, recorder), l)
 
 			if open != tc.open {
 				t.Errorf("drainNotifications = %v, want %v", open, tc.open)
