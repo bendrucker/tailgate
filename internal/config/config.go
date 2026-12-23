@@ -179,7 +179,8 @@ var MatchClaims = []string{"name", "client_id", "aud"}
 
 // Match is a single allow condition. An identity matches when every non-empty
 // field equals the corresponding claim on the token: sub is the tailnet user's
-// decimal ID, email the login name, and Claim names any of MatchClaims.
+// decimal ID, email the login name, and Claim names any of MatchClaims. A
+// match must name a sub or an email, and Claim only narrows it.
 type Match struct {
 	Subject string            `json:"sub,omitempty"`
 	Email   string            `json:"email,omitempty"`
@@ -198,6 +199,14 @@ func (m *Match) empty() bool {
 		}
 	}
 	return true
+}
+
+// namesPerson reports whether the match says who it allows. Without a sub or
+// an email it holds for whoever the claims fit, and none of them picks out a
+// person: aud is true of every token for the upstream, client_id of everyone
+// who approves that client, and name is a display name its owner can edit.
+func (m *Match) namesPerson() bool {
+	return m.Subject != "" || m.Email != ""
 }
 
 // unevaluable reports a claim condition authorization cannot evaluate. An
@@ -291,16 +300,19 @@ func (d *document) parse() (*Config, error) {
 		cfg.Upstreams = append(cfg.Upstreams, parsed)
 	}
 
-	for _, r := range d.Policy {
+	for i, r := range d.Policy {
 		if !names[r.Upstream] {
 			return nil, fmt.Errorf("config: policy references unknown upstream %q", r.Upstream)
 		}
 		if len(r.Allow) == 0 {
 			return nil, fmt.Errorf("config: policy for %q has no allow conditions", r.Upstream)
 		}
-		for _, m := range r.Allow {
+		for j, m := range r.Allow {
 			if m.empty() {
 				return nil, fmt.Errorf("config: policy for %q has an empty allow condition, which would match every identity", r.Upstream)
+			}
+			if !m.namesPerson() {
+				return nil, fmt.Errorf("config: policy[%d].allow[%d] for %q names no person, so it would match every tailnet member its claims fit: an allow condition must name a sub or an email", i, j, r.Upstream)
 			}
 			if why, ok := m.unevaluable(); ok {
 				return nil, fmt.Errorf("config: policy for %q has %s, which no identity can match", r.Upstream, why)
