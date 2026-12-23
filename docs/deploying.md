@@ -10,13 +10,16 @@ version = "latest"
 asset_pattern = "tailgate-darwin-arm64"
 ```
 
-mise verifies the artifact attestation by default (`github.github_attestations`), which proves the repository but not the workflow. To require the release workflow:
+mise verifies the artifact attestation by default (`github.github_attestations`), which proves the repository but neither the workflow nor the ref it ran on. To require the release workflow at the tag you installed:
 
 ```sh
 gh attestation verify "$(mise which tailgate)" \
   --repo bendrucker/tailgate \
-  --signer-workflow bendrucker/tailgate/.github/workflows/release.yml
+  --signer-workflow bendrucker/tailgate/.github/workflows/release.yml \
+  --source-ref refs/tags/<tag>
 ```
+
+`--signer-workflow` checks the workflow file's path. The file that ran is the copy in the tagged commit, so `--source-ref` is what ties the binary to a tag whose source you can read. A tag can be moved. `--source-digest <commit SHA>` names the commit itself.
 
 The designated requirement, which keychain ACLs and socket servers check, names the certificate, so every release signed with it passes:
 
@@ -54,7 +57,7 @@ xattr -d com.apple.quarantine tailgate-darwin-arm64
 
 The signing key lives only in the `release` environment's secrets. Setup is one-time and attended.
 
-1. Create the environment and restrict it to `v*` tags, so only a release run can read its secrets:
+1. Create the environment and restrict it to `v*` tags:
 
    ```sh
    gh api -X PUT repos/bendrucker/tailgate/environments/release \
@@ -63,6 +66,8 @@ The signing key lives only in the `release` environment's secrets. Setup is one-
    gh api -X POST repos/bendrucker/tailgate/environments/release/deployment-branch-policies \
      -f name='v*' -f type=tag
    ```
+
+   The restriction is on the ref's name alone. Any workflow run on a `v*` tag passes it, and the workflow that runs is the copy in the tagged commit, so whoever can push a `v*` tag can read the secrets. The [repository settings](#release-repository-settings) decide who that is.
 
 2. Generate the certificate and upload it without printing any secret. This needs Homebrew's OpenSSL, since `security import` accepts only legacy PKCS#12 encryption and the system LibreSSL lacks `-legacy`.
 
@@ -91,6 +96,42 @@ The signing key lives only in the `release` environment's secrets. Setup is one-
 3. Run the release workflow on a tag. It refuses a p12 that doesn't match the public `SIGNING_CERT_SHA1`, then checks the signed binary's designated requirement names it.
 
 Replacing the certificate changes the designated requirement, and every keychain ACL that trusted the old one stops trusting new releases. The token key then falls back to in-memory grants until the old item is deleted, after which every client consents again.
+
+### Release Repository Settings
+
+The signing key is as safe as `v*` tags are hard to push. The release depends on three settings:
+
+| Setting | Requirement | Without it |
+| --- | --- | --- |
+| Tag ruleset | creating, updating, and deleting `v*` tags is restricted to the maintainer | anyone with write access, or an app token with it, tags a commit whose `release.yml` prints the key |
+| `release` environment | a required reviewer | a pushed tag signs with nobody watching |
+| Immutable releases | enabled | a published asset or its tag can be replaced |
+
+The workflow adds two checks of its own. It fails a tag whose commit is not on `main`, and it never replaces an asset a release already holds. Both live in the workflow file, which a tag on another commit carries in whatever form its author chose, so they catch a mistake. Only the settings stop an attacker.
+
+### If the Signing Key Is Compromised
+
+The certificate is self-signed, so nothing revokes it. Whoever holds the key can sign a binary that satisfies the designated requirement for as long as anything trusts that requirement. Such a binary reads the [token key](#the-token-key) when run as tailgate's user and passes a Unix-socket server's peer check.
+
+The maintainer:
+
+1. Deletes `SIGNING_P12_BASE64` and `SIGNING_P12_PASSWORD` from the `release` environment.
+2. Finds how the key left: the environment's deployment history lists every run that could read it.
+3. Generates a new certificate as in [Release Signing Setup](#release-signing-setup) and publishes a release signed with it.
+4. Publishes a security advisory naming both SHA-1 fingerprints and the last release known to be genuine.
+
+An operator stops trusting the old requirement everywhere it is written down:
+
+1. Install the release signed with the new certificate, verifying its attestation with `--source-ref`.
+2. Delete the token key's keychain item. The new binary creates its own, and every client consents again and every passkey re-enrolls.
+
+   ```sh
+   security delete-generic-password -s dev.bendrucker.tailgate -a <state_dir>
+   ```
+
+   Under a root LaunchDaemon, run it with `sudo` and append `/Library/Keychains/System.keychain`.
+3. Replace the requirement in every [Unix-socket server](#unix-socket-upstreams) that checks tailgate's signature.
+4. If a binary you can't attest ran on the host, treat the host as compromised: [rotate the node key](#node-key-rotation) and every credential in the config.
 
 ## Unix-Socket Upstreams
 
@@ -123,6 +164,10 @@ The node key, in `state_dir`, is the longest-lived credential: after the first j
 
 Prefer untagged with a scheduled [rejoin](#node-key-rotation). Tag when a rejoin is impractical, or a shared tailnet needs the identity more than the bound, and grant the tag in your tailnet policy so the control server lets the node adopt it.
 
+The lifetime is one side of the choice. An untagged node is you on the tailnet: whoever reads its node key reaches whatever the tailnet policy lets you reach. tailgate itself opens no connection to a tailnet peer, so a tagged node whose tag the policy grants nothing outbound is the tighter option, at the cost of the unbounded key.
+
+The tailnet policy also decides who can reach the node's port, and so the consent page and `/grants`. That includes the users of another tailnet the node is shared with. tailgate's own `policy` then decides which of them can approve a client for an upstream.
+
 ## Running as a Service
 
 tailgate refuses to start if the config file or `state_dir` is readable by anyone but its owner.
@@ -132,7 +177,15 @@ tailgate refuses to start if the config file or `state_dir` is readable by anyon
 | config file | `600` | every stdio upstream's credentials in `env` |
 | `state_dir` | `700` | the node key, the TLS private key, and `tokens.json` |
 
-`tsnet` creates a missing `state_dir` at `0700` but leaves an existing one as it is. Set `TS_AUTHKEY` for the first start so the node joins unattended; later starts reuse the node key. launchd sketch:
+`tsnet` creates a missing `state_dir` at `0700` but leaves an existing one as it is.
+
+Run tailgate as a user that exists for it and owns both paths. The process faces the internet, and a stdio child without a `uid` runs as the same user. The exception is a stdio upstream with a [`uid` and `gid`](security.md#auth-before-spawn): changing a child's uid takes privilege, so that tailgate runs as root. Give every stdio upstream a `uid` there, since one without runs as root too.
+
+tailgate logs to stderr. launchd discards it unless the job names a `StandardErrorPath`, and with it the line saying the [token key](#the-token-key) was unavailable. The log names every caller and client, so create the file owner-only. systemd keeps stderr in the journal.
+
+[The Token Key](#the-token-key) covers a LaunchAgent and a root LaunchDaemon. Under any other arrangement, look for `token key unavailable` in the first start's log.
+
+Set `TS_AUTHKEY` for the first start so the node joins unattended. Later starts reuse the node key. launchd sketch, as a LaunchDaemon:
 
 ```xml
 <dict>
@@ -143,6 +196,10 @@ tailgate refuses to start if the config file or `state_dir` is readable by anyon
     <string>-config</string>
     <string>/etc/tailgate.hujson</string>
   </array>
+  <key>UserName</key><string>_tailgate</string>
+  <!-- 077: a plist integer is decimal. -->
+  <key>Umask</key><integer>63</integer>
+  <key>StandardErrorPath</key><string>/var/log/tailgate.log</string>
   <key>EnvironmentVariables</key>
   <dict>
     <key>TS_AUTHKEY</key><string>tskey-auth-...</string>
@@ -159,10 +216,17 @@ systemd:
 [Service]
 ExecStart=/usr/local/bin/tailgate -config /etc/tailgate.hujson
 ExecReload=/bin/kill -HUP $MAINPID
-Environment=TS_AUTHKEY=tskey-auth-...
+User=tailgate
+UMask=0077
+EnvironmentFile=-/etc/tailgate.env
 Restart=always
 TimeoutStopSec=60
 ```
+
+A LaunchDaemon plist and a unit file are normally world-readable, and an auth key written in one is too. Either way of handling that works:
+
+- Mint a single-use key with a short expiry and delete it from the plist once the node has joined. The node key in `state_dir` carries every later start.
+- Keep the key out of the readable file. A plist can be `0600` and owned by root. A unit reads `TS_AUTHKEY=tskey-auth-...` from an `EnvironmentFile` that is `0600` and owned by root, and the leading `-` lets the unit start once the file is gone.
 
 On `SIGINT` or `SIGTERM`, tailgate drains in-flight requests and SSE streams for up to 30 seconds, then waits up to 10 more for connections that never reached a transport. Keep the supervisor's kill timeout above 40 seconds.
 
@@ -233,6 +297,8 @@ There is no registration or client secret: a client identifies itself with a [Cl
 | `claim.aud` | the upstream's canonical URI |
 
 Any other claim, or an empty value, refuses the config.
+
+Name `sub` or `email` in every rule, and use the claims only to narrow it. A rule made of `claim.aud` alone matches everyone who can reach the consent page, and one made of `claim.client_id` alone matches everyone who uses that client. `claim.name` identifies nobody: a display name is not unique, and a person can usually edit their own.
 
 ## Getting a Token
 

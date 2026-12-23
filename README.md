@@ -83,7 +83,7 @@ tailgate reads a [HuJSON](https://github.com/tailscale/hujson) file, the same fo
       "name": "files",
       "transport": "stdio",
       "command": "npx",
-      "args": ["-y", "@modelcontextprotocol/server-filesystem", "/srv/shared"],
+      "args": ["-y", "@modelcontextprotocol/server-filesystem@2.5.0", "/srv/shared"],
       "max_children": 4,
       "idle_timeout": "5m",
     },
@@ -101,6 +101,7 @@ tailgate reads a [HuJSON](https://github.com/tailscale/hujson) file, the same fo
 | `upstreams[].name` | The path segment and the OAuth audience, so a token minted for `/mcp/github` can't be replayed against `/mcp/files` |
 | `upstreams[].socket` | Dials an HTTP upstream over that Unix-domain socket. `url` then supplies only the request path and `Host` header. See [Unix-Socket Upstreams](docs/deploying.md#unix-socket-upstreams) |
 | `upstreams[].forward_identity` | Sends an HTTP upstream the caller's subject, email, and client ID in `X-Tailgate-` headers. See [Credential Stripping](docs/security.md#credential-stripping) |
+| `upstreams[].uid`, `upstreams[].gid` | Run a stdio upstream's children as that user and group. Set both, and run tailgate with the privilege to change uid. See [Auth Before Spawn](docs/security.md#auth-before-spawn) |
 | `policy` | Allow-only. An upstream with no rule is reachable by nobody. See [Connecting Clients](docs/deploying.md#connecting-clients) |
 
 The struct in [`internal/config/config.go`](internal/config/config.go) is the schema for everything else.
