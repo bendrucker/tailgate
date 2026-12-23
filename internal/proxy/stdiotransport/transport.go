@@ -5,7 +5,8 @@
 // of the HTTP protocol: it correlates JSON-RPC ids across the child's
 // newline-delimited stream and reaps children that go idle. Because a request
 // here spawns a process, the caps and lifecycles live per identity: one caller
-// cannot exhaust the host for others.
+// cannot exhaust the host for others. A second cap across identities bounds
+// what the upstream costs the host in all.
 //
 // # The child
 //
@@ -82,6 +83,9 @@ import (
 const (
 	// DefaultMaxSessions caps live sessions per identity per upstream.
 	DefaultMaxSessions = 4
+	// DefaultMaxTotalChildren caps live children per upstream across every
+	// identity.
+	DefaultMaxTotalChildren = 64
 	// DefaultIdleTimeout reaps a session whose caller has gone away without
 	// sending DELETE.
 	DefaultIdleTimeout = 5 * time.Minute
@@ -124,8 +128,14 @@ var (
 const (
 	ReasonSessionBound = "session bound to a different identity"
 	ReasonSessionCap   = "session cap exceeded"
+	ReasonUpstreamCap  = "upstream child cap exceeded"
 	ReasonUnauthorized = "request carries no authorized identity"
 )
+
+// errUpstreamFull refuses a child the upstream has no room for, whoever asks.
+// It is the same retryable refusal as the caller's own cap, told apart so the
+// audit log says whose limit was reached.
+var errUpstreamFull = fmt.Errorf("%w: upstream is at its child cap", proxy.ErrCapExceeded)
 
 // Options configures a stdio Transport. Only Command is required.
 type Options struct {
@@ -154,6 +164,14 @@ type Options struct {
 	// not a child: the subscription streams a single child will carry at once,
 	// which cost no process but hold one open for as long as they last.
 	MaxSessions int
+	// MaxTotalChildren caps live children on this upstream across every
+	// identity, which is the config's max_total_children. The per-identity cap
+	// bounds what one caller costs the host and this bounds what all of them
+	// do: without it the ceiling is the number of identities policy admits
+	// times MaxSessions. At this cap a caller may still evict an idle child of
+	// its own, but never another identity's, so a late caller is refused until
+	// someone's child exits or is reaped. It is never less than MaxSessions.
+	MaxTotalChildren int
 	// IdleTimeout terminates a session no request has touched for this long.
 	IdleTimeout time.Duration
 	// RequestTimeout bounds the wait for a child's response to one request.
@@ -192,6 +210,11 @@ func (o Options) withDefaults() Options {
 	if o.MaxSessions <= 0 {
 		o.MaxSessions = DefaultMaxSessions
 	}
+	if o.MaxTotalChildren <= 0 {
+		o.MaxTotalChildren = DefaultMaxTotalChildren
+	}
+	// One caller is always able to reach its own cap on an idle upstream.
+	o.MaxTotalChildren = max(o.MaxTotalChildren, o.MaxSessions)
 	if o.IdleTimeout <= 0 {
 		o.IdleTimeout = DefaultIdleTimeout
 	}
@@ -231,6 +254,9 @@ type Transport struct {
 	// no session, which is every request under a stateless revision.
 	stateless   map[string]*statelessChild
 	perIdentity map[string]int
+	// children counts the cap slots held across every identity, which is the
+	// sum of perIdentity and so is taken and released with it.
+	children int
 }
 
 // New returns a Transport that spawns opts.Command per MCP session.
@@ -461,9 +487,7 @@ func (t *Transport) serveInitialize(ctx context.Context, w http.ResponseWriter, 
 
 	s, err := t.newSession(ctx, identity)
 	if err != nil {
-		if errors.Is(err, proxy.ErrCapExceeded) {
-			t.audit.Deny(ctx, identity, t.options.Name, ReasonSessionCap)
-		}
+		t.auditCapRefusal(ctx, identity, err)
 		t.logger.Warn("stdio session refused", "sub", identity.Subject, "err", err)
 		t.writeErrorFor(w, err, msg.ID)
 		return
@@ -589,10 +613,24 @@ func (t *Transport) newSession(ctx context.Context, identity auth.Identity) (*se
 	return s, nil
 }
 
-// reserveSlot takes one of subject's cap slots. At the cap it evicts subject's
-// least recently used idle session and waits for that child to exit. Clients
-// rarely send DELETE, so without eviction abandoned sessions fill the cap until
-// the idle timeout. It refuses only when every one of subject's sessions is busy.
+// auditCapRefusal records a spawn refused for want of a slot, naming whose
+// limit was reached.
+func (t *Transport) auditCapRefusal(ctx context.Context, identity auth.Identity, err error) {
+	switch {
+	case errors.Is(err, errUpstreamFull):
+		t.audit.Deny(ctx, identity, t.options.Name, ReasonUpstreamCap)
+	case errors.Is(err, proxy.ErrCapExceeded):
+		t.audit.Deny(ctx, identity, t.options.Name, ReasonSessionCap)
+	}
+}
+
+// reserveSlot takes one of subject's cap slots, which is also one of the
+// upstream's. At either cap it evicts subject's least recently used idle
+// session and waits for that child to exit. Clients rarely send DELETE, so
+// without eviction abandoned sessions fill the cap until the idle timeout. It
+// refuses only when every one of subject's sessions is busy, or when the
+// upstream is full and subject has no idle session of its own to give up:
+// another identity's child is never evicted to make room.
 func (t *Transport) reserveSlot(ctx context.Context, subject string) error {
 	for {
 		t.mu.Lock()
@@ -600,8 +638,10 @@ func (t *Transport) reserveSlot(ctx context.Context, subject string) error {
 			t.mu.Unlock()
 			return proxy.ErrDraining
 		}
-		if t.perIdentity[subject] < t.options.MaxSessions {
+		underOwnCap := t.perIdentity[subject] < t.options.MaxSessions
+		if underOwnCap && t.children < t.options.MaxTotalChildren {
 			t.perIdentity[subject]++
+			t.children++
 			t.mu.Unlock()
 			return nil
 		}
@@ -611,7 +651,11 @@ func (t *Transport) reserveSlot(ctx context.Context, subject string) error {
 		}
 		t.mu.Unlock()
 
-		if victim == nil {
+		switch {
+		case victim != nil:
+		case underOwnCap:
+			return fmt.Errorf("%w: %d children across every identity", errUpstreamFull, t.options.MaxTotalChildren)
+		default:
 			return fmt.Errorf("%w: %d sessions, all busy", proxy.ErrCapExceeded, t.options.MaxSessions)
 		}
 		t.logger.Info("evicting idle stdio session at the cap", "session", victim.id, "sub", subject)
@@ -658,6 +702,7 @@ func (t *Transport) releaseSlot(subject string) {
 }
 
 func (t *Transport) releaseSlotLocked(subject string) {
+	t.children--
 	if count := t.perIdentity[subject]; count > 1 {
 		t.perIdentity[subject] = count - 1
 	} else {
@@ -878,7 +923,11 @@ func (t *Transport) writeErrorFor(w http.ResponseWriter, err error, id json.RawM
 		return
 	}
 	if status == http.StatusTooManyRequests {
-		protocol.ErrorObject{Code: protocol.CodeServerError, Message: capMessage}.WriteFor(w, status, id)
+		message := capMessage
+		if errors.Is(err, errUpstreamFull) {
+			message = upstreamCapMessage
+		}
+		protocol.ErrorObject{Code: protocol.CodeServerError, Message: message}.WriteFor(w, status, id)
 		return
 	}
 	http.Error(w, http.StatusText(status), status)
@@ -892,6 +941,10 @@ func (t *Transport) writeErrorFor(w http.ResponseWriter, err error, id json.RawM
 // for the log.
 // capMessage says no more than the status does. The cap's size goes to the log.
 const capMessage = "session limit reached: every session is busy"
+
+// upstreamCapMessage tells a caller the refusal is not its own doing, so
+// closing its own sessions is not what frees a slot.
+const upstreamCapMessage = "upstream is at capacity"
 
 var badRequestMessages = map[error]string{
 	errInvalidMessage:     "invalid JSON-RPC message",

@@ -162,9 +162,10 @@ The first request starts the child and every concurrent arrival waits on the sam
 ### Concurrency and Reaping
 
 - The cap is per identity per upstream, defaults to 4, and counts live processes: a slot releases only when the child has exited.
+- A second cap bounds the upstream's children across all identities and defaults to 64. A child's slot counts against both.
 - A reaper terminates sessions idle past the configured timeout, five minutes by default.
 - At the cap, a new session evicts the caller's least recently used idle session. The evicted client gets `404` and re-initializes.
-- A session with a request in flight or an open subscription stream is never evicted. The cap answers `429`, with a JSON-RPC error body, only when every one of the caller's sessions is busy.
+- A session with a request in flight or an open subscription stream is never evicted. The cap answers `429`, with a JSON-RPC error body, only when every one of the caller's sessions is busy, or when the upstream is full and the caller has no idle session of its own to give up. Another identity's child is never evicted.
 
 ### Child Processes
 
