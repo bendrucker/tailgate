@@ -222,17 +222,17 @@ There is no registration or client secret: a client identifies itself with a [Cl
 - Keep all connects a second account without disconnecting the first.
 - `/grants` revokes a token you no longer use.
 
-**Policy.** Policy is allow-only: an upstream with no rule is reachable by nobody, and consent tells a person no rule allows instead of offering a token.
+**Policy.** Policy is allow-only: an upstream with no rule is reachable by nobody, and consent tells a person no rule allows instead of offering a token. Every allow condition names a person by `sub` or `email`, and a `claim` beside it narrows when that person is allowed.
 
 | Match | Value |
 | --- | --- |
 | `sub` | your bare decimal Tailscale user ID |
 | `email` | your tailnet login name |
-| `claim.name` | your Tailscale display name |
+| `claim.name` | your Tailscale display name, which you can edit, so it identifies nobody |
 | `claim.client_id` | the client ID |
 | `claim.aud` | the upstream's canonical URI |
 
-Any other claim, or an empty value, refuses the config.
+A condition with neither `sub` nor `email` refuses the config, since its claims alone would fit every tailnet member. So does any other claim, or an empty value. Nothing allows everyone on the tailnet at once: list each person.
 
 ## Getting a Token
 

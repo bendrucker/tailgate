@@ -101,7 +101,7 @@ tailgate reads a [HuJSON](https://github.com/tailscale/hujson) file, the same fo
 | `upstreams[].name` | The path segment and the OAuth audience, so a token minted for `/mcp/github` can't be replayed against `/mcp/files` |
 | `upstreams[].socket` | Dials an HTTP upstream over that Unix-domain socket. `url` then supplies only the request path and `Host` header. See [Unix-Socket Upstreams](docs/deploying.md#unix-socket-upstreams) |
 | `upstreams[].forward_identity` | Sends an HTTP upstream the caller's subject, email, and client ID in `X-Tailgate-` headers. See [Credential Stripping](docs/security.md#credential-stripping) |
-| `policy` | Allow-only. An upstream with no rule is reachable by nobody. See [Connecting Clients](docs/deploying.md#connecting-clients) |
+| `policy` | Allow-only. An upstream with no rule is reachable by nobody, and every allow condition names a person by `sub` or `email`. See [Connecting Clients](docs/deploying.md#connecting-clients) |
 
 The struct in [`internal/config/config.go`](internal/config/config.go) is the schema for everything else.
 

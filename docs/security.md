@@ -35,6 +35,7 @@ Every check fails closed. On an MCP path:
 Any verification or authorization error denies the request.
 
 - A policy condition that cannot be evaluated, such as an email match against a token without the claim, denies rather than being skipped.
+- An allow condition that names no `sub` or `email` refuses the config at startup and at reload, since `claim.aud`, `claim.client_id`, and `claim.name` alone fit every tailnet member.
 - An upstream with no allow rules denies everyone, and a rule with no conditions matches nobody.
 - A panic in the request path becomes a `500` and never reaches an upstream.
 
