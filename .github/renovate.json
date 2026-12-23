@@ -1,5 +1,12 @@
 {
   "$schema": "https://docs.renovatebot.com/renovate-schema.json",
   "extends": ["local>bendrucker/renovate-config:application"],
-  "postUpdateOptions": ["gomodTidy"]
+  "postUpdateOptions": ["gomodTidy"],
+  "packageRules": [
+    {
+      "description": "Go module and action updates wait for review.",
+      "matchManagers": ["gomod", "github-actions"],
+      "automerge": false
+    }
+  ]
 }
