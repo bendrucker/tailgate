@@ -106,6 +106,7 @@ A code is bound to its client, redirect URI, PKCE challenge, resource, and ident
 | Redemption refused for any reason | The code is consumed |
 | Refresh token used | It rotates; the old one is remembered until it would have expired |
 | Rotated refresh token presented again, or by another client | Refused, and the whole grant lineage is revoked ([Security BCP](https://www.rfc-editor.org/rfc/rfc9700#section-4.14.2)) |
+| Grant revoked, by any of the above or at `/grants` | Its tokens stop verifying, and every request and stream they have open ends |
 
 A refresh token lasts thirty days, renewed by rotation up to ninety days from the code's redemption, after which the person consents again.
 
@@ -168,7 +169,7 @@ The OAuth endpoints answer in OAuth's grammar, since no client probes them for a
 
 | Limitation | Detail |
 | --- | --- |
-| Revocation is per person | `/grants` revokes a person's own grant and its tokens at once. There is no RFC 7009 endpoint and no view of others' grants. To end all grants, stop tailgate, delete `state_dir/tokens.json`, and restart. |
+| Revocation is per person | `/grants` revokes a person's own grant, its tokens, and the streams they have open at once. There is no RFC 7009 endpoint and no view of others' grants. To end all grants, stop tailgate, delete `state_dir/tokens.json`, and restart. |
 | A lost refresh response costs the grant | A retry presents a rotated token, which revokes the grant. A grace window would serve a thief too. |
 | The first passkey is trusted on first use | One passkey per person; a synced one covers their devices. Replacing it means deleting `tokens.json` or the keychain item, ending every grant. |
 | A client is trusted at its own origin | Whoever controls the `client_id` origin controls where its codes go. That is the draft's model, and consent shows the host. |
