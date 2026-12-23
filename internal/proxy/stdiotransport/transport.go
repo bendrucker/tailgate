@@ -39,6 +39,11 @@
 // retries reuses an id the child is still working on. Correlating on the
 // caller's id would let either request take the other's answer.
 //
+// A caller's cancellation names a request by the caller's id, so it is
+// translated to the minted one, and dropped when it names nothing that caller
+// has in flight. A request tailgate gives up on, because its caller left or
+// its wait ran out, is cancelled at the child the same way.
+//
 // # Notifications
 //
 // A child's notifications reach a client only on the response stream of a
@@ -347,19 +352,19 @@ func (t *Transport) servePost(w http.ResponseWriter, r *http.Request, inflight *
 	defer s.finish()
 
 	if !msg.IsRequest() {
-		// A notification is the one caller message forwarded as it arrived,
-		// since it is the one carrying no id. These revisions let a server
-		// open a request of its own, which is what makes a POSTed response
-		// legal, but deliver drops that direction, so such a response answers
-		// nothing tailgate carried. Forwarding it would put a caller-chosen id
-		// into the namespace requests are minted from, where the child's
-		// answer to it would satisfy another request's wait.
+		// A notification is the one caller message carrying no id for tailgate
+		// to replace. These revisions let a server open a request of its own,
+		// which is what makes a POSTed response legal, but deliver drops that
+		// direction, so such a response answers nothing tailgate carried.
+		// Forwarding it would put a caller-chosen id into the namespace
+		// requests are minted from, where the child's answer to it would
+		// satisfy another request's wait.
 		if msg.IsResponse() {
 			t.logger.Debug("dropping a POSTed response to a request tailgate never carried")
 			w.WriteHeader(http.StatusAccepted)
 			return
 		}
-		if err := s.send(msg.Line, t.options.RequestTimeout); err != nil {
+		if err := s.forward(msg, t.options.RequestTimeout); err != nil {
 			t.refuse(w, s, err)
 			return
 		}

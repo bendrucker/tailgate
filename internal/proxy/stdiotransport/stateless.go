@@ -71,16 +71,16 @@ func (t *Transport) serveStateless(w http.ResponseWriter, r *http.Request, infli
 	defer s.finish()
 
 	if !msg.IsRequest() {
-		// Only a notification reaches the child unmodified. This revision left
-		// no server-initiated request to answer, so a POSTed response is
-		// invalid input, and forwarding it verbatim would put a caller-chosen
-		// id into the namespace s.request mints from, where the child's answer
-		// to it would satisfy another request's pending wait.
+		// Only a notification reaches the child under no minted id. This
+		// revision left no server-initiated request to answer, so a POSTed
+		// response is invalid input, and forwarding it would put a
+		// caller-chosen id into the namespace s.request mints from, where the
+		// child's answer to it would satisfy another request's pending wait.
 		if !msg.IsNotification() {
 			t.writeError(w, errInvalidMessage)
 			return
 		}
-		if err := s.send(msg.Line, t.options.RequestTimeout); err != nil {
+		if err := s.forward(msg, t.options.RequestTimeout); err != nil {
 			t.refuse(w, s, err)
 			return
 		}

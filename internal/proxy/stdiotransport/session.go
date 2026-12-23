@@ -2,6 +2,8 @@ package stdiotransport
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -31,16 +33,15 @@ type session struct {
 	child  Child
 	exited chan struct{}
 
-	mu      sync.Mutex
-	pending map[string]chan []byte
+	mu sync.Mutex
+	// pending holds every request the child has yet to answer, by the
+	// correlation key of the id minted for it.
+	pending map[string]*waiter
 	// listeners are the open subscription streams the child's notifications
 	// fan out to. They exist only under a stateless revision, where a
 	// subscriptions/listen response stream is the sole path a server-initiated
 	// notification has back to a client.
 	listeners map[*listener]struct{}
-
-	// ids mints the correlation ids tailgate substitutes for a caller's own.
-	ids atomic.Uint64
 
 	lastUsed atomic.Int64
 	active   atomic.Int64
@@ -48,6 +49,32 @@ type session struct {
 	// removed is guarded by the owning Transport's mutex, which is what makes
 	// registration and teardown of a session that dies during spawn ordered.
 	removed bool
+}
+
+// waiter is one request the child has yet to answer.
+type waiter struct {
+	// answer is buffered, so the reader hands a response over without waiting
+	// on whoever asked.
+	answer chan []byte
+	// minted is the id the child knows the request by.
+	minted json.RawMessage
+	// caller keys the id the caller wrote, which is the only name the caller
+	// has for the request. It is empty on a request tailgate originated.
+	caller string
+	// cancelled records that the child has been told to stop, and is guarded
+	// by the session's mutex.
+	cancelled bool
+}
+
+// outbound is one request on its way to the child under a minted id.
+type outbound struct {
+	line   []byte
+	method string
+	minted json.RawMessage
+	key    string
+	// caller keys the id the caller wrote, and is empty on a request tailgate
+	// originated.
+	caller string
 }
 
 // spawn starts the child and the goroutine draining its output. The caller owns
@@ -65,7 +92,7 @@ func (t *Transport) spawn(id string, subject string) (*session, error) {
 		logger:    logger,
 		child:     child,
 		exited:    make(chan struct{}),
-		pending:   make(map[string]chan []byte),
+		pending:   make(map[string]*waiter),
 		listeners: make(map[*listener]struct{}),
 	}
 	s.touch()
@@ -114,10 +141,10 @@ func (s *session) deliver(line []byte) {
 	// block. A waiter giving up therefore sees either its own live pending
 	// entry or a response already in hand, never a response lost in between.
 	s.mu.Lock()
-	waiter, ok := s.pending[msg.Key]
+	w, ok := s.pending[msg.Key]
 	if ok {
 		delete(s.pending, msg.Key)
-		waiter <- msg.Line
+		w.answer <- msg.Line
 	}
 	s.mu.Unlock()
 	if !ok {
@@ -134,42 +161,51 @@ func (s *session) deliver(line []byte) {
 // working on. Correlating on the caller's id would let either request take the
 // other's answer.
 func (s *session) request(ctx context.Context, msg message, timeout time.Duration) ([]byte, error) {
-	line, key, err := s.substitute(msg.Line)
+	carried, err := s.substitute(msg)
 	if err != nil {
 		return nil, err
 	}
-	response, err := s.exchange(ctx, message{Line: line, Method: msg.Method, Key: key}, timeout)
+	response, err := s.exchange(ctx, carried, timeout)
 	if err != nil {
 		return nil, err
 	}
 	return setID(response, msg.ID)
 }
 
-// mintID returns an id no caller can collide with, and the correlation key for
-// it, so the two are always derived together. Every id this transport
-// correlates on comes from here, whether it carries a caller's request or one
-// tailgate originates.
-func (s *session) mintID() (json.RawMessage, string) {
-	id := json.RawMessage(strconv.Quote("tailgate-" + strconv.FormatUint(s.ids.Add(1), 10)))
+// mintedIDBytes is the randomness in a minted id. A caller that could predict
+// one could name a request that is not its own, and the ids pass through the
+// child, which may repeat one where a caller reads it. Sixteen bytes per id
+// leaves nothing to predict from any number of them, and makes a collision
+// between two requests in flight a matter of chance no cap needs to cover.
+const mintedIDBytes = 16
+
+// mintID returns an id no caller can collide with or guess, and the
+// correlation key for it, so the two are always derived together. Every id
+// this transport correlates on comes from here, whether it carries a caller's
+// request or one tailgate originates.
+func mintID() (json.RawMessage, string) {
+	var raw [mintedIDBytes]byte
+	rand.Read(raw[:])
+	id := json.RawMessage(strconv.Quote("tailgate-" + base64.RawURLEncoding.EncodeToString(raw[:])))
 	return id, correlationKey(id)
 }
 
-// substitute rewrites a caller's message under a minted id and reports the key
-// its answer will correlate on.
-func (s *session) substitute(line []byte) ([]byte, string, error) {
-	minted, key := s.mintID()
-	rewritten, err := setID(line, minted)
+// substitute rewrites a caller's request under a minted id, keeping the key
+// of the caller's own id so a cancellation naming it can be resolved.
+func (s *session) substitute(msg message) (outbound, error) {
+	minted, key := mintID()
+	rewritten, err := setID(msg.Line, minted)
 	if err != nil {
-		return nil, "", err
+		return outbound{}, err
 	}
-	return rewritten, key, nil
+	return outbound{line: rewritten, method: msg.Method, minted: minted, key: key, caller: msg.Key}, nil
 }
 
 // call issues a request tailgate originates on its own behalf rather than one
 // it carries for a caller, which is how the child's era is settled before any
 // caller's message reaches it.
 func (s *session) call(ctx context.Context, method string, params any, timeout time.Duration) ([]byte, error) {
-	minted, key := s.mintID()
+	minted, key := mintID()
 	line, err := json.Marshal(map[string]any{
 		"jsonrpc": jsonrpcVersion,
 		"id":      minted,
@@ -179,7 +215,32 @@ func (s *session) call(ctx context.Context, method string, params any, timeout t
 	if err != nil {
 		return nil, errInvalidMessage
 	}
-	return s.exchange(ctx, message{Line: line, Method: method, Key: key}, timeout)
+	return s.exchange(ctx, outbound{line: line, method: method, minted: minted, key: key}, timeout)
+}
+
+// await registers the wait for a request's answer before the request is sent,
+// so an answer can never arrive ahead of whoever is waiting for it.
+func (s *session) await(req outbound) (*waiter, error) {
+	w := &waiter{answer: make(chan []byte, 1), minted: req.minted, caller: req.caller}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if _, duplicate := s.pending[req.key]; duplicate {
+		return nil, errDuplicateRequestID
+	}
+	s.pending[req.key] = w
+	return w, nil
+}
+
+// giveUp ends the wait for a request's answer, and reports whether the child
+// still owes one. The reader hands an answer over under the same lock, so a
+// wait that is giving up finds either its own entry or an answer already in
+// hand, never one lost in between.
+func (s *session) giveUp(key string) (unanswered bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	_, unanswered = s.pending[key]
+	delete(s.pending, key)
+	return unanswered
 }
 
 // subscribe carries a caller's request to the child without waiting for its
@@ -189,32 +250,28 @@ func (s *session) call(ctx context.Context, method string, params any, timeout t
 // the request: the send is bounded by timeout, but the answer may not come for
 // as long as the subscription lasts, so the wait belongs to the handler
 // relaying the stream rather than to an exchange deadline. release must run
-// when that handler returns.
+// when that handler returns. A stream that ends before the child has answered
+// is one its client ended, and the child is told, since nothing else would
+// stop it emitting for a subscription no one holds.
 func (s *session) subscribe(msg message, timeout time.Duration) (<-chan []byte, func(), error) {
-	line, key, err := s.substitute(msg.Line)
+	req, err := s.substitute(msg)
 	if err != nil {
 		return nil, nil, err
 	}
-
-	waiter := make(chan []byte, 1)
-	s.mu.Lock()
-	if _, duplicate := s.pending[key]; duplicate {
-		s.mu.Unlock()
-		return nil, nil, errDuplicateRequestID
-	}
-	s.pending[key] = waiter
-	s.mu.Unlock()
-
-	release := func() {
-		s.mu.Lock()
-		delete(s.pending, key)
-		s.mu.Unlock()
-	}
-	if err := s.send(line, timeout); err != nil {
-		release()
+	w, err := s.await(req)
+	if err != nil {
 		return nil, nil, err
 	}
-	return waiter, release, nil
+	if err := s.send(req.line, timeout); err != nil {
+		s.giveUp(req.key)
+		return nil, nil, err
+	}
+	release := func() {
+		if s.giveUp(req.key) {
+			s.stopAtChild(w, reasonAbandoned, timeout)
+		}
+	}
+	return w.answer, release, nil
 }
 
 // notify sends a one-way message tailgate originates.
@@ -231,44 +288,43 @@ func (s *session) notify(method string, params any, timeout time.Duration) error
 }
 
 // exchange sends a request and waits for the child's answer to it.
-func (s *session) exchange(ctx context.Context, msg message, timeout time.Duration) ([]byte, error) {
-	waiter := make(chan []byte, 1)
-	s.mu.Lock()
-	if _, duplicate := s.pending[msg.Key]; duplicate {
-		s.mu.Unlock()
-		return nil, errDuplicateRequestID
+//
+// A wait that runs out, or whose caller leaves, tells the child to stop. The
+// handshake is the exception: a child that cannot complete it is ended, and
+// the protocol forbids cancelling initialize.
+func (s *session) exchange(ctx context.Context, req outbound, timeout time.Duration) ([]byte, error) {
+	w, err := s.await(req)
+	if err != nil {
+		return nil, err
 	}
-	s.pending[msg.Key] = waiter
 
 	// abandon reports a failed wait, unless the response landed as the wait was
 	// giving up.
-	abandon := func(err error) ([]byte, error) {
-		s.mu.Lock()
-		_, waiting := s.pending[msg.Key]
-		delete(s.pending, msg.Key)
-		s.mu.Unlock()
-		if !waiting {
-			return <-waiter, nil
+	abandon := func(err error, reason string) ([]byte, error) {
+		if !s.giveUp(req.key) {
+			return <-w.answer, nil
+		}
+		if reason != "" && req.caller != "" && req.method != initializeMethod {
+			s.stopAtChild(w, reason, timeout)
 		}
 		return nil, err
 	}
-	s.mu.Unlock()
 
-	if err := s.send(msg.Line, timeout); err != nil {
-		return abandon(err)
+	if err := s.send(req.line, timeout); err != nil {
+		return abandon(err, "")
 	}
 
 	timer := time.NewTimer(timeout)
 	defer timer.Stop()
 	select {
-	case response := <-waiter:
+	case response := <-w.answer:
 		return response, nil
 	case <-s.exited:
-		return abandon(fmt.Errorf("%w: stdio child exited", proxy.ErrUpstreamUnavailable))
+		return abandon(fmt.Errorf("%w: stdio child exited", proxy.ErrUpstreamUnavailable), "")
 	case <-timer.C:
-		return abandon(proxy.ErrUpstreamTimeout)
+		return abandon(proxy.ErrUpstreamTimeout, reasonTimedOut)
 	case <-ctx.Done():
-		return abandon(context.Cause(ctx))
+		return abandon(context.Cause(ctx), reasonAbandoned)
 	}
 }
 
