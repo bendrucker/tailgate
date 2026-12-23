@@ -124,6 +124,11 @@ func drainNotifications(stream *eventStream, l *listener) bool {
 // A child that has since died is not reused: the entry is retired and the next
 // turn of the loop starts a fresh one, so a caller whose server crashed
 // recovers on its next request rather than holding a name for a dead process.
+//
+// The start runs on a goroutine of its own rather than on the request that
+// found no child. Every concurrent request from the caller waits on that one
+// attempt, so it cannot belong to any of them: run on the first request's
+// context, a hangup there would fail the start for all the others.
 func (t *Transport) statelessSession(ctx context.Context, identity auth.Identity) (*session, error) {
 	for {
 		t.mu.Lock()
@@ -135,8 +140,7 @@ func (t *Transport) statelessSession(ctx context.Context, identity auth.Identity
 		if !ok {
 			entry = &statelessChild{ready: make(chan struct{})}
 			t.stateless[identity.Subject] = entry
-			t.mu.Unlock()
-			return t.startStateless(ctx, entry, identity)
+			go t.startStateless(entry, identity) //nolint:gosec // The start is shared by every waiting request, so it must not end with this one's context.
 		}
 		t.mu.Unlock()
 
@@ -163,10 +167,11 @@ func (t *Transport) statelessSession(ctx context.Context, identity auth.Identity
 }
 
 // startStateless spawns the caller's child and brings it to a state where it
-// answers requests, then publishes it to whoever is waiting. The returned
-// session is already claimed for the request that started it.
-func (t *Transport) startStateless(ctx context.Context, entry *statelessChild, identity auth.Identity) (*session, error) {
-	s, err := t.newSession(ctx, identity)
+// answers requests, then publishes it to whoever is waiting. It answers to no
+// request's context: the eviction wait and the handshake each carry the
+// request timeout as their own bound.
+func (t *Transport) startStateless(entry *statelessChild, identity auth.Identity) {
+	s, err := t.newSession(context.Background(), identity)
 	if err == nil {
 		if err = t.handshake(s); err != nil {
 			// A child that will not come up has no session to belong to, and
@@ -190,10 +195,12 @@ func (t *Transport) startStateless(ctx context.Context, entry *statelessChild, i
 
 	if err != nil {
 		t.logger.Warn("stateless stdio child refused", "sub", identity.Subject, "err", err)
-		return nil, err
+		return
 	}
 	t.logger.Info("stateless stdio child started", "sub", identity.Subject, "pid", s.child.Pid())
-	return s, nil
+	// The claim newSession took for the start is given up only now, so the
+	// idle sweep cannot take the child before a waiter has claimed it.
+	s.finish()
 }
 
 // handshake settles which era the child speaks and leaves it ready to serve.
