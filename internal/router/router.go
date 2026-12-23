@@ -116,8 +116,8 @@ const (
 
 // Verifier validates a bearer token against an upstream's canonical resource
 // URI and holds the request it admits: the context it returns is the request's
-// from then on and ends if the token's grant is revoked, and release is called
-// when the request ends. *auth.Tokens implements it.
+// from then on and ends if the token's grant is revoked or the token expires,
+// and release is called when the request ends. *auth.Tokens implements it.
 type Verifier interface {
 	Hold(ctx context.Context, token, resource string) (held context.Context, id auth.Identity, release func(), err error)
 }
@@ -542,7 +542,7 @@ func (rt *Router) dispatch(ex *exchange) {
 	outbound.URL.ForceQuery = false
 
 	ex.up.transport.ServeHTTP(ex.rec, outbound)
-	if ref := revokedInFlight(rt, ex); ref != nil {
+	if ref := endedInFlight(rt, ex); ref != nil {
 		rt.answer(ex, ref)
 	}
 }

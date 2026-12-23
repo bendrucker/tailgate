@@ -97,6 +97,8 @@ A code is bound to its client, redirect URI, PKCE challenge, resource, and ident
 | Rotated refresh token presented again, or by another client | Refused, and the whole grant lineage is revoked ([Security BCP](https://www.rfc-editor.org/rfc/rfc9700#section-4.14.2)) |
 | Grant revoked, by any of the above or at `/grants` | Its tokens stop verifying, and every request and stream they have open ends |
 
+An access token lasts one hour, and so does any request it opened: a stream still open at its token's expiry is closed, and the client refreshes and reopens it with nobody present. A stolen access token therefore holds a stream no longer than it verifies.
+
 A refresh token lasts thirty days, renewed by rotation up to ninety days from the code's redemption, after which the person consents again.
 
 ### Exact-Segment Routing

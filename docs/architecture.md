@@ -51,7 +51,7 @@ Dispatch clones the request with the identity in its context, strips credentials
 
 ## Tokens
 
-`auth.Tokens` holds every token tailgate has issued, keyed by the token's HMAC-SHA256 digest. `Verify` is a lookup that rejects anything outside the [RFC 6750](https://www.rfc-editor.org/rfc/rfc6750) token grammar, an unknown or expired token, and a token whose audience is not the requested upstream's canonical URI. The router calls `Hold`, which verifies the same way and registers the request under its grant: revoking the grant cancels the context of every request it has in flight.
+`auth.Tokens` holds every token tailgate has issued, keyed by the token's HMAC-SHA256 digest. `Verify` is a lookup that rejects anything outside the [RFC 6750](https://www.rfc-editor.org/rfc/rfc6750) token grammar, an unknown or expired token, and a token whose audience is not the requested upstream's canonical URI. The router calls `Hold`, which verifies the same way and registers the request under its grant: revoking the grant cancels the context of every request it has in flight, and each request's context also ends at its own token's expiry.
 
 | Table | Entries live | Cap | When full |
 |---|---|---|---|
