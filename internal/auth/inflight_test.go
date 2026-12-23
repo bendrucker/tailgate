@@ -5,6 +5,7 @@ import (
 	"errors"
 	"sync"
 	"testing"
+	"time"
 )
 
 func mustHold(t *testing.T, tokens *Tokens, issued Issued) (context.Context, func()) {
@@ -61,11 +62,13 @@ func TestHoldVerifiesLikeVerify(t *testing.T) {
 func TestRevocationEndsHeldRequests(t *testing.T) {
 	for name, revoke := range map[string]func(t *testing.T, tokens *Tokens, issued Issued){
 		"revoked by id": func(t *testing.T, tokens *Tokens, issued Issued) {
+			t.Helper()
 			if err := tokens.RevokeGrant(issued.GrantID()); err != nil {
 				t.Fatalf("RevokeGrant: %v", err)
 			}
 		},
 		"refresh token reused": func(t *testing.T, tokens *Tokens, issued Issued) {
+			t.Helper()
 			if _, err := tokens.Redeem(issued.RefreshToken, testGrant().ClientID, nil); err != nil {
 				t.Fatalf("Redeem: %v", err)
 			}
@@ -74,6 +77,7 @@ func TestRevocationEndsHeldRequests(t *testing.T) {
 			}
 		},
 		"refresh token presented by another client": func(t *testing.T, tokens *Tokens, issued Issued) {
+			t.Helper()
 			if _, err := tokens.Redeem(issued.RefreshToken, "https://other.example.com/client", nil); !errors.Is(err, ErrRefreshTokenLeaked) {
 				t.Fatalf("Redeem error = %v, want ErrRefreshTokenLeaked", err)
 			}
@@ -185,5 +189,46 @@ func TestHoldRacingRevocationNeverRunsOn(t *testing.T) {
 				t.Fatal("a request admitted during its grant's revocation is still running")
 			}
 		}
+	}
+}
+
+// TestHoldEndsWhenItsTokenExpires holds one request on a token about to
+// expire and another on the pair the same grant refreshed into. Expiry is the
+// token's, so it ends the first and leaves the second, and its cause is not a
+// revocation's.
+func TestHoldEndsWhenItsTokenExpires(t *testing.T) {
+	clock := newTestClock()
+	tokens := NewTokens(WithClock(clock.Now))
+	old := mustIssue(t, tokens, testGrant())
+
+	clock.Advance(DefaultAccessTokenTTL - 50*time.Millisecond)
+	expiring, _ := mustHold(t, tokens, old)
+	redemption, err := tokens.Redeem(old.RefreshToken, testGrant().ClientID, nil)
+	if err != nil {
+		t.Fatalf("Redeem: %v", err)
+	}
+	fresh := mustIssue(t, tokens, redemption.Grant)
+	if fresh.GrantID() != old.GrantID() {
+		t.Fatal("the refreshed pair belongs to another grant")
+	}
+	lasting, _ := mustHold(t, tokens, fresh)
+
+	select {
+	case <-expiring.Done():
+	case <-time.After(5 * time.Second):
+		t.Fatal("the request is still running after its token's expiry")
+	}
+	if cause := context.Cause(expiring); !errors.Is(cause, ErrTokenExpired) || errors.Is(cause, ErrGrantRevoked) {
+		t.Errorf("cause = %v, want ErrTokenExpired", cause)
+	}
+	if lasting.Err() != nil {
+		t.Fatalf("the request on the fresh token ended with %v", context.Cause(lasting))
+	}
+
+	if err := tokens.RevokeGrant(fresh.GrantID()); err != nil {
+		t.Fatalf("RevokeGrant: %v", err)
+	}
+	if cause := context.Cause(lasting); !errors.Is(cause, ErrGrantRevoked) || errors.Is(cause, ErrTokenExpired) {
+		t.Errorf("cause = %v, want ErrGrantRevoked", cause)
 	}
 }

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"sync"
+	"time"
 )
 
 // ErrGrantRevoked is the cause a held request's context ends with when the
@@ -11,9 +12,15 @@ import (
 // done can tell that apart from the caller hanging up.
 var ErrGrantRevoked = errors.New("auth: grant revoked")
 
+// ErrTokenExpired is the cause a held request's context ends with when the
+// access token that admitted it expires. A client recovers by refreshing and
+// sending the request again, which revocation does not allow.
+var ErrTokenExpired = errors.New("auth: access token expired")
+
 // inflight is the set of requests each grant has admitted and not yet
 // finished. Verifying a token once says nothing about the minutes or hours a
-// stream it opened stays up, so a revocation ends them through here. It holds
+// stream it opened stays up, so a revocation ends them through here, and each
+// ends by itself when its token expires. It holds
 // one entry per request in flight and nothing else, so what bounds requests
 // bounds it.
 type inflight struct {
@@ -25,12 +32,17 @@ type heldRequest struct {
 	cancel context.CancelCauseFunc
 }
 
-// hold derives a context for a request admitted under family, which revoke
-// cancels. release forgets the request and must be called when it ends. It is
-// safe to call more than once.
-func (f *inflight) hold(ctx context.Context, family string) (context.Context, func()) {
+// hold derives a context for a request admitted under family by a token with
+// remaining left to live. revoke cancels it, and so does the token's expiry.
+// release forgets the request and must be called when it ends. It is safe to
+// call more than once.
+//
+// The expiry is a duration rather than an instant because the caller's clock
+// is the token store's, which need not be the wall clock a timer runs on.
+func (f *inflight) hold(ctx context.Context, family string, remaining time.Duration) (context.Context, func()) {
 	ctx, cancel := context.WithCancelCause(ctx)
 	held := &heldRequest{cancel: cancel}
+	expiry := time.AfterFunc(remaining, func() { cancel(ErrTokenExpired) })
 
 	f.mu.Lock()
 	if f.families == nil {
@@ -53,6 +65,7 @@ func (f *inflight) hold(ctx context.Context, family string) (context.Context, fu
 			}
 		}
 		f.mu.Unlock()
+		expiry.Stop()
 		cancel(nil)
 	}
 }

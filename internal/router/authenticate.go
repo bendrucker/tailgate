@@ -40,8 +40,8 @@ func (s authenticateStep) check(ex *exchange) *refusal {
 	case err == nil:
 		ex.identity = id
 		// Every later step and the transport read the request's context, so
-		// swapping it here is what lets a revocation reach a response that is
-		// still streaming.
+		// swapping it here is what lets a revocation, or the token's expiry,
+		// reach a response that is still streaming.
 		ex.r = ex.r.WithContext(held)
 		ex.releaseGrant = release
 		return nil
@@ -66,13 +66,18 @@ func (s authenticateStep) challenge(up *upstream, opts resource.ChallengeOptions
 		withHeader("WWW-Authenticate", s.rt.resources.Challenge(up.name, opts))
 }
 
-// revokedInFlight is the refusal for a request whose grant was revoked before
-// the transport answered it, or nil for any other request. A transport takes a
-// canceled context for a caller that hung up and writes nothing, which would
-// reach a caller who is still there as an empty 200. A response already under
-// way cannot be refused, and the canceled context is what cuts it short.
-func revokedInFlight(rt *Router, ex *exchange) *refusal {
-	if ex.rec.wroteHeader || !errors.Is(context.Cause(ex.r.Context()), auth.ErrGrantRevoked) {
+// endedInFlight is the refusal for a request whose grant was revoked, or whose
+// token expired, before the transport answered it, and nil for any other
+// request. A transport takes a canceled context for a caller that hung up and
+// writes nothing, which would reach a caller who is still there as an empty
+// 200. A response already under way cannot be refused, and the canceled
+// context is what cuts it short.
+func endedInFlight(rt *Router, ex *exchange) *refusal {
+	if ex.rec.wroteHeader {
+		return nil
+	}
+	cause := context.Cause(ex.r.Context())
+	if !errors.Is(cause, auth.ErrGrantRevoked) && !errors.Is(cause, auth.ErrTokenExpired) {
 		return nil
 	}
 	return deny(http.StatusUnauthorized, "unauthorized",

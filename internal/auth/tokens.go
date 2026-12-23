@@ -31,9 +31,11 @@ var (
 )
 
 const (
-	// DefaultAccessTokenTTL is how long an access token verifies. Revoking a
-	// grant ends its access tokens, and the requests they have open, at once,
-	// so the lifetime bounds a client that stops refreshing.
+	// DefaultAccessTokenTTL is how long an access token verifies, and the
+	// longest a request it admitted runs: a stream open that long ends, and
+	// its client refreshes and reconnects. Revoking a grant ends its access
+	// tokens, and the requests they have open, at once, so the lifetime
+	// bounds a client that stops refreshing.
 	DefaultAccessTokenTTL = time.Hour
 	// DefaultRefreshTokenTTL is how long a refresh token can be redeemed. Each
 	// redemption rotates it, so the lifetime bounds an idle client.
@@ -523,24 +525,26 @@ func (t *Tokens) Verify(_ context.Context, token, resourceURL string) (Identity,
 }
 
 // Hold is Verify for a request that is about to be served. The context it
-// returns derives from ctx and is canceled, with ErrGrantRevoked as its cause,
-// the moment the token's grant is revoked, so a response still streaming then
-// stops. release must be called when the request ends, however it ends. The
-// errors are Verify's, and with one there is nothing to release.
+// returns derives from ctx and is canceled the moment the token's grant is
+// revoked, with ErrGrantRevoked as its cause, or the token expires, with
+// ErrTokenExpired, so a response still streaming then stops. release must be
+// called when the request ends, however it ends. The errors are Verify's, and
+// with one there is nothing to release.
 //
 // The request is registered before the token is checked a second time, and a
 // revocation deletes the grant's tokens before it cancels what is registered.
 // Whichever runs second sees the other's work: a request racing its grant's
 // revocation is either refused here or canceled, never left running.
 //
-// Only revocation ends the context. A token's expiry does not: the request was
-// admitted while the token was live.
+// Ending at expiry makes the access token's lifetime bound what a stolen one
+// can keep open. A client holding the refresh token redeems it and sends the
+// request again, with nobody present.
 func (t *Tokens) Hold(ctx context.Context, token, resourceURL string) (context.Context, Identity, func(), error) {
 	entry, err := t.liveAccess(token, resourceURL)
 	if err != nil {
 		return nil, Identity{}, nil, err
 	}
-	held, release := t.inflight.hold(ctx, entry.grant.family)
+	held, release := t.inflight.hold(ctx, entry.grant.family, entry.expires.Sub(t.now()))
 	if _, err := t.liveAccess(token, resourceURL); err != nil {
 		release()
 		return nil, Identity{}, nil, err
