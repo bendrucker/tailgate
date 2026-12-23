@@ -54,6 +54,10 @@ const (
 	// client refreshing hourly holds about 720, and the bound covers about
 	// ninety of those.
 	defaultConsumedRefreshTokens = 65536
+	// defaultConsumedPerGrant bounds what one grant holds of that record. It
+	// clears the 720 of a client refreshing hourly, and leaves a grant
+	// rotating in a loop a sixty-fourth of the record to fill.
+	defaultConsumedPerGrant = 1024
 	// defaultRevokedGrants bounds the record of revoked grants. A grant is
 	// revoked by a leak or by the person, both rare.
 	defaultRevokedGrants = 4096
@@ -88,8 +92,9 @@ type Grant struct {
 // Redemption is a consumed refresh token's grant, ready to Issue again.
 type Redemption struct {
 	Grant Grant
-	// Untracked means the table of consumed refresh tokens was full, so a
-	// later presentation of this one will not be caught as reuse.
+	// Untracked means the record of consumed refresh tokens had no room for
+	// this one, because the record or the grant's share of it was full, so a
+	// later presentation of it will not be caught as reuse.
 	Untracked bool
 }
 
@@ -143,9 +148,8 @@ type Tokens struct {
 	refresh        *tokenCache[grantEntry]
 	// consumed maps a rotated refresh token's digest to its family, so a
 	// second presentation is recognized as reuse rather than as an unknown
-	// token. Entries are never evicted: a family rotating in a loop could
-	// otherwise push out the record that would catch it.
-	consumed *tokenCache[string]
+	// token.
+	consumed *consumedTokens
 	// revoked holds each revoked grant until no token of it could still be
 	// issued, so an Issue racing the revocation removes its own pair.
 	revoked *tokenCache[struct{}]
@@ -171,6 +175,7 @@ type tokensOptions struct {
 	accessTokens          int
 	refreshTokens         int
 	consumedRefreshTokens int
+	consumedPerGrant      int
 	stateFile             *stateFileOption
 }
 
@@ -219,6 +224,12 @@ func withConsumedTableSize(n int) TokensOption {
 	return func(o *tokensOptions) { o.consumedRefreshTokens = n }
 }
 
+// withConsumedPerGrant bounds one grant's share of the record of rotated
+// refresh tokens. Tests use it to fill a grant's share.
+func withConsumedPerGrant(n int) TokensOption {
+	return func(o *tokensOptions) { o.consumedPerGrant = n }
+}
+
 // NewTokens returns an empty token store.
 func NewTokens(opts ...TokensOption) *Tokens {
 	o := tokensOptions{
@@ -228,6 +239,7 @@ func NewTokens(opts ...TokensOption) *Tokens {
 		accessTokens:          defaultAccessTokens,
 		refreshTokens:         defaultRefreshTokens,
 		consumedRefreshTokens: defaultConsumedRefreshTokens,
+		consumedPerGrant:      defaultConsumedPerGrant,
 	}
 	for _, opt := range opts {
 		opt(&o)
@@ -248,7 +260,7 @@ func NewTokens(opts ...TokensOption) *Tokens {
 		familyLifetime: o.familyLifetime,
 		access:         newTokenCache[grantEntry](o.accessTokens),
 		refresh:        newTokenCache[grantEntry](o.refreshTokens),
-		consumed:       newTokenCache[string](o.consumedRefreshTokens),
+		consumed:       newConsumedTokens(o.consumedRefreshTokens, o.consumedPerGrant),
 		revoked:        newTokenCache[struct{}](defaultRevokedGrants),
 		passkeys:       passkeys{people: map[string][]Passkey{}},
 	}
@@ -294,7 +306,7 @@ func (t *Tokens) restore() {
 			t.store.report(err)
 			continue
 		}
-		t.consumed.add(digest, record.Grant, record.Expires, now)
+		t.consumed.restore(digest, record.Grant, record.Expires, now)
 	}
 	for _, record := range state.Revoked {
 		t.revoked.add(record.Grant, struct{}{}, record.Expires, now)
@@ -429,7 +441,7 @@ func (t *Tokens) Redeem(refreshToken, clientID string, accept func(Grant) error)
 	case ok:
 		return Redemption{Grant: entry.grant, Untracked: !tracked}, nil
 	}
-	if family, reused := t.consumed.get(key, now); reused {
+	if family, reused := t.consumed.family(key, now); reused {
 		_ = t.revokeFamily(family)
 		return Redemption{}, fmt.Errorf("%w: presented again after it was rotated", ErrRefreshTokenLeaked)
 	}
