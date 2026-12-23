@@ -355,3 +355,20 @@ func TestIsJSON(t *testing.T) {
 		})
 	}
 }
+
+// A hostile origin chooses its Content-Type, and the error that quotes it is
+// logged, so the quote is bounded.
+func TestFetchErrorBoundsTheContentType(t *testing.T) {
+	o := newOrigin(t)
+	o.serve(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/"+strings.Repeat("a", 900<<10))
+		w.Write([]byte("x"))
+	})
+	_, err := NewFetcher(o.server.Client()).Fetch(t.Context(), o.clientID())
+	if !errors.Is(err, ErrFetch) {
+		t.Fatalf("Fetch = %v, want %v", err, ErrFetch)
+	}
+	if got := len(err.Error()); got > len(o.clientID())+4*maxExcerptBytes {
+		t.Errorf("error is %d bytes", got)
+	}
+}

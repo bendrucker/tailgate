@@ -150,6 +150,73 @@ func TestParseDocument(t *testing.T) {
 	}
 }
 
+// An origin chooses what its answer says, and the authorization server logs
+// the error, so an error quotes only a bounded part of it.
+func TestParseDocumentErrorsAreBounded(t *testing.T) {
+	const clientID = "https://claude.ai/oauth/client"
+	long := strings.Repeat("a", maxDocumentBytes/2)
+	for _, tc := range []struct {
+		name string
+		body string
+	}{
+		{name: "redirect uri", body: `{"client_id":"` + clientID + `","redirect_uris":["http://` + long + `/cb"]}`},
+		{name: "unparseable redirect uri", body: `{"client_id":"` + clientID + `","redirect_uris":["https://` + long + `/%zz"]}`},
+		{name: "auth method", body: `{"client_id":"` + clientID + `","redirect_uris":["https://claude.ai/cb"],"token_endpoint_auth_method":"` + long + `"}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := parseDocument(clientID, []byte(tc.body))
+			if !errors.Is(err, ErrInvalidDocument) {
+				t.Fatalf("parseDocument error = %v, want %v", err, ErrInvalidDocument)
+			}
+			if got := len(err.Error()); got > 4*maxExcerptBytes {
+				t.Errorf("error is %d bytes", got)
+			}
+		})
+	}
+}
+
+func TestDisplayName(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		in   string
+		want string
+	}{
+		{name: "plain", in: "Claude", want: "Claude"},
+		{name: "other scripts", in: "クロード 🤖", want: "クロード 🤖"},
+		{name: "line breaks", in: "Claude\r\nApproved by IT", want: "ClaudeApproved by IT"},
+		{name: "right to left override", in: "\u202Eia.edualc", want: "ia.edualc"},
+		{name: "isolates and marks", in: "\u2066Cl\u200Fau\u061Cde\u2069", want: "Claude"},
+		{name: "surrounding space", in: "  Claude \t", want: "Claude"},
+		{name: "only controls", in: "\u202E\x00\x7f", want: ""},
+		{name: "too long", in: strings.Repeat("é", maxClientNameRunes+50), want: strings.Repeat("é", maxClientNameRunes)},
+		{name: "cut at a space", in: strings.Repeat("a", maxClientNameRunes-1) + " b", want: strings.Repeat("a", maxClientNameRunes-1)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := displayName(tc.in); got != tc.want {
+				t.Errorf("displayName(%q) = %q, want %q", tc.in, got, tc.want)
+			}
+		})
+	}
+}
+
+// A name that is nothing once cleaned falls back to the host, like a
+// document that names none.
+func TestParseDocumentCleansTheClientName(t *testing.T) {
+	const clientID = "https://claude.ai/oauth/client"
+	for name, want := range map[string]string{
+		`Clau\u202Ede\n`: "Claude",
+		`\u202E\u0000`:   "claude.ai",
+	} {
+		doc, err := parseDocument(clientID, []byte(`{"client_id":"`+clientID+`","client_name":"`+name+`","redirect_uris":["https://claude.ai/cb"]}`))
+		if err != nil {
+			t.Fatalf("parseDocument: %v", err)
+		}
+		if doc.ClientName != want {
+			t.Errorf("client_name %s = %q, want %q", name, doc.ClientName, want)
+		}
+	}
+}
+
 func assertDocument(t *testing.T, want, got *Document) {
 	t.Helper()
 	if got.ClientID != want.ClientID || got.ClientName != want.ClientName || got.ClientURI != want.ClientURI || got.TokenEndpointAuthMethod != want.TokenEndpointAuthMethod {

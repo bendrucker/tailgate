@@ -18,6 +18,10 @@ var ErrForbiddenAddress = errors.New("cimd: address is not reachable for client 
 // black hole cannot hold an authorization request open.
 const dialTimeout = 5 * time.Second
 
+// maxResponseHeaderBytes bounds the headers an origin answers with, which a
+// metadata document needs few of.
+const maxResponseHeaderBytes = 32 << 10
+
 // forbiddenPrefixes are the ranges the standard library's address predicates
 // do not cover. Every tailnet peer, including tailgate's own node and any
 // private service reachable through it, lives in one of the first two.
@@ -91,8 +95,11 @@ func NewClient() *http.Client {
 		ForceAttemptHTTP2:     true,
 		TLSHandshakeTimeout:   dialTimeout,
 		ResponseHeaderTimeout: dialTimeout,
-		MaxIdleConns:          8,
-		IdleConnTimeout:       time.Minute,
+		// The default allows a megabyte of headers, read before the bound on
+		// the document applies.
+		MaxResponseHeaderBytes: maxResponseHeaderBytes,
+		MaxIdleConns:           8,
+		IdleConnTimeout:        time.Minute,
 	}
 	return &http.Client{
 		Transport: transport,
