@@ -1,5 +1,25 @@
 {
   "$schema": "https://docs.renovatebot.com/renovate-schema.json",
   "extends": ["local>bendrucker/renovate-config:application"],
-  "postUpdateOptions": ["gomodTidy"]
+  "postUpdateOptions": ["gomodTidy"],
+  "packageRules": [
+    {
+      "description": "Go modules and the Go toolchain are linked into the released binary, so a person merges every update to them.",
+      "matchManagers": ["gomod"],
+      "automerge": false
+    },
+    {
+      "description": "A workflow edit can reach the release signing key, so a person merges every action update and every change under .github.",
+      "matchManagers": ["github-actions"],
+      "automerge": false
+    },
+    {
+      "description": "Covers anything else a manager updates under .github, the action lockfile included.",
+      "matchFileNames": [".github/**"],
+      "automerge": false
+    }
+  ],
+  "vulnerabilityAlerts": {
+    "automerge": false
+  }
 }
