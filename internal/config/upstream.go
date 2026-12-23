@@ -42,7 +42,11 @@ type Upstream struct {
 	Env         []string
 	Dir         string
 	MaxChildren int
-	IdleTimeout time.Duration
+	// MaxTotalChildren caps live children on a stdio upstream across every
+	// identity, where MaxChildren caps one identity's. Zero takes the
+	// transport's default.
+	MaxTotalChildren int
+	IdleTimeout      time.Duration
 	// Credential is the user and group a stdio child runs under, or nil when
 	// the config names none.
 	Credential *Credential
@@ -77,12 +81,13 @@ type upstream struct {
 	ForwardIdentity bool   `json:"forward_identity,omitempty"`
 
 	// Stdio transport.
-	Command     string   `json:"command,omitempty"`
-	Args        []string `json:"args,omitempty"`
-	Env         []string `json:"env,omitempty"`
-	Dir         string   `json:"dir,omitempty"`
-	MaxChildren int      `json:"max_children,omitempty"`
-	IdleTimeout string   `json:"idle_timeout,omitempty"`
+	Command          string   `json:"command,omitempty"`
+	Args             []string `json:"args,omitempty"`
+	Env              []string `json:"env,omitempty"`
+	Dir              string   `json:"dir,omitempty"`
+	MaxChildren      int      `json:"max_children,omitempty"`
+	MaxTotalChildren int      `json:"max_total_children,omitempty"`
+	IdleTimeout      string   `json:"idle_timeout,omitempty"`
 
 	UID int `json:"uid,omitempty"`
 	GID int `json:"gid,omitempty"`
@@ -131,6 +136,9 @@ func (u upstream) parse() (Upstream, error) {
 		if err != nil {
 			return Upstream{}, err
 		}
+		if err := u.childCaps(); err != nil {
+			return Upstream{}, err
+		}
 		credential, err := u.credential()
 		if err != nil {
 			return Upstream{}, err
@@ -140,6 +148,7 @@ func (u upstream) parse() (Upstream, error) {
 		parsed.Env = u.Env
 		parsed.Dir = u.Dir
 		parsed.MaxChildren = u.MaxChildren
+		parsed.MaxTotalChildren = u.MaxTotalChildren
 		parsed.IdleTimeout = idle
 		parsed.Credential = credential
 	default:
@@ -188,6 +197,28 @@ func (u upstream) socket(target *url.URL) (string, error) {
 		return "", fmt.Errorf("config: upstream %q: url %q must be http when socket is set", u.Name, u.URL)
 	}
 	return u.Socket, nil
+}
+
+// DefaultMaxChildren is the per-identity child cap a stdio upstream gets when
+// max_children is unset, which is the transport's own default restated here so
+// the total can be checked against it at load.
+const DefaultMaxChildren = 4
+
+// childCaps checks the upstream's total child cap against the per-identity
+// one. A total below what a single caller is allowed would be the real limit
+// on every caller while max_children is the one the operator reads.
+func (u upstream) childCaps() error {
+	if u.MaxTotalChildren == 0 {
+		return nil
+	}
+	perIdentity := u.MaxChildren
+	if perIdentity <= 0 {
+		perIdentity = DefaultMaxChildren
+	}
+	if u.MaxTotalChildren < perIdentity {
+		return fmt.Errorf("config: upstream %q: max_total_children %d must be at least max_children %d", u.Name, u.MaxTotalChildren, perIdentity)
+	}
+	return nil
 }
 
 func (u upstream) idle() (time.Duration, error) {

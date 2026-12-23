@@ -2,7 +2,6 @@ package stdiotransport
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"net/http"
 	"time"
@@ -62,9 +61,7 @@ type statelessChild struct {
 func (t *Transport) serveStateless(w http.ResponseWriter, r *http.Request, inflight *proxy.InFlight, identity auth.Identity, msg message) {
 	s, err := t.statelessSession(r.Context(), identity)
 	if err != nil {
-		if errors.Is(err, proxy.ErrCapExceeded) {
-			t.audit.Deny(r.Context(), identity, t.options.Name, ReasonSessionCap)
-		}
+		t.auditCapRefusal(r.Context(), identity, err)
 		t.writeErrorFor(w, err, msg.ID)
 		return
 	}

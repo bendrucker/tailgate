@@ -124,6 +124,7 @@ tailgate reads a [HuJSON](https://github.com/tailscale/hujson) file, the same fo
       "command": "npx",
       "args": ["-y", "@modelcontextprotocol/server-filesystem", "/srv/shared"],
       "max_children": 4,
+      "max_total_children": 64,
       "idle_timeout": "5m",
     },
   ],
@@ -341,9 +342,12 @@ Deleting the node first frees the hostname. A held name comes back suffixed, suc
 | Request body | 1 MiB | no |
 | Session binding lifetime | 1 hour | no |
 | `max_children` (stdio) | 4 | per upstream |
+| `max_total_children` (stdio) | 64 | per upstream |
 | `idle_timeout` (stdio) | `5m` | per upstream |
 
 `max_children` bounds one caller's busy sessions on an upstream. At the cap, a new session evicts that caller's least recently used idle one.
+
+`max_total_children` bounds an upstream's live children across every caller, and must be at least `max_children`. At this cap a caller can still replace an idle child of its own, but never takes another caller's: it gets `429` until a child exits or `idle_timeout` reaps one. Enough callers holding children can therefore keep a late one out, so size it to the host and shorten `idle_timeout` if that happens.
 
 ## Operating Notes
 
