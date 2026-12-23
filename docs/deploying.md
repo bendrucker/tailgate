@@ -92,6 +92,58 @@ The signing key lives only in the `release` environment's secrets. Setup is one-
 
 Replacing the certificate changes the designated requirement, and every keychain ACL that trusted the old one stops trusting new releases. The token key then falls back to in-memory grants until the old item is deleted, after which every client consents again.
 
+## Configuration
+
+tailgate reads a [HuJSON](https://github.com/tailscale/hujson) file, the same format Tailscale ACL policies use. The loader rejects unknown fields, so a typo fails at startup instead of silently dropping config.
+
+```jsonc
+{
+  "node": {
+    "hostname": "tailgate",
+    "tailnet": "example.ts.net",
+    "state_dir": "/var/lib/tailgate",
+    "port": 443,
+
+    // Optional. Tagging moves the node's identity into policy and turns off
+    // key expiry along with it. See Tailnet Prerequisites.
+    // "tags": ["tag:tailgate"],
+  },
+  "upstreams": [
+    { "name": "github", "transport": "http", "url": "http://127.0.0.1:9000/mcp" },
+    {
+      // The server checks each connection's peer against tailgate's designated
+      // requirement: identifier "dev.bendrucker.tailgate" and certificate leaf = H"<SHA-1>"
+      "name": "sqlite",
+      "transport": "http",
+      "url": "http://sqlite/mcp",
+      "socket": "/Users/you/.local/state/sqlite-mcp/mcp.sock",
+    },
+    {
+      "name": "files",
+      "transport": "stdio",
+      "command": "npx",
+      "args": ["-y", "@modelcontextprotocol/server-filesystem", "/srv/shared"],
+      "max_children": 4,
+      "idle_timeout": "5m",
+    },
+  ],
+  "policy": [
+    { "upstream": "github", "allow": [ { "email": "you@example.com" } ] },
+    { "upstream": "files", "allow": [ { "sub": "12345" } ] },
+  ],
+}
+```
+
+| Field | Meaning |
+| --- | --- |
+| `node.port` | A port Funnel supports: 443, 8443, or 10000 |
+| `upstreams[].name` | The path segment and the OAuth audience, so a token minted for `/mcp/github` can't be replayed against `/mcp/files` |
+| `upstreams[].socket` | Dials an HTTP upstream over that Unix-domain socket. `url` then supplies only the request path and `Host` header. See [Unix-Socket Upstreams](#unix-socket-upstreams) |
+| `upstreams[].forward_identity` | Sends an HTTP upstream the caller's subject, email, and client ID in `X-Tailgate-` headers. See [Credential Stripping](security.md#credential-stripping) |
+| `policy` | Allow-only. An upstream with no rule is reachable by nobody. See [Connecting Clients](#connecting-clients) |
+
+The struct in [`internal/config/config.go`](../internal/config/config.go) is the schema for everything else.
+
 ## Unix-Socket Upstreams
 
 An HTTP upstream with `socket` set is dialed over that Unix-domain socket instead of TCP:
@@ -220,7 +272,12 @@ There is no registration or client secret: a client identifies itself with a [Cl
 
 - Replace revokes the chosen token once the client redeems its new code.
 - Keep all connects a second account without disconnecting the first.
-- `/grants` revokes a token you no longer use.
+- `/grants` lists the tokens issued in your name and revokes one you no longer use.
+
+<p align="center">
+  <img src="images/consent-replace.png" width="380" align="top" alt="The consent page when the client already holds a token for the upstream. It offers to replace that token or keep both.">
+  <img src="images/grants.png" width="380" align="top" alt="The grants page, listing each connected client by upstream with a Revoke button.">
+</p>
 
 **Policy.** Policy is allow-only: an upstream with no rule is reachable by nobody, and consent tells a person no rule allows instead of offering a token.
 

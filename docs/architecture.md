@@ -2,6 +2,10 @@
 
 Every request arrives at `internal/router` from the embedded tsnet node's Funnel listener and leaves through a `proxy.Transport`. This document maps what calls what. Each package's doc comment states its own contract, and [security.md](security.md) covers the defenses this code enforces.
 
+<p align="center">
+  <img src="images/topology.svg" width="800" alt="An MCP client on the public internet reaches the tailgate node through the Tailscale Funnel edge. The node is on the tailnet and runs on a host machine. A person's browser on the same tailnet reaches the node directly to approve the client. tailgate fetches the client's metadata document from the client's origin, forwards authorized calls to HTTP, Unix-socket, and stdio MCP servers on the host, and persists token digests and passkeys to tokens.json.">
+</p>
+
 ## Endpoints
 
 The router dispatches in this order, after the origin check:
@@ -18,19 +22,9 @@ The router dispatches in this order, after the origin check:
 
 ## Request Pipeline
 
-```mermaid
-flowchart TD
-    A["Panic recovery"] --> B["Origin check"]
-    B --> C{"Route"}
-    C -->|"metadata, authserver, site"| D["Public handler"]
-    C -->|"no route"| E["404"]
-    C -->|"/mcp/name"| F["authenticate"]
-    F --> G["authorize"]
-    G --> H["session"]
-    H --> I["body"]
-    I --> J["protocol"]
-    J --> K["Dispatch to Transport"]
-```
+<p align="center">
+  <img src="images/request.svg" width="800" alt="The checks a request to /mcp/name passes in order: origin, authenticate, authorize, session, body, protocol, then dispatch to the upstream with the client's token stripped. Each check shows the status it refuses with.">
+</p>
 
 The upstream steps are an ordered slice in `internal/router`, each returning nothing or a refusal that ends the request. `newPipeline` is the order and `TestPipelineOrder` pins it. The origin check has the same shape but runs ahead of routing, since it guards every path tailgate serves. It audits the upstream name only when the path resolved to a configured one.
 
@@ -73,6 +67,12 @@ Without `state_dir`, the tables live in memory and a restart sends every client 
 ## Authorization Server
 
 `internal/authserver` issues the tokens tailgate's resources accept, at tailgate's own origin, where both spec-following clients and those assuming same-origin OAuth (claude.ai among them) look.
+
+<p align="center">
+  <img src="images/authorization.svg" width="800" alt="Sequence of a first connection. The client's request without a token gets a 401 naming tailgate's metadata. The client sends the person's browser to /authorize. tailgate identifies the person from the tailnet connection, fetches the client's metadata document, and shows the consent page. The person approves with a passkey, the client redeems the code at /token, and its next request carries the bearer token.">
+</p>
+
+[Getting a Token](deploying.md#getting-a-token) has every request in the exchange.
 
 | Endpoint | Does |
 |---|---|
@@ -181,7 +181,7 @@ HTTP upstreams mint their own session IDs, so the router binds each one to the i
 
 ## Protocol Revisions
 
-`internal/protocol` is the single place that knows which revision has what.
+tailgate speaks every MCP revision from [2024-11-05](https://modelcontextprotocol.io/specification/2024-11-05) through [2026-07-28](https://modelcontextprotocol.io/specification/2026-07-28) and resolves the revision per request, because it controls neither the clients it serves nor the servers it fronts. `internal/protocol` is the single place that knows which revision has what.
 
 - `Parse` resolves `MCP-Protocol-Version`. An absent header means 2025-03-26, and an unrecognized value is refused with the supported list attached. The router refuses a duplicated header before parsing.
 - `ValidateMirrored` requires `Mcp-Method` to equal the body's method, the header and `_meta` protocol versions to agree, and `Mcp-Name` (decoded through the `=?base64?…?=` sentinel) to equal the named tool, prompt, or resource. Disagreement is a `400` with JSON-RPC code `-32020`, naming the offending header but not the caller's value.
