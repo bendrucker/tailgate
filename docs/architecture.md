@@ -133,9 +133,9 @@ Passkey verification in `passkey.go` is ES256 only, on the standard library and 
 | Through 2025-11-25 | One per session | `initialize` |
 | 2026-07-28 | One per identity, shared across its concurrent requests | First request |
 
-A caller's JSON-RPC ID never reaches the child. The transport substitutes a monotonic ID on the way in and restores the caller's on the way out, since independent POSTs and retries can reuse an ID the child is still working on.
+A caller's JSON-RPC ID never reaches the child. The transport substitutes a random ID on the way in and restores the caller's on the way out, since independent POSTs and retries can reuse an ID the child is still working on. The minted ID is unguessable, so no caller can name another's request.
 
-A notification is the one caller message that reaches the child unmodified. tailgate drops a child's server-initiated requests, so a POSTed response answers nothing and is never forwarded. It gets `202` in the stateful era and `400` in the stateless one.
+A notification is the one caller message that carries no ID to substitute. It is still re-encoded, so it reaches the child's line-framed input escaped as a request is. `notifications/cancelled` is translated to the minted ID of the caller's own in-flight request and dropped when it names none. A request whose caller hangs up or whose exchange times out is cancelled at the child the same way. tailgate drops a child's server-initiated requests, so a POSTed response answers nothing and is never forwarded. It gets `202` in the stateful era and `400` in the stateless one.
 
 ### Stateful Sessions
 

@@ -1,6 +1,7 @@
 package stdiotransport
 
 import (
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -18,7 +19,7 @@ func newTestSession() *session {
 		subject:   "alice",
 		logger:    testLogger(),
 		exited:    make(chan struct{}),
-		pending:   make(map[string]chan []byte),
+		pending:   make(map[string]*waiter),
 		listeners: make(map[*listener]struct{}),
 	}
 }
@@ -42,10 +43,10 @@ func TestSubstituteMintsTheIDTheChildSees(t *testing.T) {
 			line: `{"jsonrpc":"2.0","id":"abc","method":"tools/call","params":{"echo":"a"}}`,
 		},
 		{
-			// A caller that has read a minted id off the wire and writes its own
-			// request under it still gets an id of tailgate's choosing.
+			// A caller that writes its request under an id shaped like a
+			// minted one still gets an id of tailgate's choosing.
 			name: "a caller id shaped like a minted one",
-			line: `{"jsonrpc":"2.0","id":"tailgate-1","method":"tools/call","params":{"echo":"a"}}`,
+			line: `{"jsonrpc":"2.0","id":"tailgate-AAAAAAAAAAAAAAAAAAAAAA","method":"tools/call","params":{"echo":"a"}}`,
 		},
 		{
 			// An id past what a float64 holds exactly, which a round trip
@@ -61,20 +62,23 @@ func TestSubstituteMintsTheIDTheChildSees(t *testing.T) {
 			}
 
 			s := newTestSession()
-			rewritten, key, err := s.substitute(caller.Line)
+			carried, err := s.substitute(caller)
 			if err != nil {
 				t.Fatalf("substitute: %v", err)
 			}
-			sent, err := parseMessage(rewritten)
+			sent, err := parseMessage(carried.line)
 			if err != nil {
 				t.Fatalf("parse what the child would read: %v", err)
 			}
 
-			if string(sent.ID) != `"tailgate-1"` {
-				t.Errorf("the child saw id %s, want the minted one", sent.ID)
+			if string(sent.ID) != string(carried.minted) || string(sent.ID) == string(caller.ID) {
+				t.Errorf("the child saw id %s, want the minted %s", sent.ID, carried.minted)
 			}
-			if key != sent.Key {
-				t.Errorf("the reported key %q does not correlate the message's own id %s", key, sent.ID)
+			if carried.key != sent.Key {
+				t.Errorf("the reported key %q does not correlate the message's own id %s", carried.key, sent.ID)
+			}
+			if carried.caller != caller.Key {
+				t.Errorf("the caller's own id is kept as %q, want %q", carried.caller, caller.Key)
 			}
 			if sent.Method != caller.Method {
 				t.Errorf("method = %q, want %q", sent.Method, caller.Method)
@@ -102,18 +106,29 @@ func TestSubstituteMintsTheIDTheChildSees(t *testing.T) {
 // TestMintedIDsAreUnique holds the other half. Concurrent requests on one
 // session mint at the same time, and two that collided would leave one of them
 // waiting on a correlation key the other had already claimed.
+//
+// Each id is also drawn at random rather than counted. A child that many
+// clients of one identity share sees every minted id, and a counter would let
+// one of them name the next request of another in a cancellation.
 func TestMintedIDsAreUnique(t *testing.T) {
 	const minters, each = 8, 128
-	s := newTestSession()
 
 	keys := make(chan string, minters*each)
 	var wait sync.WaitGroup
 	for range minters {
 		wait.Go(func() {
 			for range each {
-				id, key := s.mintID()
+				id, key := mintID()
 				if key != correlationKey(id) {
 					t.Errorf("key %q does not correlate id %s", key, id)
+				}
+				var text string
+				if err := json.Unmarshal(id, &text); err != nil {
+					t.Errorf("minted id %s is not a JSON string: %v", id, err)
+				}
+				random, err := base64.RawURLEncoding.DecodeString(strings.TrimPrefix(text, "tailgate-"))
+				if err != nil || len(random) != mintedIDBytes {
+					t.Errorf("minted id %s carries %d random bytes (%v), want %d", id, len(random), err, mintedIDBytes)
 				}
 				keys <- key
 			}
@@ -138,7 +153,7 @@ func TestMintedIDsAreUnique(t *testing.T) {
 // sending the caller's own id on because it could not be replaced.
 func TestSubstituteRefusesWhatIsNotAMessage(t *testing.T) {
 	s := newTestSession()
-	if _, _, err := s.substitute([]byte(`["not","an","object"]`)); !errors.Is(err, errInvalidMessage) {
+	if _, err := s.substitute(message{Line: []byte(`["not","an","object"]`)}); !errors.Is(err, errInvalidMessage) {
 		t.Fatalf("substitute = %v, want %v", err, errInvalidMessage)
 	}
 }
@@ -208,9 +223,9 @@ func TestDeliverRoutesByCorrelationKey(t *testing.T) {
 		t.Fatalf("open a subscription stream: %v", err)
 	}
 
-	minted, key := s.mintID()
-	waiter := make(chan []byte, 1)
-	s.pending[key] = waiter
+	minted, key := mintID()
+	answer := make(chan []byte, 1)
+	s.pending[key] = &waiter{answer: answer, minted: minted}
 
 	s.deliver([]byte(`{"jsonrpc":"2.0","method":"notifications/message","params":{}}`))
 	s.deliver([]byte(`{"jsonrpc":"2.0","id":"server-1","method":"sampling/createMessage"}`))
@@ -218,17 +233,17 @@ func TestDeliverRoutesByCorrelationKey(t *testing.T) {
 	s.deliver(fmt.Appendf(nil, `{"jsonrpc":"2.0","id":%s,"result":{"ok":true}}`, minted))
 
 	select {
-	case answer := <-waiter:
+	case line := <-answer:
 		var envelope struct {
 			Result struct {
 				OK bool `json:"ok"`
 			} `json:"result"`
 		}
-		if err := json.Unmarshal(answer, &envelope); err != nil {
+		if err := json.Unmarshal(line, &envelope); err != nil {
 			t.Fatalf("decode the answer: %v", err)
 		}
 		if !envelope.Result.OK {
-			t.Errorf("the waiter got %s", answer)
+			t.Errorf("the waiter got %s", line)
 		}
 	default:
 		t.Fatal("the waiting request was never answered")
