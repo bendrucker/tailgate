@@ -61,6 +61,26 @@ func TestNewRefusesStateDirReadableBeyondItsOwner(t *testing.T) {
 	}
 }
 
+// TestNewRefusesStateDirOwnedByAnotherUser covers what the mode cannot: a 0700
+// directory is private to its owner, who reads the node key out of it when
+// that owner is not tailgate.
+func TestNewRefusesStateDirOwnedByAnotherUser(t *testing.T) {
+	if os.Geteuid() != 0 {
+		t.Skip("chown to another user needs root")
+	}
+	dir := filepath.Join(t.TempDir(), "state")
+	if err := os.Mkdir(dir, 0o700); err != nil {
+		t.Fatalf("mkdir: %v", err)
+	}
+	if err := os.Chown(dir, 65534, -1); err != nil {
+		t.Fatalf("chown: %v", err)
+	}
+	_, err := New(Config{Hostname: "tailgate", StateDir: dir, Port: 443})
+	if err == nil || !strings.Contains(err.Error(), "owned by uid 65534") {
+		t.Fatalf("New error = %v, want the ownership refusal", err)
+	}
+}
+
 func TestNewStateDirPaths(t *testing.T) {
 	existing := t.TempDir()
 	file := filepath.Join(existing, "not-a-dir")
