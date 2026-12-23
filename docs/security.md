@@ -40,11 +40,16 @@ Any verification or authorization error denies the request.
 
 ### Credential Stripping
 
-No header an upstream could take for tailgate's own assertion about the caller survives. `proxy.StripRequest` runs in the router before dispatch and again in the HTTP transport on the way out, since `httputil.ReverseProxy` forwards inbound headers by default. It removes:
+`proxy.StripRequest` removes the headers an upstream is known to take for a proxy's assertion about the caller. It runs in the router before dispatch and again in the HTTP transport on the way out, since `httputil.ReverseProxy` forwards inbound headers by default. Every name is compared case-insensitively and with `_` read as `-`. It removes:
 
-- `Authorization`, `Proxy-Authorization`, `Cookie`, `Forwarded`, `X-Real-IP`, `X-Original-URL`, `X-Rewrite-URL`
-- any `X-Forwarded-` or `X-Tailgate-` header, case-insensitively and with `_` read as `-`
+- credentials: `Authorization`, `Proxy-Authorization`, `Cookie`
+- forwarding and client address: `Forwarded`, `X-Forwarded`, any `X-Forwarded-` header, `X-Real-IP`, `X-Client-IP`, `X-Cluster-Client-IP`, `True-Client-IP`, `CF-Connecting-IP`
+- request rewriting: `X-Original-URL`, `X-Rewrite-URL`
+- tailgate's own identity headers: any `X-Tailgate-` header
+- identity other authenticating proxies assert: `Remote-User`, `X-Remote-User`, `X-Remote-Email`, `X-Remote-Groups`, and any header starting `Tailscale-`, `X-Auth-Request-`, `X-Authenticated-`, `X-Webauth-`, `X-Goog-Authenticated-User-`, `X-Amzn-Oidc-`, or `X-Ms-Client-Principal`
 - every trailer
+
+This is a denylist. Any other header reaches the upstream as the caller sent it, so an upstream must not take identity, a client address, or authorization from a header outside the `X-Tailgate-` set below.
 
 The caller's identity travels in the request context, which no caller can write. `forward_identity` sends it to an HTTP upstream as `X-Tailgate-Subject`, `X-Tailgate-Email`, and `X-Tailgate-Client-Id`, written after the strip. It is off by default so a third-party upstream does not learn every caller's tailnet login name.
 
