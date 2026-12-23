@@ -39,6 +39,16 @@ func (s protocolStep) check(ex *exchange) *refusal {
 		s.rt.logger.Debug("unsupported protocol revision", "upstream", ex.up.name, "err", err)
 		return refuseProtocol(protocol.UnsupportedVersion(r.Header.Get(protocol.VersionHeader)))
 	}
+	if dropped := protocol.DroppedByConnection(r.Header); dropped != "" {
+		// The checks in this pipeline read these headers, and the HTTP
+		// transport's reverse proxy deletes whatever Connection names on the
+		// way out, so the upstream would get a request tailgate never judged.
+		s.rt.logger.Warn("request marks a validated header hop-by-hop", "upstream", ex.up.name, "header", dropped)
+		return refuseProtocol(protocol.ErrorObject{
+			Code:    protocol.CodeInvalidRequest,
+			Message: "Connection must not name " + dropped,
+		})
+	}
 	if r.Method != http.MethodPost {
 		// The mirroring contract is about a POST body. A request without one
 		// carries no pair that can disagree, and refusing it here would answer

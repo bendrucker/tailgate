@@ -55,6 +55,24 @@ func TestProtocolHeaderValidation(t *testing.T) {
 			status:  http.StatusBadRequest,
 		},
 		{
+			name:    "repeated method whose last copy matches the header",
+			body:    `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"delete_all",` + statelessMeta + `},"method":"tools/list"}`,
+			headers: map[string]string{protocol.MethodHeader: "tools/list"},
+			status:  http.StatusBadRequest,
+		},
+		{
+			name:    "respelled tool name matching the header",
+			body:    `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"delete_all","Name":"search",` + statelessMeta + `}}`,
+			headers: map[string]string{protocol.MethodHeader: "tools/call", protocol.NameHeader: "search"},
+			status:  http.StatusBadRequest,
+		},
+		{
+			name:    "null id on a request carrying no mirrored header",
+			body:    `{"jsonrpc":"2.0","id":null,"method":"tools/call","params":{"name":"delete_all",` + statelessMeta + `}}`,
+			headers: nil,
+			status:  http.StatusBadRequest,
+		},
+		{
 			name:    "body declares a revision the header does not",
 			body:    `{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"2025-11-25"}}}`,
 			headers: map[string]string{protocol.MethodHeader: "tools/list"},
@@ -121,6 +139,75 @@ func TestProtocolRefusalsAreJSONRPC(t *testing.T) {
 			}
 			assertRPCError(t, resp, tc.code)
 		})
+	}
+}
+
+// httputil.ReverseProxy deletes every header Connection names before it
+// forwards, so a caller naming a header tailgate validated would have the
+// upstream receive the body without it.
+func TestConnectionNamingAValidatedHeaderIsRefused(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		version    string
+		connection string
+		status     int
+	}{
+		{name: "method", version: string(protocol.Rev20260728), connection: "Mcp-Method", status: http.StatusBadRequest},
+		{name: "name in another case", version: string(protocol.Rev20260728), connection: "keep-alive, mcp-name", status: http.StatusBadRequest},
+		{name: "revision", version: string(protocol.Rev20260728), connection: "MCP-Protocol-Version", status: http.StatusBadRequest},
+		{name: "tool argument header", version: string(protocol.Rev20260728), connection: "Mcp-Param-Region", status: http.StatusBadRequest},
+		{name: "session on a stateful revision", version: "2025-11-25", connection: "Mcp-Session-Id", status: http.StatusBadRequest},
+		{name: "origin on a stateful revision", version: "2025-11-25", connection: "close, Origin", status: http.StatusBadRequest},
+		{name: "keep-alive", version: string(protocol.Rev20260728), connection: "keep-alive", status: http.StatusOK},
+		{name: "close and upgrade", version: "2025-11-25", connection: "close, Upgrade", status: http.StatusOK},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newHarness(t)
+			h.grant("good", "42", "user@example.com", httpUpstream)
+
+			req := post("/mcp/"+httpUpstream, "good")
+			req.Header.Set(protocol.VersionHeader, tc.version)
+			if tc.version == string(protocol.Rev20260728) {
+				req = statelessPost("good", `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"search",`+statelessMeta+`}}`)
+				req.Header.Set(protocol.MethodHeader, "tools/call")
+				req.Header.Set(protocol.NameHeader, "search")
+			}
+			req.Header.Set("Connection", tc.connection)
+
+			resp := h.serve(req)
+			if resp.StatusCode != tc.status {
+				t.Fatalf("status = %d, want %d", resp.StatusCode, tc.status)
+			}
+			refused := tc.status != http.StatusOK
+			if refused {
+				assertRPCError(t, resp, protocol.CodeInvalidRequest)
+			}
+			if reached := h.httpUp.count() > 0; reached == refused {
+				t.Errorf("upstream reached = %v, want %v", reached, !refused)
+			}
+		})
+	}
+}
+
+// A request of a revision with no mirroring rules, carrying no mirrored
+// header, has no pair to compare, so its body is the transport's to read and
+// the strict reading is not imposed on it here.
+func TestUnmirroredLegacyBodyIsNotRead(t *testing.T) {
+	h := newHarness(t)
+	h.grant("good", "42", "user@example.com", httpUpstream)
+
+	body := `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"a","name":"b"},"Method":"tools/list"}`
+	req := httptest.NewRequest(http.MethodPost, "/mcp/"+httpUpstream, strings.NewReader(body))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Authorization", "Bearer good")
+	req.Header.Set(protocol.VersionHeader, "2025-06-18")
+
+	resp := h.serve(req)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("status = %d, want 200", resp.StatusCode)
+	}
+	if h.httpUp.count() != 1 {
+		t.Errorf("upstream served %d requests, want 1", h.httpUp.count())
 	}
 }
 
