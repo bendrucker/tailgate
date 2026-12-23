@@ -45,7 +45,7 @@ jobs:
             ${{ steps.go-env.outputs.modules }}
           key: go-${{ runner.os }}-${{ runner.arch }}-${{ github.job }}-${{ hashFiles('go.mod', 'go.sum') }}
           restore-keys: go-${{ runner.os }}-${{ runner.arch }}-${{ github.job }}-
-      - uses: golangci/golangci-lint-action@v9.3.0
+      - uses: golangci/golangci-lint-action@v10.0.0
         with:
           version-file: .tool-versions
       - &go-cache-save
