@@ -163,12 +163,16 @@ The OAuth endpoints answer in OAuth's grammar, since no client probes them for a
 | Sessions do not survive a restart or reload | Bindings are in memory, so every session answers `404`, the signal to re-initialize. Only a caller whose token verifies can re-establish one. |
 | On-disk credentials rest on file permissions | The node key, TLS key, and config file are owner-only, checked at startup. A process at tailgate's uid is inside that boundary. `tsnet` cannot report state encryption on darwin, so there is none at rest there. |
 | Process-group cleanup is Unix-only | Elsewhere a stdio child's grandchildren can outlive its session. |
+| Identity is fixed at consent | A grant keeps refreshing for up to ninety days whatever happens to the person's tailnet membership, since the token endpoint is public and asks the tailnet nothing. Ending it takes a policy change and a `SIGHUP`, or a revocation at the person's own `/grants`. |
+| Passkeys are lost with `tokens.json` | A failed write removes the file, and passkeys with it at the next restart. The next approval then enrolls on first use again, and the page says the same as on a first enrollment. |
+| A relayed connection is the relaying member | `WhoIs` names the node a connection's address belongs to. Whoever reaches tailgate through a member's device, by a proxy, a port forward, a router that NATs onto the tailnet, or another account on a shared host, is that member. |
+| A shared node's users reach `/authorize` | Sharing the node admits another tailnet's users to the consent page under their own identities. Only a tagged node is refused there, so policy is what keeps them from a grant. |
 
 ### Grants Persist Beside the Node Key
 
 With `state_dir` set and the keychain readable, grants and passkeys persist in `state_dir/tokens.json`:
 
-- Written at `0600`, and refused at startup if readable beyond its owner.
+- Written at `0600`. A file readable beyond its owner is not read: tailgate logs the error, moves the file aside as `tokens.json.unreadable`, and starts with empty tables.
 - Holds each token only as its HMAC digest, beside grant metadata and public passkey records, so reading it yields no bearer.
 - A keychain item, restricted by code signature to the binary that created it, holds the HMAC key and a generation counter.
 - A MAC over tables and generation rejects any record tailgate did not write. An older generation, such as a restored backup, is refused so it cannot revive a revoked grant.
