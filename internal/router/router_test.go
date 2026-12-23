@@ -856,6 +856,11 @@ type remoteAddrConn struct {
 
 func (c *remoteAddrConn) RemoteAddr() net.Addr { return c.remote }
 
+// panickingConn is a connection that cannot be asked where it came from.
+type panickingConn struct{ net.Conn }
+
+func (panickingConn) RemoteAddr() net.Addr { panic("remote address unavailable") }
+
 // Funnel replaces the connection's RemoteAddr with the relaying tailnet node,
 // so an address read from there would charge every internet client to one
 // bucket. The client's own address rides on the FunnelConn the TLS listener
@@ -894,6 +899,16 @@ func TestClientAddr(t *testing.T) {
 		{
 			name: "connection with an unparseable address",
 			conn: func(c net.Conn) net.Conn { return c },
+			want: netip.Addr{},
+		},
+		{
+			name: "connection reset before it was accepted",
+			conn: func(c net.Conn) net.Conn { return &remoteAddrConn{Conn: c} },
+			want: netip.Addr{},
+		},
+		{
+			name: "reset connection behind tls",
+			conn: func(c net.Conn) net.Conn { return tls.Server(&remoteAddrConn{Conn: c}, &tls.Config{}) },
 			want: netip.Addr{},
 		},
 	} {
@@ -962,6 +977,14 @@ func TestPeerAddr(t *testing.T) {
 		{
 			name: "connection with an unparseable address",
 			conn: func(c net.Conn) net.Conn { return c },
+		},
+		{
+			name: "connection reset before it was accepted",
+			conn: func(c net.Conn) net.Conn { return &remoteAddrConn{Conn: c} },
+		},
+		{
+			name: "reset connection behind tls",
+			conn: func(c net.Conn) net.Conn { return tls.Server(&remoteAddrConn{Conn: c}, &tls.Config{}) },
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -1080,6 +1103,25 @@ func TestServerRecordsTheConnectionAddresses(t *testing.T) {
 			wantClient: peer.Addr(),
 			wantPeer:   peer,
 		},
+		{
+			// gVisor's gonet.TCPConn reports a nil address once the peer has
+			// reset the connection, and ConnContext runs in the accept loop,
+			// where a nil dereference ends the process.
+			name: "tailnet connection reset before it was accepted",
+			conn: func(c net.Conn) net.Conn { return &remoteAddrConn{Conn: c} },
+		},
+		{
+			name: "reset tailnet connection behind tls",
+			conn: func(c net.Conn) net.Conn { return tls.Server(&remoteAddrConn{Conn: c}, &tls.Config{}) },
+		},
+		{
+			name: "connection that panics when inspected",
+			conn: func(c net.Conn) net.Conn { return panickingConn{c} },
+		},
+		{
+			name: "panicking connection behind tls",
+			conn: func(c net.Conn) net.Conn { return tls.Server(panickingConn{c}, &tls.Config{}) },
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			local, remote := net.Pipe()
@@ -1088,6 +1130,9 @@ func TestServerRecordsTheConnectionAddresses(t *testing.T) {
 				remote.Close()
 			})
 			ctx := server.ConnContext(context.Background(), tc.conn(local))
+			if ctx == nil {
+				t.Fatal("ConnContext returned a nil context, which http.Server panics on")
+			}
 			if got := auth.ClientAddrFrom(ctx); got != tc.wantClient {
 				t.Errorf("recorded client address = %v, want %v", got, tc.wantClient)
 			}
@@ -1095,6 +1140,48 @@ func TestServerRecordsTheConnectionAddresses(t *testing.T) {
 				t.Errorf("recorded peer address = %v, want %v", got, tc.wantPeer)
 			}
 		})
+	}
+}
+
+// resetListener hands out connections that report no remote address, as
+// tsnet's netstack does for one the peer reset before it was accepted.
+type resetListener struct{ net.Listener }
+
+func (l resetListener) Accept() (net.Conn, error) {
+	c, err := l.Listener.Accept()
+	if err != nil {
+		return nil, err
+	}
+	return &remoteAddrConn{Conn: c}, nil
+}
+
+// The accept loop has no recovery of its own, so a connection it cannot
+// describe must cost that connection its attribution and nothing else.
+func TestServerSurvivesAConnectionWithNoRemoteAddress(t *testing.T) {
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("Listen: %v", err)
+	}
+	peers := make(chan netip.AddrPort, 2)
+	server := Server(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		peers <- auth.PeerAddrFrom(r.Context())
+	}))
+	go func() { _ = server.Serve(resetListener{listener}) }()
+	t.Cleanup(func() { server.Close() })
+
+	for range 2 {
+		resp, err := http.Get("http://" + listener.Addr().String() + "/")
+		if err != nil {
+			t.Fatalf("Get: %v", err)
+		}
+		resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			t.Errorf("status = %d, want %d", resp.StatusCode, http.StatusOK)
+		}
+		if peer := <-peers; peer.IsValid() {
+			t.Errorf("peer address = %v, want none", peer)
+		}
+		http.DefaultClient.CloseIdleConnections()
 	}
 }
 
