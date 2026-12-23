@@ -55,16 +55,21 @@ func (s *Server) serveAuthorize(w http.ResponseWriter, r *http.Request) {
 }
 
 // serveConsent validates an authorization request and renders the consent
-// page. The person on the connection is identified before the client's
-// metadata document is fetched, so a node with no person behind it cannot
-// make tailgate fetch a URL of its choosing. Failures before the redirect
-// URI is validated are answered as pages, since there is nowhere trustworthy
-// to send the browser. Failures after it go back to the client through the
-// redirect URI, per RFC 6749 section 4.1.2.1.
+// page. Fetching the client's metadata document is an egress path, so it
+// waits on everything that can refuse the request without it: the browser
+// must be navigating to the page, a person must be behind the connection,
+// and policy must not already deny them the upstream the request names.
+// Failures before the redirect URI is validated are answered as pages, since
+// there is nowhere trustworthy to send the browser. Failures after it go back
+// to the client through the redirect URI, per RFC 6749 section 4.1.2.1.
 func (s *Server) serveConsent(w http.ResponseWriter, r *http.Request) {
 	peer := auth.PeerAddrFrom(r.Context())
 	if !peer.IsValid() {
 		s.renderNotOnTailnet(w)
+		return
+	}
+	if !navigation(r.Header) {
+		s.renderError(w, http.StatusBadRequest, "Open this page directly", "The browser asked for this page as part of another page rather than navigating to it, so tailgate will not start an authorization. Open the link from the client directly.")
 		return
 	}
 
@@ -87,6 +92,15 @@ func (s *Server) serveConsent(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		s.renderFailure(w, http.StatusForbidden, "Not identified", "tailgate could not tell who is asking.", err)
 		return
+	}
+	resourceURL := query.Get("resource")
+	upstream, known := s.upstreamFor(resourceURL)
+	if known {
+		if decision := s.allows(identity, clientID, resourceURL, upstream); !decision.Allow {
+			s.logger.Warn("refusing consent no policy would honor", "client_id", logValue(clientID), "upstream", logValue(upstream), "sub", identity.Subject, "reason", decision.Reason)
+			s.renderError(w, http.StatusForbidden, "No access to "+upstream, "No policy rule lets you reach "+upstream+" through this client, so tailgate will not issue a token for it. A rule for "+upstream+" in tailgate's config grants access.")
+			return
+		}
 	}
 	client, err := s.clients.Fetch(r.Context(), clientID)
 	if err != nil {
@@ -117,15 +131,8 @@ func (s *Server) serveConsent(w http.ResponseWriter, r *http.Request) {
 		redirectError(w, r, redirectURI, state, "invalid_request", "PKCE with the S256 code_challenge_method is required")
 		return
 	}
-	resourceURL := query.Get("resource")
-	upstream, ok := s.upstreamFor(resourceURL)
-	if !ok {
+	if !known {
 		redirectError(w, r, redirectURI, state, "invalid_target", "resource must be the canonical URL of a configured upstream")
-		return
-	}
-	if decision := s.allows(identity, clientID, resourceURL, upstream); !decision.Allow {
-		s.logger.Warn("refusing consent no policy would honor", "client_id", logValue(clientID), "upstream", logValue(upstream), "sub", identity.Subject, "reason", decision.Reason)
-		s.renderError(w, http.StatusForbidden, "No access to "+upstream, "No policy rule lets you reach "+upstream+" through this client, so tailgate will not issue a token for it. A rule for "+upstream+" in tailgate's config grants access.")
 		return
 	}
 
@@ -137,7 +144,7 @@ func (s *Server) serveConsent(w http.ResponseWriter, r *http.Request) {
 	}
 
 	existing := s.existingGrants(identity.Subject, clientID, resourceURL)
-	handle, ok := s.pending.put(pendingAuthorization{
+	handle, ok := s.pending.putWithin(pendingAuthorization{
 		clientID:    clientID,
 		redirectURI: redirectURI,
 		state:       state,
@@ -147,7 +154,7 @@ func (s *Server) serveConsent(w http.ResponseWriter, r *http.Request) {
 		subject:     identity.Subject,
 		passkey:     passkey,
 		replaceable: grantIDs(existing),
-	})
+	}, maxPendingPerSubject, func(other pendingAuthorization) bool { return other.subject == identity.Subject })
 	if !ok {
 		redirectError(w, r, redirectURI, state, "temporarily_unavailable", "too many authorization requests are waiting on a decision")
 		return
@@ -168,6 +175,24 @@ func (s *Server) serveConsent(w http.ResponseWriter, r *http.Request) {
 		Enroll:       passkey.enroll,
 		Existing:     existingRows(existing),
 	})
+}
+
+// navigation reports whether the browser says it is navigating to the page,
+// by the fetch metadata it sends. The consent page is a GET authenticated by
+// where it comes from, so an image, script, or fetch on any page the person
+// has open would otherwise render one in their name, fetching a client
+// document and taking one of their pending requests each time. A request
+// without the headers passes, since every current browser sends them and a
+// tool that is no browser has no page behind it.
+func navigation(h http.Header) bool {
+	for name, want := range map[string]string{"Sec-Fetch-Dest": "document", "Sec-Fetch-Mode": "navigate"} {
+		for _, value := range h.Values(name) {
+			if value != want {
+				return false
+			}
+		}
+	}
+	return true
 }
 
 // serveDecision consumes the pending request the consent form names and

@@ -56,7 +56,7 @@ Every token carries an [RFC 8707](https://www.rfc-editor.org/rfc/rfc8707) audien
 
 A `client_id` must be an HTTPS URL with a path and no userinfo, fragment, or dot segments. The document there must repeat that exact URL and carry no secret or shared-secret auth method. A token request carrying a secret is refused too.
 
-Fetching a stranger's URL is an egress path, so it waits until tailgate has identified the tailnet peer. The fetch:
+Fetching a stranger's URL is an egress path, so it waits until tailgate has identified the tailnet peer and found no policy refusal for the upstream the request names. A request naming no configured upstream is refused only after the fetch, through the client. The fetch:
 
 - dials only global unicast addresses after DNS resolution, never private, loopback, or tailnet ranges
 - follows no redirects
@@ -71,6 +71,7 @@ The approver is the user the tailnet puts behind the connection, recorded when t
 
 - The decision must come from that user over the tailnet within ten minutes, and each pending entry answers once.
 - The `Origin` check guards the form, and the pending handle is unguessable.
+- The page renders only for a navigation. A `GET` whose `Sec-Fetch-Dest` or `Sec-Fetch-Mode` says otherwise, such as an image on another site, is refused before anything is identified or fetched. A request without those headers passes.
 - A tagged node has no person behind it and is refused.
 - Policy is checked before the page offers a grant and again at the decision, so a person no rule allows gets nothing to approve.
 
@@ -124,7 +125,7 @@ This is a uid boundary, not a sandbox. The child shares tailgate's network, file
 - A request body has 30 seconds to arrive. The deadline ends with the body and never cuts a response stream.
 - Bodies are buffered against a [size cap](deploying.md#limits).
 - Per-exchange timeouts bound every response except contractually open-ended streams.
-- Every in-memory table is capped. Token tables evict the least recently used entry, and a full pending-authorization table refuses new consent pages. The rotated-refresh record refuses new entries rather than evict, so a lineage rotating in a loop cannot push out the entry that catches it, and logs each miss at warn.
+- Every in-memory table is capped. Token tables evict the least recently used entry, and a full pending-authorization table refuses new consent pages. One person holds at most eight pending authorizations, and a ninth evicts their oldest, so no one person's browser fills the table for everyone. The rotated-refresh record refuses new entries rather than evict, so a lineage rotating in a loop cannot push out the entry that catches it, and logs each miss at warn.
 
 ### Header and Body Agreement
 
