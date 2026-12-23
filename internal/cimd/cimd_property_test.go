@@ -121,6 +121,7 @@ func TestParseDocumentAcceptsOnlyUntwistedDocuments(t *testing.T) {
 		}),
 	)
 	secrets := hegel.SampledFrom([]any{"s3cret", "", 0, false, nil, []string{}, map[string]string{}})
+	authMethods := hegel.SampledFrom([]string{"client_secret_basic", "client_secret_post", "client_secret_jwt", "private_key_jwt", "None"})
 	twists := map[string]func(*hegel.T, map[string]any){
 		"client_id": func(ht *hegel.T, doc map[string]any) {
 			doc["client_id"] = doc["client_id"].(string) + hegel.Draw(ht, hegel.FromRegex(`[ -~]{1,5}`, true))
@@ -132,7 +133,12 @@ func TestParseDocumentAcceptsOnlyUntwistedDocuments(t *testing.T) {
 			doc["client_secret_expires_at"] = hegel.Draw(ht, secrets)
 		},
 		"token_endpoint_auth_method": func(ht *hegel.T, doc map[string]any) {
-			doc["token_endpoint_auth_method"] = hegel.Draw(ht, hegel.SampledFrom([]string{"client_secret_basic", "client_secret_post", "client_secret_jwt", "None"}))
+			delete(doc, "token_endpoint_auth_methods_supported")
+			doc["token_endpoint_auth_method"] = hegel.Draw(ht, authMethods)
+		},
+		"token_endpoint_auth_methods_supported": func(ht *hegel.T, doc map[string]any) {
+			// A nil slice would marshal as null, which reads as an absent list.
+			doc["token_endpoint_auth_methods_supported"] = append([]string{}, hegel.Draw(ht, hegel.Lists(authMethods).MaxSize(3))...)
 		},
 		"no redirect_uris": func(_ *hegel.T, doc map[string]any) { doc["redirect_uris"] = []string{} },
 		"bad redirect_uri": func(ht *hegel.T, doc map[string]any) {
@@ -156,6 +162,13 @@ func TestParseDocumentAcceptsOnlyUntwistedDocuments(t *testing.T) {
 			"client_name":                want.ClientName,
 			"redirect_uris":              want.RedirectURIs,
 			"token_endpoint_auth_method": want.TokenEndpointAuthMethod,
+		}
+		if hegel.Draw(ht, hegel.Booleans()) {
+			methods := hegel.Draw(ht, hegel.Lists(authMethods).MaxSize(3))
+			at := hegel.Draw(ht, hegel.Integers(0, len(methods)))
+			doc["token_endpoint_auth_methods_supported"] = slices.Insert(slices.Clone(methods), at, "none")
+			want.TokenEndpointAuthMethod = hegel.Draw(ht, authMethods)
+			doc["token_endpoint_auth_method"] = want.TokenEndpointAuthMethod
 		}
 		got, err := parseDocument(clientID, marshal(ht, doc))
 		if err != nil {

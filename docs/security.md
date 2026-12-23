@@ -54,7 +54,7 @@ Every token carries an [RFC 8707](https://www.rfc-editor.org/rfc/rfc8707) audien
 
 ### Client Identification
 
-A `client_id` must be an HTTPS URL with a path and no userinfo, fragment, or dot segments. The document there must repeat that exact URL and carry no secret or shared-secret auth method. A token request carrying a secret is refused too.
+A `client_id` must be an HTTPS URL with a path and no userinfo, fragment, or dot segments. The document there must repeat that exact URL, carry no secret, and allow the `none` auth method, even if the client prefers another. A token request carrying a secret is refused too.
 
 Fetching a stranger's URL is an egress path, so it waits until tailgate has identified the tailnet peer. The fetch:
 

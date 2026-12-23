@@ -5,7 +5,7 @@
 // client's redirect URIs and display name, so the authorization server needs
 // no registry of clients and no shared secret: the client is public, proves
 // possession of nothing, and is bound to its redirect URIs by the document
-// its own origin publishes. claude.ai and FastMCP identify themselves this way.
+// its own origin publishes. claude.ai, ChatGPT, and FastMCP identify themselves this way.
 //
 // Fetching a URL a stranger chose is an egress path off an internet-facing
 // process, so the production client refuses every address that is not global
@@ -19,6 +19,7 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
+	"slices"
 	"strings"
 )
 
@@ -52,8 +53,8 @@ type Document struct {
 	// RedirectURIs are the only redirect targets the client may name on an
 	// authorization request.
 	RedirectURIs []string `json:"redirect_uris"`
-	// TokenEndpointAuthMethod must be "none" or absent. A metadata document
-	// cannot carry a secret, so it cannot register a confidential client.
+	// TokenEndpointAuthMethod is the method the client prefers. It may be one
+	// tailgate does not serve when the document also lists "none".
 	TokenEndpointAuthMethod string `json:"token_endpoint_auth_method"`
 }
 
@@ -96,6 +97,10 @@ func ParseClientID(raw string) (*url.URL, error) {
 type wireDocument struct {
 	Document
 
+	// TokenEndpointAuthMethods is every method the client can use, from OpenID
+	// Connect RP Metadata Choices. It is nil when the document omits it.
+	TokenEndpointAuthMethods []string `json:"token_endpoint_auth_methods_supported"`
+
 	ClientSecret          json.RawMessage `json:"client_secret"`
 	ClientSecretExpiresAt json.RawMessage `json:"client_secret_expires_at"`
 }
@@ -112,7 +117,9 @@ func parseDocument(clientID string, body []byte) (*Document, error) {
 		return nil, fmt.Errorf("%w: client_id does not match the document URL", ErrInvalidDocument)
 	case wire.ClientSecret != nil || wire.ClientSecretExpiresAt != nil:
 		return nil, fmt.Errorf("%w: a metadata document cannot carry a client secret", ErrInvalidDocument)
-	case doc.TokenEndpointAuthMethod != "" && doc.TokenEndpointAuthMethod != "none":
+	case wire.TokenEndpointAuthMethods != nil && !slices.Contains(wire.TokenEndpointAuthMethods, "none"):
+		return nil, fmt.Errorf("%w: token_endpoint_auth_methods_supported %q does not include none", ErrInvalidDocument, wire.TokenEndpointAuthMethods)
+	case wire.TokenEndpointAuthMethods == nil && doc.TokenEndpointAuthMethod != "" && doc.TokenEndpointAuthMethod != "none":
 		return nil, fmt.Errorf("%w: token_endpoint_auth_method %q is not supported, only none", ErrInvalidDocument, doc.TokenEndpointAuthMethod)
 	case len(doc.RedirectURIs) == 0:
 		return nil, fmt.Errorf("%w: redirect_uris is required", ErrInvalidDocument)
