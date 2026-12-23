@@ -202,7 +202,7 @@ func (f *Fetcher) retrieve(ctx context.Context, clientID string) (*Document, tim
 		return nil, 0, fmt.Errorf("%w: %s answered %d", ErrFetch, clientID, resp.StatusCode)
 	}
 	if !isJSON(resp.Header.Get("Content-Type")) {
-		return nil, 0, fmt.Errorf("%w: %s answered with %q rather than JSON", ErrFetch, clientID, resp.Header.Get("Content-Type"))
+		return nil, 0, fmt.Errorf("%w: %s answered with %q rather than JSON", ErrFetch, clientID, excerpt(resp.Header.Get("Content-Type")))
 	}
 	body, err := io.ReadAll(io.LimitReader(resp.Body, maxDocumentBytes+1))
 	if err != nil {

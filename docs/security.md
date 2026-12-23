@@ -60,10 +60,10 @@ Fetching a stranger's URL is an egress path, so it waits until tailgate has iden
 
 - dials only global unicast addresses after DNS resolution, never private, loopback, or tailnet ranges, an IPv6 range that embeds an IPv4 address (NAT64, 6to4, Teredo, IPv4-compatible, IPv4-translated), or a documentation, benchmarking, or reserved block
 - follows no redirects
-- caps the document at 16 KiB
+- caps the document at 16 KiB and the response headers at 32 KiB
 - never caches a failure
 
-The `redirect_uri` must exactly match the document, except the loopback port [RFC 8252](https://www.rfc-editor.org/rfc/rfc8252#section-7.3) requires, and there the rest is compared as written with no userinfo on either side. The consent page shows the document's host and warns by name when the code goes elsewhere, since a hosted client naming a `localhost` redirect is the impersonation the draft warns about.
+The `redirect_uri` must exactly match the document, except the loopback port [RFC 8252](https://www.rfc-editor.org/rfc/rfc8252#section-7.3) requires, and there the rest is compared as written with no userinfo on either side. The consent page shows the document's host beside the name the document claims, which is cut to 128 characters and stripped of control and bidirectional-override characters. It warns by name when the code goes elsewhere, since a hosted client naming a `localhost` redirect is the impersonation the draft warns about.
 
 A document registering a redirect URI with a `javascript`, `data`, `vbscript`, `file`, `blob`, or `about` scheme is refused. A request that fails after its redirect URI validates and before a consent page is shown gets an error page with a link that carries the error to the client, never a redirect, so a request built to fail cannot send a tailnet visitor to a registered URI unasked ([RFC 9700](https://www.rfc-editor.org/rfc/rfc9700#section-4.11)). Once a person answers a consent page, errors redirect.
 

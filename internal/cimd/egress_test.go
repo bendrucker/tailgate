@@ -111,4 +111,7 @@ func TestClientFollowsNoRedirects(t *testing.T) {
 	if transport.Proxy != nil {
 		t.Error("transport uses a proxy")
 	}
+	if got := transport.MaxResponseHeaderBytes; got != maxResponseHeaderBytes {
+		t.Errorf("MaxResponseHeaderBytes = %d, want %d", got, maxResponseHeaderBytes)
+	}
 }
