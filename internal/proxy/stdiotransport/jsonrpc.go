@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+
+	"github.com/bendrucker/tailgate/internal/protocol"
 )
 
 const jsonrpcVersion = "2.0"
@@ -28,13 +30,14 @@ type message struct {
 	Key string
 }
 
+// parseMessage reads a message through the same strict envelope reader the
+// header check uses, so the method and id tailgate dispatches and correlates
+// on are the ones the child reads from the line it is handed: a message that
+// repeats a member, or respells one in another case, is refused rather than
+// read one way here and another way there.
 func parseMessage(raw []byte) (message, error) {
-	var envelope struct {
-		JSONRPC string          `json:"jsonrpc"`
-		Method  string          `json:"method"`
-		ID      json.RawMessage `json:"id"`
-	}
-	if err := json.Unmarshal(raw, &envelope); err != nil {
+	envelope, err := protocol.ReadEnvelope(raw)
+	if err != nil {
 		return message{}, errInvalidMessage
 	}
 	if envelope.JSONRPC != jsonrpcVersion {

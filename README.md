@@ -1,120 +1,113 @@
 # tailgate
 
-tailgate fronts [Model Context Protocol](https://modelcontextprotocol.io) servers behind Tailscale. It embeds a Tailscale node with [tsnet](https://tailscale.com/kb/1244/tsnet), exposes itself over [Funnel](https://tailscale.com/kb/1223/funnel), issues the OAuth tokens its clients present, and forwards only authorized calls to the MCP servers behind it. It stops identities tailgating their way into servers you exposed to the internet on purpose.
+Inbound MCP gateway server that makes it simple to proxy multiple MCP servers from your [tailnet](https://tailscale.com/docs/concepts/tailnet), with OAuth required, accessible from anywhere on the public internet. Most commonly: the Claude and ChatGPT web/mobile apps.
 
 <p align="center">
-  <img src="docs/images/topology.svg" width="800" alt="An MCP client on the public internet reaches the tailgate node through the Tailscale Funnel edge. A person's browser on the tailnet reaches the same node directly to approve the client. tailgate forwards authorized calls to HTTP, Unix-socket, and stdio MCP servers on the local machine.">
+  <a href="docs/architecture.md">
+    <img src="docs/images/overview.svg" width="640" alt="Claude, on a phone or the web, calls tools through Tailscale Funnel. The calls reach tailgate, which runs on your machine as a node on your tailnet, requires OAuth, and passes them to your MCP servers, such as files and sqlite. You approve Claude from a browser on the same tailnet.">
+  </a>
 </p>
 
 ## Status
 
-tailgate works end to end and fronts the author's own MCP servers for Claude and other clients. It is pre-1.0 because the [Client ID Metadata Document](https://datatracker.ietf.org/doc/draft-ietf-oauth-client-id-metadata-document/) draft and MCP's authorization specification are still moving, and a change there can require a change here.
+Tailgate is in active development. I use it daily with Claude and am fixing bugs quickly. But individual versions may change significantly and release notes and documentation will be light.
 
-## Authorization
+## Use Case
 
-tailgate is both the OAuth authorization server and the resource server. A client identifies itself with a Client ID Metadata Document, an HTTPS URL that tailgate fetches, so nothing is registered and no client secret exists.
+You have an MCP server running on a desktop machine, and you want to reach it from the Claude app on your phone. In reality, that means Anthropic's servers need to access your computer. Every Claude app, including mobile, [connects from Anthropic's cloud](https://support.claude.com/en/articles/11175166-get-started-with-custom-connectors-using-remote-mcp).
 
-<p align="center">
-  <img src="docs/images/authorization.svg" width="800" alt="Sequence of a first connection. The client's request without a token gets a 401 naming tailgate's metadata. The client sends the person's browser to /authorize. tailgate identifies the person from the tailnet connection, fetches the client's metadata document, and shows the consent page. The person approves with a passkey, the client redeems the code at /token, and its next request carries the bearer token.">
-</p>
+IP allowlisting is useless here. [All Anthropic customers share the same addresses](https://platform.claude.com/docs/en/api/ip-addresses), and anybody can sign up for an account and point a Claude cloud session at your server. ChatGPT works the same way. OpenAI says an allowlist of its addresses identifies its network, ["not a specific user or workspace"](https://developers.openai.com/api/docs/guides/ip-addresses). If you're going to expose an MCP server this way, you should be prepared to adopt a full zero trust posture.
 
-The client arrives over Funnel, and the person approving it must open the consent page from a device on the tailnet, where the connection says who they are. The tailnet names the device and can't say who is at it, so approving takes the person's passkey. The first approval enrolls one.
+That's what Tailgate is for. It joins your tailnet as its own node and gets a public HTTPS hostname through [Tailscale Funnel](https://tailscale.com/docs/features/tailscale-funnel), so you don't need a domain or an open port. Every MCP request needs an OAuth token, wherever it comes from. You approve each client with a passkey, from a device on your tailnet, and each approval covers one server.
 
-<p align="center">
-  <img src="docs/images/consent-enroll.png" width="380" align="top" alt="The consent page on a first approval. It names the client, the host that published its metadata document, and the upstream, and says approving creates a passkey.">
-  <img src="docs/images/consent-replace.png" width="380" align="top" alt="The consent page when the client already holds a token for the upstream. It offers to replace that token or keep both.">
-</p>
+The alternative is a tunnel that goes in the other direction. [Anthropic](https://claude.com/docs/connectors/mcp-tunnels/overview) and [OpenAI](https://developers.openai.com/api/docs/guides/secure-mcp-tunnels) each have one. You run their client inside your network, and it dials out to them. That's certainly an option, but each one only serves its own vendor, and Anthropic limits its tunnels in the Claude app to Enterprise organizations. It's also a different philosophy. A tunnel keeps your server off the internet. Tailgate puts it on the internet and secures it.
 
-Each token covers one upstream. `/grants` lists the tokens issued in a person's name and revokes them.
+## Setup
 
-<p align="center">
-  <img src="docs/images/grants.png" width="380" alt="The grants page, listing each connected client by upstream with a Revoke button.">
-</p>
+You need a tailnet with [MagicDNS and HTTPS](https://tailscale.com/docs/how-to/set-up-https-certificates) turned on. Funnel also has to be allowed in your [tailnet policy file](https://tailscale.com/docs/features/tailscale-funnel):
 
-[Connecting Clients](docs/deploying.md#connecting-clients) walks through an approval, [Getting a Token](docs/deploying.md#getting-a-token) has every request in the exchange, and [Consent](docs/security.md#consent) covers what the passkey check verifies.
+```jsonc
+"nodeAttrs": [{ "target": ["autogroup:member"], "attr": ["funnel"] }]
+```
 
-## Requests
+### Install
 
-<p align="center">
-  <img src="docs/images/request.svg" width="800" alt="The checks a request to /mcp/name passes in order: origin, authenticate, authorize, session, body, protocol, then dispatch to the upstream with the client's token stripped. Each check shows the status it refuses with.">
-</p>
-
-tailgate keeps only an HMAC-SHA256 digest of each token. On every request it looks the bearer token up, checks that the token's audience is the requested upstream, and applies policy. It logs every allow and deny and strips the client's token before forwarding. [Request Pipeline](docs/architecture.md#request-pipeline) gives the order and the reasons for it.
-
-tailgate speaks every MCP revision from [2024-11-05](https://modelcontextprotocol.io/specification/2024-11-05) through [2026-07-28](https://modelcontextprotocol.io/specification/2026-07-28) and resolves each request's revision from its `MCP-Protocol-Version` header, because it controls neither the clients it serves nor the servers it fronts.
-
-## Installing
+On an Apple silicon Mac, install the [signed release](docs/deploying.md#installing). Anywhere else, build it:
 
 ```sh
 go install github.com/bendrucker/tailgate@latest
 ```
 
-- [`docs/deploying.md`](docs/deploying.md) covers everything between that and a serving node.
-- [`docs/architecture.md`](docs/architecture.md) maps the internals.
-- [`docs/security.md`](docs/security.md) states the trust boundaries and known limitations.
+Only the signed release saves approvals across restarts. A `go install` build keeps them in memory, so you'll approve each client again whenever it restarts.
 
-## Configuration
+### Configure
 
-tailgate reads a [HuJSON](https://github.com/tailscale/hujson) file, the same format Tailscale ACL policies use. The loader rejects unknown fields, so a typo fails at startup instead of silently dropping config.
+Save this as `tailgate.hujson`, with your own tailnet, email, and servers:
 
 ```jsonc
 {
   "node": {
     "hostname": "tailgate",
     "tailnet": "example.ts.net",
-    "state_dir": "/var/lib/tailgate",
+    "state_dir": "/Users/you/.local/state/tailgate",
     "port": 443,
-
-    // Optional. Tagging moves the node's identity into policy and turns off
-    // key expiry along with it. See Deployment.
-    // "tags": ["tag:tailgate"],
   },
   "upstreams": [
-    { "name": "github", "transport": "http", "url": "http://127.0.0.1:9000/mcp" },
-    {
-      // The server checks each connection's peer against tailgate's designated
-      // requirement: anchor apple generic and identifier "dev.bendrucker.tailgate" and
-      // certificate leaf[subject.OU] = <TEAM_ID>
-      "name": "sqlite",
-      "transport": "http",
-      "url": "http://sqlite/mcp",
-      "socket": "/Users/you/.local/state/sqlite-mcp/mcp.sock",
-    },
+    // Tailgate runs this one itself.
     {
       "name": "files",
       "transport": "stdio",
       "command": "npx",
-      "args": ["-y", "@modelcontextprotocol/server-filesystem", "/srv/shared"],
-      "max_children": 4,
-      "idle_timeout": "5m",
+      "args": ["-y", "@modelcontextprotocol/server-filesystem@2.5.0", "/Users/you/notes"],
     },
+    // This one is already running on port 9000.
+    { "name": "sqlite", "transport": "http", "url": "http://127.0.0.1:9000/mcp" },
+    // ...
   ],
   "policy": [
-    { "upstream": "github", "allow": [ { "email": "you@example.com" } ] },
-    { "upstream": "files", "allow": [ { "sub": "12345" } ] },
+    { "upstream": "files", "allow": [{ "email": "you@example.com" }] },
+    { "upstream": "sqlite", "allow": [{ "email": "you@example.com" }] },
+    // ...
   ],
 }
 ```
 
-| Field | Meaning |
-| --- | --- |
-| `node.port` | A port Funnel supports: 443, 8443, or 10000 |
-| `upstreams[].name` | The path segment and the OAuth audience, so a token minted for `/mcp/github` can't be replayed against `/mcp/files` |
-| `upstreams[].socket` | Dials an HTTP upstream over that Unix-domain socket. `url` then supplies only the request path and `Host` header. See [Unix-Socket Upstreams](docs/deploying.md#unix-socket-upstreams) |
-| `upstreams[].forward_identity` | Sends an HTTP upstream the caller's subject, email, and client ID in `X-Tailgate-` headers. See [Credential Stripping](docs/security.md#credential-stripping) |
-| `policy` | Allow-only. An upstream with no rule is reachable by nobody. See [Connecting Clients](docs/deploying.md#connecting-clients) |
+`email` is your Tailscale login. A server with no policy is closed to everyone, including you. [Configuration](docs/deploying.md#configuration) covers the rest.
 
-The struct in [`internal/config/config.go`](internal/config/config.go) is the schema for everything else.
+### Run
 
-## Development
+From the same directory:
 
 ```sh
-make build  # compile
-make test   # go test -race
-make fmt    # gofumpt and goimports
-make lint   # golangci-lint, which runs go vet and staticcheck among others
-make vuln   # govulncheck
-make ci     # all of the above except fmt
+chmod 600 tailgate.hujson
+tailgate -open-login
 ```
 
-`.tool-versions` pins golangci-lint, which `mise install` provides.
+Tailgate won't start if other users can read the config, since it can hold credentials for your servers.
+
+The first run opens your browser to add the node to your tailnet. Later runs don't need `-open-login`. The new hostname can take about ten minutes to show up in public DNS, so give it that long before you connect anything.
+
+To keep it running, see [Running as a Service](docs/deploying.md#running-as-a-service).
+
+### Connect
+
+In Claude, go to **Customize > Connectors**, click **Add custom connector**, and paste the server's URL:
+
+```text
+https://tailgate.example.ts.net/mcp/files
+```
+
+When you connect it, Claude opens Tailgate's approval page. Your phone works for this too, as long as Tailscale is on. The first approval creates your passkey. Save it somewhere that syncs, like iCloud Keychain or 1Password, so you can approve from your other devices.
+
+<p align="center">
+  <img src="docs/images/consent-enroll.png" width="380" alt="Tailgate's approval page the first time. It names the client, the host that published its metadata document, and the server it wants, and says approving creates a passkey.">
+</p>
+
+Repeat with `/mcp/sqlite` for the next server. `https://tailgate.example.ts.net/grants` lists what you've approved, with a button to revoke each one.
+
+## Documentation
+
+- [Architecture](docs/architecture.md): how a request gets from the client to your server, and how the OAuth flow works.
+- [Deploying](docs/deploying.md): signed builds, configuration, running under launchd or systemd, and logging.
+- [Security](docs/security.md): what Tailgate trusts, what it checks, and known limitations.
+- [Development](docs/development.md): building and testing.

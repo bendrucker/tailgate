@@ -39,13 +39,21 @@ func FunnelPort(port int) error {
 	return nil
 }
 
-// OwnerOnly refuses filesystem state readable beyond its owner. holds names
-// what is at stake, which is what makes the refusal actionable in a log nobody
-// is watching: under launchd there is no one reading startup output, so a
-// warning would do nothing.
-func OwnerOnly(name string, mode fs.FileMode, holds string) error {
-	if perm := mode.Perm(); perm&0o077 != 0 {
+// OwnerOnly refuses filesystem state that is readable beyond its owner, or
+// whose owner is neither tailgate's own user nor root. The mode says who else
+// can read it, and only the owner says who can change that mode or what the
+// file holds: a root daemon reading a 0600 config another user owns runs
+// whatever that user writes there. holds names what is at stake, which is what
+// makes the refusal actionable in a log nobody is watching: under launchd
+// there is no one reading startup output, so a warning would do nothing.
+//
+// Ownership is checked where the platform reports it, which is Unix.
+func OwnerOnly(name string, info fs.FileInfo, holds string) error {
+	if perm := info.Mode().Perm(); perm&0o077 != 0 {
 		return fmt.Errorf("%s is mode %#o, readable beyond its owner, and it holds %s", name, perm, holds)
+	}
+	if uid, foreign := foreignOwner(info); foreign {
+		return fmt.Errorf("%s is owned by uid %d, which is neither tailgate's user nor root, and it holds %s", name, uid, holds)
 	}
 	return nil
 }
@@ -171,7 +179,8 @@ var MatchClaims = []string{"name", "client_id", "aud"}
 
 // Match is a single allow condition. An identity matches when every non-empty
 // field equals the corresponding claim on the token: sub is the tailnet user's
-// decimal ID, email the login name, and Claim names any of MatchClaims.
+// decimal ID, email the login name, and Claim names any of MatchClaims. A
+// match must name a sub or an email, and Claim only narrows it.
 type Match struct {
 	Subject string            `json:"sub,omitempty"`
 	Email   string            `json:"email,omitempty"`
@@ -190,6 +199,14 @@ func (m *Match) empty() bool {
 		}
 	}
 	return true
+}
+
+// namesPerson reports whether the match says who it allows. Without a sub or
+// an email it holds for whoever the claims fit, and none of them picks out a
+// person: aud is true of every token for the upstream, client_id of everyone
+// who approves that client, and name is a display name its owner can edit.
+func (m *Match) namesPerson() bool {
+	return m.Subject != "" || m.Email != ""
 }
 
 // unevaluable reports a claim condition authorization cannot evaluate. An
@@ -224,7 +241,12 @@ func Load(path string) (*Config, error) {
 	// This is the one file that concentrates every upstream's credentials, and
 	// the documented location is a system path where the naive mode is
 	// world-readable.
-	if err := OwnerOnly(path, info.Mode(), "every upstream's credentials"); err != nil {
+	if err := OwnerOnly(path, info, "every upstream's credentials"); err != nil {
+		return nil, fmt.Errorf("config: %w", err)
+	}
+	// The file's own mode and owner do not cover its name: whoever can write
+	// the directory can put another file there.
+	if err := replaceableOnlyByOwner(path); err != nil {
 		return nil, fmt.Errorf("config: %w", err)
 	}
 	return LoadReader(file)
@@ -278,16 +300,19 @@ func (d *document) parse() (*Config, error) {
 		cfg.Upstreams = append(cfg.Upstreams, parsed)
 	}
 
-	for _, r := range d.Policy {
+	for i, r := range d.Policy {
 		if !names[r.Upstream] {
 			return nil, fmt.Errorf("config: policy references unknown upstream %q", r.Upstream)
 		}
 		if len(r.Allow) == 0 {
 			return nil, fmt.Errorf("config: policy for %q has no allow conditions", r.Upstream)
 		}
-		for _, m := range r.Allow {
+		for j, m := range r.Allow {
 			if m.empty() {
 				return nil, fmt.Errorf("config: policy for %q has an empty allow condition, which would match every identity", r.Upstream)
+			}
+			if !m.namesPerson() {
+				return nil, fmt.Errorf("config: policy[%d].allow[%d] for %q names no person, so it would match every tailnet member its claims fit: an allow condition must name a sub or an email", i, j, r.Upstream)
 			}
 			if why, ok := m.unevaluable(); ok {
 				return nil, fmt.Errorf("config: policy for %q has %s, which no identity can match", r.Upstream, why)

@@ -11,18 +11,47 @@ import (
 const IdentityHeaderPrefix = "X-Tailgate-"
 
 // strippedHeaders are the exact names an upstream could mistake for an
-// assertion about the caller. Cookie is here because every upstream, the
-// authorization server facade, the metadata documents, and the site share one
-// Funnel origin, so a browser sends one origin's cookie to whichever upstream
-// the path names.
-var strippedHeaders = []string{
-	"Authorization",
-	"Proxy-Authorization",
-	"Forwarded",
-	"Cookie",
-	"X-Real-IP",
-	"X-Original-URL",
-	"X-Rewrite-URL",
+// assertion about the caller, spelled the way foldHeaderName leaves them.
+//
+// Cookie is here because every upstream, the authorization server facade, the
+// metadata documents, and the site share one Funnel origin, so a browser sends
+// one origin's cookie to whichever upstream the path names. The addresses and
+// user names are what other authenticating proxies state about a caller: an
+// upstream written to sit behind one of those reads the header as that
+// proxy's word, and tailgate is the proxy it sits behind now.
+var strippedHeaders = map[string]bool{
+	"authorization":       true,
+	"proxy-authorization": true,
+	"cookie":              true,
+	"forwarded":           true,
+	"x-forwarded":         true,
+	"x-real-ip":           true,
+	"x-client-ip":         true,
+	"x-cluster-client-ip": true,
+	"true-client-ip":      true,
+	"cf-connecting-ip":    true,
+	"x-original-url":      true,
+	"x-rewrite-url":       true,
+	"remote-user":         true,
+	"x-remote-user":       true,
+	"x-remote-email":      true,
+	"x-remote-groups":     true,
+}
+
+// strippedPrefixes are the families of such names, folded the same way. Each
+// belongs to tailgate itself or to another proxy that asserts identity:
+// Tailscale Serve, oauth2-proxy, Grafana's auth proxy, Google's Identity-Aware
+// Proxy, an AWS load balancer, and Azure App Service.
+var strippedPrefixes = []string{
+	foldHeaderName(IdentityHeaderPrefix),
+	"x-forwarded-",
+	"tailscale-",
+	"x-auth-request-",
+	"x-authenticated-",
+	"x-webauth-",
+	"x-goog-authenticated-user-",
+	"x-amzn-oidc-",
+	"x-ms-client-principal",
 }
 
 // StripRequest removes everything an upstream could mistake for an assertion
@@ -42,29 +71,48 @@ var strippedHeaders = []string{
 func StripRequest(r *http.Request) {
 	StripCredentials(r.Header)
 	r.Trailer = nil
-	r.Header.Del("Trailer")
+	for name := range r.Header {
+		if foldHeaderName(name) == "trailer" {
+			delete(r.Header, name)
+		}
+	}
 }
 
 // StripCredentials strips one header map. Callers holding a whole request want
 // StripRequest, which also clears the trailers.
+//
+// The names are a denylist. A header outside it reaches the upstream as the
+// caller sent it, so an upstream must take nothing about the caller from a
+// header tailgate did not write.
 func StripCredentials(header http.Header) {
-	for _, name := range strippedHeaders {
-		header.Del(name)
-	}
 	for name := range header {
-		if hasPrefixFold(name, "X-Forwarded-") || hasPrefixFold(name, IdentityHeaderPrefix) {
+		if assertsIdentity(name) {
 			delete(header, name)
 		}
 	}
 }
 
-// hasPrefixFold compares case-insensitively and treats an underscore as a
-// hyphen. Underscore is a valid token byte that canonicalization leaves alone,
-// so X_Tailgate_Subject is a distinct map key from X-Tailgate-Subject, and a
-// CGI-style upstream folds the two back together into one variable name.
-func hasPrefixFold(s, prefix string) bool {
-	if len(s) < len(prefix) {
-		return false
+// assertsIdentity reports whether a header name is one the strip removes.
+func assertsIdentity(name string) bool {
+	folded := foldHeaderName(name)
+	if strippedHeaders[folded] {
+		return true
 	}
-	return strings.EqualFold(strings.ReplaceAll(s[:len(prefix)], "_", "-"), prefix)
+	for _, prefix := range strippedPrefixes {
+		if strings.HasPrefix(folded, prefix) {
+			return true
+		}
+	}
+	return false
+}
+
+// foldHeaderName lowercases a name and reads an underscore as a hyphen, so
+// every spelling an upstream could fold together compares equal here.
+// Underscore is a valid token byte that canonicalization leaves alone, so
+// X_Real_IP is a distinct map key from X-Real-Ip, and a CGI-style upstream
+// folds the two back together into one variable name. Case is folded rather
+// than left to the map's canonical keys because a key written to the map
+// directly is not canonical.
+func foldHeaderName(name string) string {
+	return strings.ToLower(strings.ReplaceAll(name, "_", "-"))
 }

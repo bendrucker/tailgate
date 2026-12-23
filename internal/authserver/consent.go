@@ -87,11 +87,14 @@ func existingRows(grants []auth.GrantInfo) []existingGrant {
 }
 
 // errorPage says what went wrong in Detail. Technical, when set, is the
-// underlying error, shown folded away for whoever is debugging.
+// underlying error, shown folded away for whoever is debugging. Return, when
+// set, is a link that reports the error to the client named in ReturnTo.
 type errorPage struct {
 	Title     string
 	Detail    string
 	Technical string
+	Return    template.URL
+	ReturnTo  string
 }
 
 func (s *Server) renderConsent(w http.ResponseWriter, page consentPage) {
@@ -107,6 +110,18 @@ func (s *Server) renderError(w http.ResponseWriter, status int, title, detail st
 // which the page keeps out of the detail sentence.
 func (s *Server) renderFailure(w http.ResponseWriter, status int, title, detail string, err error) {
 	s.renderPage(w, status, "error", errorPage{Title: title, Detail: detail, Technical: err.Error()}, "")
+}
+
+// renderClientError answers a request that failed after its redirect URI was
+// validated and before any consent page was shown. The client is told only if
+// the person follows the link, so a request built to fail takes nobody to the
+// redirect URI unasked.
+func (s *Server) renderClientError(w http.ResponseWriter, status int, redirectURI, state, code, description, detail string) {
+	page := errorPage{Title: "Authorization request refused", Detail: detail, Technical: code + ": " + description}
+	if link, name, ok := errorLink(redirectURI, state, code, description); ok {
+		page.Return, page.ReturnTo = link, name
+	}
+	s.renderPage(w, status, "error", page, "")
 }
 
 // renderNotOnTailnet answers a browser that reached /authorize over

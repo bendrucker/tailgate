@@ -9,6 +9,7 @@ import (
 	"strconv"
 
 	"tailscale.com/client/tailscale/apitype"
+	"tailscale.com/tailcfg/peercap"
 
 	"github.com/bendrucker/tailgate/internal/auth"
 	"github.com/bendrucker/tailgate/internal/cimd"
@@ -55,16 +56,25 @@ func (s *Server) serveAuthorize(w http.ResponseWriter, r *http.Request) {
 }
 
 // serveConsent validates an authorization request and renders the consent
-// page. The person on the connection is identified before the client's
-// metadata document is fetched, so a node with no person behind it cannot
-// make tailgate fetch a URL of its choosing. Failures before the redirect
-// URI is validated are answered as pages, since there is nowhere trustworthy
-// to send the browser. Failures after it go back to the client through the
-// redirect URI, per RFC 6749 section 4.1.2.1.
+// page. Fetching the client's metadata document is an egress path, so it
+// waits on everything that can refuse the request without it: the browser
+// must be navigating to the page, a person must be behind the connection,
+// and policy must not already deny them the upstream the request names.
+// Failures before the redirect URI is validated are answered as pages, since
+// there is nowhere trustworthy to send the browser. Failures after it are
+// the client's to hear, per RFC 6749 section 4.1.2.1, but nobody has agreed
+// to anything yet, and redirecting on a request built to fail would make
+// tailgate an open redirector to any URI a client document registers, per
+// RFC 9700 section 4.11. Those are pages too, with a link that carries the
+// error to the client if the person follows it.
 func (s *Server) serveConsent(w http.ResponseWriter, r *http.Request) {
 	peer := auth.PeerAddrFrom(r.Context())
 	if !peer.IsValid() {
 		s.renderNotOnTailnet(w)
+		return
+	}
+	if !navigation(r.Header) {
+		s.renderError(w, http.StatusBadRequest, "Open this page directly", "The browser asked for this page as part of another page rather than navigating to it, so tailgate will not start an authorization. Open the link from the client directly.")
 		return
 	}
 
@@ -88,6 +98,15 @@ func (s *Server) serveConsent(w http.ResponseWriter, r *http.Request) {
 		s.renderFailure(w, http.StatusForbidden, "Not identified", "tailgate could not tell who is asking.", err)
 		return
 	}
+	resourceURL := query.Get("resource")
+	upstream, known := s.upstreamFor(resourceURL)
+	if known {
+		if decision := s.allows(identity, clientID, resourceURL, upstream); !decision.Allow {
+			s.logger.Warn("refusing consent no policy would honor", "client_id", logValue(clientID), "upstream", logValue(upstream), "sub", identity.Subject, "reason", decision.Reason)
+			s.renderError(w, http.StatusForbidden, "No access to "+upstream, "No policy rule lets you reach "+upstream+" through this client, so tailgate will not issue a token for it. A rule for "+upstream+" in tailgate's config grants access.")
+			return
+		}
+	}
 	client, err := s.clients.Fetch(r.Context(), clientID)
 	if err != nil {
 		s.logger.Warn("refusing authorization request", "client_id", logValue(clientID), "err", logError(err))
@@ -109,35 +128,32 @@ func (s *Server) serveConsent(w http.ResponseWriter, r *http.Request) {
 
 	state := query.Get("state")
 	if query.Get("response_type") != "code" {
-		redirectError(w, r, redirectURI, state, "unsupported_response_type", "only the code response type is supported")
+		s.renderClientError(w, http.StatusBadRequest, redirectURI, state, "unsupported_response_type", "only the code response type is supported",
+			"The client asked for a kind of authorization tailgate does not offer. This is a fault in the client, and nothing was authorized.")
 		return
 	}
 	challenge := query.Get("code_challenge")
 	if query.Get("code_challenge_method") != "S256" || !validCodeChallenge(challenge) {
-		redirectError(w, r, redirectURI, state, "invalid_request", "PKCE with the S256 code_challenge_method is required")
+		s.renderClientError(w, http.StatusBadRequest, redirectURI, state, "invalid_request", "PKCE with the S256 code_challenge_method is required",
+			"The client did not send the proof of possession tailgate requires. This is a fault in the client, and nothing was authorized.")
 		return
 	}
-	resourceURL := query.Get("resource")
-	upstream, ok := s.upstreamFor(resourceURL)
-	if !ok {
-		redirectError(w, r, redirectURI, state, "invalid_target", "resource must be the canonical URL of a configured upstream")
-		return
-	}
-	if decision := s.allows(identity, clientID, resourceURL, upstream); !decision.Allow {
-		s.logger.Warn("refusing consent no policy would honor", "client_id", logValue(clientID), "upstream", logValue(upstream), "sub", identity.Subject, "reason", decision.Reason)
-		s.renderError(w, http.StatusForbidden, "No access to "+upstream, "No policy rule lets you reach "+upstream+" through this client, so tailgate will not issue a token for it. A rule for "+upstream+" in tailgate's config grants access.")
+	if !known {
+		s.renderClientError(w, http.StatusBadRequest, redirectURI, state, "invalid_target", "resource must be the canonical URL of a configured upstream",
+			"The client asked for access to something that is not one of tailgate's upstreams. Nothing was authorized.")
 		return
 	}
 
 	passkey, options, err := s.beginPasskey(identity)
 	if err != nil {
 		s.logger.Error("starting the passkey ceremony", "sub", identity.Subject, "err", err)
-		redirectError(w, r, redirectURI, state, "server_error", "tailgate could not start the passkey check")
+		s.renderClientError(w, http.StatusInternalServerError, redirectURI, state, "server_error", "tailgate could not start the passkey check",
+			"tailgate could not start the passkey check. Nothing was authorized.")
 		return
 	}
 
 	existing := s.existingGrants(identity.Subject, clientID, resourceURL)
-	handle, ok := s.pending.put(pendingAuthorization{
+	handle, ok := s.pending.putWithin(pendingAuthorization{
 		clientID:    clientID,
 		redirectURI: redirectURI,
 		state:       state,
@@ -147,9 +163,10 @@ func (s *Server) serveConsent(w http.ResponseWriter, r *http.Request) {
 		subject:     identity.Subject,
 		passkey:     passkey,
 		replaceable: grantIDs(existing),
-	})
+	}, maxPendingPerSubject, func(other pendingAuthorization) bool { return other.subject == identity.Subject })
 	if !ok {
-		redirectError(w, r, redirectURI, state, "temporarily_unavailable", "too many authorization requests are waiting on a decision")
+		s.renderClientError(w, http.StatusServiceUnavailable, redirectURI, state, "temporarily_unavailable", "too many authorization requests are waiting on a decision",
+			"Too many authorization requests are waiting on a decision. Start the connection again from the client in a few minutes.")
 		return
 	}
 
@@ -168,6 +185,24 @@ func (s *Server) serveConsent(w http.ResponseWriter, r *http.Request) {
 		Enroll:       passkey.enroll,
 		Existing:     existingRows(existing),
 	})
+}
+
+// navigation reports whether the browser says it is navigating to the page,
+// by the fetch metadata it sends. The consent page is a GET authenticated by
+// where it comes from, so an image, script, or fetch on any page the person
+// has open would otherwise render one in their name, fetching a client
+// document and taking one of their pending requests each time. A request
+// without the headers passes, since every current browser sends them and a
+// tool that is no browser has no page behind it.
+func navigation(h http.Header) bool {
+	for name, want := range map[string]string{"Sec-Fetch-Dest": "document", "Sec-Fetch-Mode": "navigate"} {
+		for _, value := range h.Values(name) {
+			if value != want {
+				return false
+			}
+		}
+	}
+	return true
 }
 
 // serveDecision consumes the pending request the consent form names and
@@ -224,7 +259,10 @@ func (s *Server) serveDecision(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if pending.passkey.enroll {
-		s.logger.Info("passkey enrolled", "sub", identity.Subject)
+		// A warning every time, since nothing here can tell a person's first
+		// enrollment from one that follows a lost record, and the second is
+		// when someone else may have got there before them.
+		s.logger.Warn("passkey enrolled for a person with none on record", "sub", identity.Subject, "email", identity.Email, "peer", peer, "client_id", logValue(pending.clientID))
 	}
 
 	code, ok := s.codes.put(authorizationCode{
@@ -315,10 +353,18 @@ func (s *Server) identifyPeer(r *http.Request, peer netip.AddrPort) (auth.Identi
 
 // The subject is the bare decimal tailnet user ID, so an allowlist written for
 // it needs no prefix, and the email is the tailnet login name.
+//
+// A Funnel connection never gets this far, since the router gives it no peer
+// address. Were one to, its peer would be the Tailscale ingress relay, a node
+// the tailnet admits only to reach peer APIs and which holds the ingress
+// capability, so either mark refuses the peer here without relying on the
+// router.
 func identityOf(who *apitype.WhoIsResponse) (auth.Identity, error) {
 	switch {
 	case who == nil || who.Node == nil || who.UserProfile == nil:
 		return auth.Identity{}, errors.New("the tailnet reported no person behind the connection")
+	case who.Node.UnsignedPeerAPIOnly || who.CapMap.HasCapability(peercap.Ingress):
+		return auth.Identity{}, errors.New("a Funnel relay cannot authorize a client, since no person is behind it")
 	case who.Node.IsTagged():
 		return auth.Identity{}, errors.New("a tagged node cannot authorize a client, since no person is behind it")
 	case who.UserProfile.ID == 0 || who.UserProfile.LoginName == "":

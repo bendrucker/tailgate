@@ -20,23 +20,36 @@ env:
   IDENTIFIER: dev.bendrucker.tailgate
 
 jobs:
+  # Builds, tests, and runs the binary. It holds no secrets, so nothing the
+  # build or the tests execute can reach the signing key.
   build:
     runs-on: macos-latest
-    timeout-minutes: 15
-    environment: ${{ github.event_name != 'pull_request' && 'release' || '' }}
+    timeout-minutes: 20
     permissions:
       contents: read
+    env:
+      CGO_ENABLED: "1"
     steps:
       - uses: actions/checkout@v7.0.1
         with:
           persist-credentials: false
+          fetch-depth: 0
+      - name: require the tagged commit on main
+        if: github.event_name == 'push'
+        run: |
+          commit="$(git rev-parse 'HEAD^{commit}')"
+          if ! git merge-base --is-ancestor "$commit" origin/main; then
+            echo "::error::$GITHUB_REF_NAME points at $commit, which is not on main"
+            exit 1
+          fi
       - uses: actions/setup-go@v7.1.0
         with:
           go-version-file: go.mod
           cache: false
+      - name: test
+        run: go test ./...
       - name: build
         env:
-          CGO_ENABLED: "1"
           GOOS: darwin
           GOARCH: arm64
         run: go build -trimpath -o "$ASSET" .
@@ -47,8 +60,29 @@ jobs:
           cp "$ASSET" "$RUNNER_TEMP/adhoc"
           codesign --force --sign - --identifier "$IDENTIFIER" --options runtime "$RUNNER_TEMP/adhoc"
           "$RUNNER_TEMP/adhoc" help > /dev/null
+      - uses: actions/upload-artifact@v7.0.2
+        if: github.event_name == 'push'
+        with:
+          name: unsigned
+          path: ${{ env.ASSET }}
+          if-no-files-found: error
+          retention-days: 1
+
+  # Signs the binary the build job produced and never executes it. Only a tag
+  # push reaches the release environment: a pull request or a manual run stops
+  # after the build.
+  sign:
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    needs: build
+    runs-on: macos-latest
+    timeout-minutes: 10
+    environment: release
+    permissions: {}
+    steps:
+      - uses: actions/download-artifact@v8.0.2
+        with:
+          name: unsigned
       - name: import the signing identity
-        if: github.event_name != 'pull_request'
         env:
           P12_BASE64: ${{ secrets.SIGNING_P12_BASE64 }}
           P12_PASSWORD: ${{ secrets.SIGNING_P12_PASSWORD }}
@@ -81,13 +115,11 @@ jobs:
           security list-keychains -d user > "$RUNNER_TEMP/keychains.orig"
           xargs security list-keychains -d user -s "$keychain" < "$RUNNER_TEMP/keychains.orig"
       - name: list signing identities
-        if: github.event_name != 'pull_request'
         run: |
           security list-keychains -d user
           security find-identity -v -p codesigning "$KEYCHAIN"
           security find-identity -p codesigning "$KEYCHAIN"
       - name: sign
-        if: github.event_name != 'pull_request'
         env:
           CERT_SHA1: ${{ vars.SIGNING_CERT_SHA1 }}
           TEAM_ID: ${{ vars.SIGNING_TEAM_ID }}
@@ -95,10 +127,12 @@ jobs:
           sha1="$(printf '%s' "$CERT_SHA1" | tr 'A-F' 'a-f')"
           # Naming the team, not the certificate, keeps the requirement and the
           # keychain item's teamid partition the same when the certificate is
-          # renewed.
-          requirement="designated => anchor apple generic and identifier \"$IDENTIFIER\" and certificate leaf[subject.OU] = $TEAM_ID"
+          # renewed. The quotes are part of it: a team ID can start with a digit.
+          requirement="designated => anchor apple generic and identifier \"$IDENTIFIER\" and certificate leaf[subject.OU] = \"$TEAM_ID\""
+          # --timestamp asks Apple's timestamp service to countersign, so the
+          # signature carries a signing time the key's holder cannot choose.
           codesign --force --sign "$sha1" --keychain "$KEYCHAIN" \
-            --identifier "$IDENTIFIER" --options runtime \
+            --identifier "$IDENTIFIER" --options runtime --timestamp \
             --requirements "=$requirement" "$ASSET"
           codesign --verify --strict --verbose=2 "$ASSET"
           actual="$(codesign -d -r - "$ASSET" 2> /dev/null)"
@@ -106,8 +140,9 @@ jobs:
             echo "::error::designated requirement is '$actual', expected '$requirement'"
             exit 1
           fi
-          codesign -dv "$ASSET" 2>&1 | grep -q 'flags=0x10000(runtime)'
-          codesign -dv "$ASSET" 2>&1 | grep -qx "TeamIdentifier=$TEAM_ID"
+          codesign -dvv "$ASSET" 2>&1 | grep -q 'flags=0x10000(runtime)'
+          codesign -dvv "$ASSET" 2>&1 | grep -q '^Timestamp='
+          codesign -dvv "$ASSET" 2>&1 | grep -qx "TeamIdentifier=$TEAM_ID"
       - name: delete the signing keychain
         if: always()
         run: |
@@ -117,7 +152,6 @@ jobs:
           if [ -n "${KEYCHAIN:-}" ]; then security delete-keychain "$KEYCHAIN"; fi
           rm -f "$RUNNER_TEMP/signing.p12"
       - uses: actions/upload-artifact@v7.0.2
-        if: github.event_name != 'pull_request'
         with:
           name: signed
           path: ${{ env.ASSET }}
@@ -125,8 +159,8 @@ jobs:
           retention-days: 1
 
   publish:
-    if: github.event_name != 'pull_request' && startsWith(github.ref, 'refs/tags/v')
-    needs: build
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    needs: sign
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -146,9 +180,11 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           TAG: ${{ github.ref_name }}
+        # An asset a release already holds is never replaced: the upload fails,
+        # so a moved tag cannot swap a published binary.
         run: |
           if gh release view "$TAG" > /dev/null 2>&1; then
-            gh release upload "$TAG" "$ASSET" "$ASSET.sha256" --clobber
+            gh release upload "$TAG" "$ASSET" "$ASSET.sha256"
           else
             gh release create "$TAG" "$ASSET" "$ASSET.sha256" --verify-tag --generate-notes
           fi

@@ -122,6 +122,44 @@ while :; do sleep 300; done`)
 	})
 }
 
+// TestACleanExitTakesTheProcessGroupWithIt covers the grandchild the grace
+// period never reaches. The leader exits on EOF as a well-behaved server does,
+// and what it started has pointed its descriptors elsewhere, so nothing holds
+// the pipes open and the leader is reaped at once. A group signalled only when
+// the grace period runs out would find the leader collected and stand down,
+// leaving a process no cap counts.
+func TestACleanExitTakesTheProcessGroupWithIt(t *testing.T) {
+	c := startShell(t, execConfig{Grace: time.Hour}, `sleep 300 </dev/null >/dev/null 2>&1 &
+printf '{"grandchild":%s}\n' "$!"
+while read line; do :; done`)
+
+	var announced struct {
+		Grandchild int `json:"grandchild"`
+	}
+	if err := json.Unmarshal([]byte(c.receive(t)), &announced); err != nil {
+		t.Fatalf("decode the child's announcement: %v", err)
+	}
+	if announced.Grandchild == 0 {
+		t.Fatal("the child reported no grandchild")
+	}
+	// The assertion below reads a raw pid, so a grandchild that outlived a
+	// failed run must not be left for the next thing to hold that pid.
+	t.Cleanup(func() {
+		if group, err := syscall.Getpgid(announced.Grandchild); err == nil && group == c.Pid() {
+			_ = syscall.Kill(announced.Grandchild, syscall.SIGKILL)
+		}
+	})
+
+	c.Terminate()
+	awaitClose(t, c.done, "the child to exit on EOF")
+	if c.err != nil {
+		t.Errorf("expected the leader's own clean exit to be reported, got %v", c.err)
+	}
+	waitFor(t, "the grandchild to die with its process group", func() bool {
+		return syscall.Kill(announced.Grandchild, 0) == syscall.ESRCH
+	})
+}
+
 // TestSendToAChildThatStoppedReadingIsBounded covers the write deadline. A
 // child that stays alive but stops reading its stdin fills the pipe buffer, and
 // an unbounded write there would hold the request, the caller's cap slot, and

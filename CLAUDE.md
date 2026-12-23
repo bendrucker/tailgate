@@ -16,7 +16,7 @@ tailgate is a single Go binary that fronts MCP servers behind Tailscale Funnel, 
 - **Authorization.** Claim-match policy, limited to the claims a token carries.
 - **Config.** HuJSON. `SIGHUP` reloads it in place: upstreams, policy, and the favicon swap in behind a fresh router while the previous one drains, and the log level follows the file, and the token store, authorization server, and CIMD cache stay put. The `node` section is fixed for the life of the process, since the tailnet node is joined once, and a reload that changes it is refused with the running configuration left serving.
 - **stdio upstreams.** One child process per MCP session for a stateful caller, one per identity for a stateless one, with a concurrency cap and idle reaping either way.
-- **Dependencies.** `go.mod` is the list and it stays short: adding one to an internet-facing binary needs a reason. Tokens are opaque lookups, so nothing is signed or parsed and no JOSE or JWT library belongs here. Passkeys are verified for ES256 only, with the standard library and the CBOR decoder `tsnet` already requires, not a WebAuthn library, whose attestation formats and metadata service bring parsers and modules consent never needs. go-webauthn is a test-only dependency: `passkey_oracle_test.go` puts every answer to both verifiers and fails when they disagree, so a change to `passkey.go` must keep agreeing with it or name the difference there.
+- **Dependencies.** `go.mod` is the list and it stays short: adding one to an internet-facing binary needs a reason. Tokens are opaque lookups, so nothing is signed or parsed and no JOSE or JWT library belongs here. Passkeys are verified for ES256 only, with the standard library and the CBOR decoder `tsnet` already requires, not a WebAuthn library, whose attestation formats and metadata service bring parsers and modules consent never needs. go-webauthn is a test-only dependency: `passkey_oracle_test.go` puts every answer to both verifiers and fails when they disagree, so a change to `passkey.go` must keep agreeing with it or name the difference there. [Hegel](https://pkg.go.dev/hegel.dev/go/hegel) is the other test-only dependency, for property tests. New or changed code that parses, matches, or validates input from outside comes with a property in a `*_property_test.go` file: a valid input plus one hostile twist, agreement with a simpler reference, a round trip, or idempotence.
 - **Naming.** No numbered phases or steps in code or names, and no catch-all packages. Descriptive functions called in sequence instead.
 
 ## Settled Contracts
@@ -26,17 +26,18 @@ These come from research against pinned sources plus an end-to-end proxy test. D
 ### CIMD, `draft-ietf-oauth-client-id-metadata-document-00`
 
 - **The `client_id` is an HTTPS URL with a non-empty path.** Refused: any scheme but `https`, an empty host, userinfo, a fragment, an empty or bare `/` path, and `.` or `..` path segments. A query string and a port are allowed.
-- **The document is JSON.** `client_id` must equal the fetched URL by string comparison and `redirect_uris` must be non-empty. `client_name` is what the consent page shows, beside the `client_id` host. `client_uri` is optional and only linked.
-- **No shared secret.** `token_endpoint_auth_method`, if present, must not name one, and `client_secret` or `client_secret_expires_at` in the document refuses it. A token request carrying `client_secret` gets `invalid_client`.
+- **The document is JSON.** `client_id` must equal the fetched URL by string comparison and `redirect_uris` must be non-empty. `client_name` is what the consent page shows, beside the `client_id` host. `client_uri` is optional and shown as text under Request details, never linked.
+- **No shared secret.** `token_endpoint_auth_methods_supported`, if present, must include `none`, whatever `token_endpoint_auth_method` prefers. Without that list, `token_endpoint_auth_method` must be `none` or absent. ChatGPT lists `none` and prefers `private_key_jwt`. A `client_secret` or `client_secret_expires_at` in the document refuses it. A token request carrying `client_secret` gets `invalid_client`.
 - **Metadata advertises `client_id_metadata_document_supported: true`.**
 - **Fetching is an egress path.** Never a private, loopback, link-local, or tailnet target, checked after DNS resolution. No redirects. Bounded size, 16 KiB here. Cache within the document's `Cache-Control`, clamped to tailgate's own bounds, and never cache a failure.
 - **`redirect_uri` matches exactly**, with the one exception RFC 8252 §7.3 requires: when both URIs are `http` on `127.0.0.1`, `[::1]`, or `localhost`, the port is ignored. The consent page shows the client host and the redirect host, because a hosted client naming a `localhost` redirect is the impersonation case the draft calls out.
 
-### tsnet and Funnel, Pinned at `tailscale.com v1.106.1`
+### tsnet and Funnel, Pinned at `tailscale.com v1.106.8`
 
 - **`ListenFunnel` without `tsnet.FunnelOnly()` serves tailnet peers and Funnel on one listener.** tailgate relies on this for the consent page.
 - **A Funnel connection is an `*ipn.FunnelConn` under the `*tls.Conn`.** `Src` is the public client's address. The embedded conn's `RemoteAddr()` is the Tailscale ingress relay, a tailnet peer holding `PeerCapabilityIngress`. Calling `WhoIs` on it identifies the relay, never the person.
-- **`WhoIs` resolves only single node addresses in the netmap**, never subnet routes or exit nodes. A public address fails the lookup.
+- **`WhoIs` resolves only single node addresses in the netmap**, never subnet routes or exit nodes. A public address fails the lookup. The netmap lookup includes tailgate's own node, and on a miss `WhoIs` falls back to the proxy mapper, which maps a loopback port the node itself dialed back to the peer it proxied. tailgate passes `WhoIs` only the remote address of a connection its listener accepted.
+- **A tailnet connection is a gVisor `gonet.TCPConn` under the `*tls.Conn`.** Its `RemoteAddr()` returns nil once the endpoint is no longer connected, as after a peer reset.
 - **`WhoIsResponse` carries `Node` and `UserProfile`.** `sub` is `UserProfile.ID` as a bare decimal, `email` is `LoginName`, `name` is `DisplayName`. A tagged node (`Node.IsTagged()`) has no person behind it and is refused.
 
 ### MCP, Verified Against the Published Specs

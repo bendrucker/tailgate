@@ -41,12 +41,14 @@ import (
 	"crypto/tls"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net"
 	"net/http"
 	"net/netip"
 	"net/url"
 	"path"
+	"runtime/debug"
 	"strings"
 	"time"
 
@@ -97,6 +99,9 @@ const (
 	// DefaultIdleTimeout reclaims a kept-alive connection between requests. It
 	// never applies to a request in flight, so an SSE stream is unaffected.
 	DefaultIdleTimeout = 2 * time.Minute
+	// DefaultBodyTimeout bounds how long a request body may take to arrive. A
+	// body is one JSON-RPC message or a form and never needs longer.
+	DefaultBodyTimeout = 30 * time.Second
 )
 
 // Reasons recorded on the audit log for refusals the router makes itself,
@@ -111,9 +116,11 @@ const (
 )
 
 // Verifier validates a bearer token against an upstream's canonical resource
-// URI. *auth.Tokens implements it.
+// URI and holds the request it admits: the context it returns is the request's
+// from then on and ends if the token's grant is revoked or the token expires,
+// and release is called when the request ends. *auth.Tokens implements it.
 type Verifier interface {
-	Verify(ctx context.Context, token, resource string) (auth.Identity, error)
+	Hold(ctx context.Context, token, resource string) (held context.Context, id auth.Identity, release func(), err error)
 }
 
 // Authorizer evaluates policy for a verified identity. *auth.Authorizer
@@ -311,10 +318,11 @@ func New(opts Options) (*Router, error) {
 //
 // ReadTimeout and WriteTimeout stay zero deliberately. An MCP response may be
 // an SSE stream held open for the life of a session, so a whole-request
-// deadline would sever it. Each transport bounds its own exchange instead.
+// deadline would sever it. Each transport bounds its own exchange instead, and
+// the request body gets a deadline of its own that ends once it has arrived.
 func Server(h http.Handler) *http.Server {
 	return &http.Server{
-		Handler:           h,
+		Handler:           boundBody(h, DefaultBodyTimeout),
 		ConnContext:       connContext,
 		ReadHeaderTimeout: DefaultReadHeaderTimeout,
 		MaxHeaderBytes:    DefaultMaxHeaderBytes,
@@ -322,12 +330,58 @@ func Server(h http.Handler) *http.Server {
 	}
 }
 
+// boundBody gives each request body until timeout to arrive. The deadline is lifted
+// when the body ends and never reaches into the response. A handler that
+// answers without reading the body leaves it standing, which is what bounds
+// the drain net/http runs before it writes that answer.
+func boundBody(h http.Handler, timeout time.Duration) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Body != nil && r.Body != http.NoBody {
+			control := http.NewResponseController(w)
+			if err := control.SetReadDeadline(time.Now().Add(timeout)); err == nil {
+				r.Body = &deadlineBody{ReadCloser: r.Body, control: control}
+			}
+		}
+		h.ServeHTTP(w, r)
+	})
+}
+
+// deadlineBody lifts the read deadline once the body has been read to its end.
+type deadlineBody struct {
+	io.ReadCloser
+
+	control *http.ResponseController
+}
+
+func (b *deadlineBody) Read(p []byte) (int, error) {
+	n, err := b.ReadCloser.Read(p)
+	if err == io.EOF {
+		_ = b.control.SetReadDeadline(time.Time{})
+	}
+	return n, err
+}
+
 // connContext puts the address the connection came from where logs and the
 // authorization server can read it. It belongs to [Server] for the same reason
 // the header-phase limits do: an unpopulated address is not an error anywhere
 // downstream, it silently degrades what the request can be attributed to.
-func connContext(ctx context.Context, c net.Conn) context.Context {
-	ctx = auth.WithClientAddr(ctx, clientAddr(c))
+//
+// http.Server calls it from the accept loop, ahead of the goroutine whose
+// recovery covers a handler, so a panic here ends the process and takes every
+// other connection with it. One is recovered into the context the connection
+// arrived with, which carries no peer address: a connection that could not be
+// inspected identifies no one.
+func connContext(parent context.Context, c net.Conn) (ctx context.Context) {
+	defer func() {
+		if recovered := recover(); recovered != nil {
+			slog.Default().Error("panic reading a connection's addresses",
+				"panic", recovered,
+				"stack", string(debug.Stack()),
+			)
+			ctx = parent
+		}
+	}()
+	ctx = auth.WithClientAddr(parent, clientAddr(c))
 	if peer, ok := peerAddr(c); ok {
 		ctx = auth.WithPeerAddr(ctx, peer)
 	}
@@ -352,7 +406,7 @@ func clientAddr(c net.Conn) netip.Addr {
 	if fc, ok := c.(*ipn.FunnelConn); ok {
 		return fc.Src.Addr()
 	}
-	if ap, err := netip.ParseAddrPort(c.RemoteAddr().String()); err == nil {
+	if ap, ok := remoteAddrPort(c); ok {
 		return ap.Addr()
 	}
 	return netip.Addr{}
@@ -367,7 +421,22 @@ func peerAddr(c net.Conn) (netip.AddrPort, bool) {
 	if _, ok := c.(*ipn.FunnelConn); ok {
 		return netip.AddrPort{}, false
 	}
-	ap, err := netip.ParseAddrPort(c.RemoteAddr().String())
+	return remoteAddrPort(c)
+}
+
+// remoteAddrPort parses the connection's remote address. A connection may
+// have none: tsnet's netstack returns a nil net.Addr once the peer has reset
+// the connection, which a tailnet peer can arrange between its handshake and
+// the accept.
+func remoteAddrPort(c net.Conn) (netip.AddrPort, bool) {
+	if c == nil {
+		return netip.AddrPort{}, false
+	}
+	remote := c.RemoteAddr()
+	if remote == nil {
+		return netip.AddrPort{}, false
+	}
+	ap, err := netip.ParseAddrPort(remote.String())
 	if err != nil || !ap.IsValid() {
 		return netip.AddrPort{}, false
 	}
@@ -435,7 +504,7 @@ func (rt *Router) route(rec *responseRecorder, r *http.Request) {
 	// a client that reads the documents looks identical to one that never
 	// arrived. Volume is bounded: a client fetches these once per connection.
 	if isMetadataPath(r.URL) {
-		rt.logger.Info("discovery request", "method", r.Method, "path", r.URL.EscapedPath())
+		rt.logRequest("discovery request", r)
 		if rt.metadata == nil {
 			http.NotFound(rec, r)
 			return
@@ -450,7 +519,7 @@ func (rt *Router) route(rec *responseRecorder, r *http.Request) {
 	// rather than a bearer. They resolve ahead of upstream routing and can
 	// never reach one.
 	if rt.authServer != nil && rt.authServer.Handles(r.URL.Path) {
-		rt.logger.Info("authorization server request", "method", r.Method, "path", r.URL.EscapedPath())
+		rt.logRequest("authorization server request", r)
 		rt.authServer.ServeHTTP(rec, r)
 		return
 	}
@@ -460,7 +529,7 @@ func (rt *Router) route(rec *responseRecorder, r *http.Request) {
 	// that never came, and the crawl is the event the operator is waiting on
 	// after configuring an icon.
 	if rt.site != nil && rt.site.Handles(r.URL.Path) {
-		rt.logger.Info("site request", "method", r.Method, "path", r.URL.EscapedPath())
+		rt.logRequest("site request", r)
 		rt.site.ServeHTTP(rec, r)
 		return
 	}
@@ -471,7 +540,7 @@ func (rt *Router) route(rec *responseRecorder, r *http.Request) {
 		// Info because the alternative is a client probing paths tailgate does
 		// not serve, which is invisible at any lower level and is exactly how a
 		// client that guesses its endpoints fails.
-		rt.logger.Info("no route", "method", r.Method, "path", r.URL.EscapedPath())
+		rt.logRequest("no route", r)
 		rt.answer(ex, refuse(proxy.StatusOf(proxy.ErrUnknownUpstream), "not found"))
 		return
 	}
@@ -504,6 +573,9 @@ func (rt *Router) dispatch(ex *exchange) {
 	outbound.URL.ForceQuery = false
 
 	ex.up.transport.ServeHTTP(ex.rec, outbound)
+	if ref := endedInFlight(rt, ex); ref != nil {
+		rt.answer(ex, ref)
+	}
 }
 
 // isMetadataPath reports whether the request addresses the RFC 9728 well-known

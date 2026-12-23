@@ -10,7 +10,7 @@ tailgate is an internet-facing authorization boundary: a validation gap in its r
 | Approving person | Authorizing a client | `/authorize` answers only a tailnet peer, resolved to a user. A public browser is told to use a tailnet device. |
 | OAuth client | Codes sent to its own redirect URIs | Its `client_id` is an HTTPS URL serving a [Client ID Metadata Document](https://datatracker.ietf.org/doc/draft-ietf-oauth-client-id-metadata-document/). Those redirect URIs and PKCE bind a code to it. |
 | tailgate | Issuing and verifying every token | Tokens are opaque and verified by digest lookup, so nothing is signed. The one secret, the key protecting persisted grants, is in the macOS keychain. |
-| HTTP or stdio upstream | Request bodies, never credentials | Credentials are [stripped](#credential-stripping). stdio children are third-party code, running as tailgate's user unless given a `uid`, with the tailnet auth key scrubbed from their environment. |
+| HTTP or stdio upstream | Request bodies, never credentials | Credentials are [stripped](#credential-stripping). stdio children are third-party code, running as tailgate's user unless given a `uid`, with every `TS_` and `TAILGATE_` variable scrubbed from their environment. |
 | Unix-socket upstream | Whatever listens at the path | The socket's directory must admit only the server's user, and the server can check tailgate's code signature. See [Unix-Socket Upstreams](deploying.md#unix-socket-upstreams). |
 
 The token endpoint and metadata are public, since a client's backend has no tailnet identity.
@@ -28,23 +28,29 @@ Every check fails closed. On an MCP path:
 | [Session Binding](#session-binding) | Another identity's session | `404` |
 | [Auth Before Spawn](#auth-before-spawn) | A caller at its child cap | `429` |
 | [Resource Limits](#resource-limits) | A body over the size cap | `413` |
-| [Header and Body Agreement](#header-and-body-agreement) | Disagreeing or repeated headers | `400` |
+| [Header and Body Agreement](#header-and-body-agreement) | Disagreeing or repeated headers, or a body that reads two ways | `400` |
 
 ### Fail Closed
 
 Any verification or authorization error denies the request.
 
 - A policy condition that cannot be evaluated, such as an email match against a token without the claim, denies rather than being skipped.
+- An allow condition that names no `sub` or `email` refuses the config at startup and at reload, since `claim.aud`, `claim.client_id`, and `claim.name` alone fit every tailnet member.
 - An upstream with no allow rules denies everyone, and a rule with no conditions matches nobody.
 - A panic in the request path becomes a `500` and never reaches an upstream.
 
 ### Credential Stripping
 
-No header an upstream could take for tailgate's own assertion about the caller survives. `proxy.StripRequest` runs in the router before dispatch and again in the HTTP transport on the way out, since `httputil.ReverseProxy` forwards inbound headers by default. It removes:
+`proxy.StripRequest` removes the headers an upstream is known to take for a proxy's assertion about the caller. It runs in the router before dispatch and again in the HTTP transport on the way out, since `httputil.ReverseProxy` forwards inbound headers by default. Every name is compared case-insensitively and with `_` read as `-`. It removes:
 
-- `Authorization`, `Proxy-Authorization`, `Cookie`, `Forwarded`, `X-Real-IP`, `X-Original-URL`, `X-Rewrite-URL`
-- any `X-Forwarded-` or `X-Tailgate-` header, case-insensitively and with `_` read as `-`
+- credentials: `Authorization`, `Proxy-Authorization`, `Cookie`
+- forwarding and client address: `Forwarded`, `X-Forwarded`, any `X-Forwarded-` header, `X-Real-IP`, `X-Client-IP`, `X-Cluster-Client-IP`, `True-Client-IP`, `CF-Connecting-IP`
+- request rewriting: `X-Original-URL`, `X-Rewrite-URL`
+- tailgate's own identity headers: any `X-Tailgate-` header
+- identity other authenticating proxies assert: `Remote-User`, `X-Remote-User`, `X-Remote-Email`, `X-Remote-Groups`, and any header starting `Tailscale-`, `X-Auth-Request-`, `X-Authenticated-`, `X-Webauth-`, `X-Goog-Authenticated-User-`, `X-Amzn-Oidc-`, or `X-Ms-Client-Principal`
 - every trailer
+
+This is a denylist. Any other header reaches the upstream as the caller sent it, so an upstream must not take identity, a client address, or authorization from a header outside the `X-Tailgate-` set below.
 
 The caller's identity travels in the request context, which no caller can write. `forward_identity` sends it to an HTTP upstream as `X-Tailgate-Subject`, `X-Tailgate-Email`, and `X-Tailgate-Client-Id`, written after the strip. It is off by default so a third-party upstream does not learn every caller's tailnet login name.
 
@@ -54,16 +60,18 @@ Every token carries an [RFC 8707](https://www.rfc-editor.org/rfc/rfc8707) audien
 
 ### Client Identification
 
-A `client_id` must be an HTTPS URL with a path and no userinfo, fragment, or dot segments. The document there must repeat that exact URL and carry no secret or shared-secret auth method. A token request carrying a secret is refused too.
+A `client_id` must be an HTTPS URL with a path and no userinfo, fragment, or dot segments, whether or not they are percent-encoded. Its host must be in lower case and its port, if it names one, a plain port number, so one client has one spelling. The document there must repeat that exact URL, carry no secret, and allow the `none` auth method, even if the client prefers another. A token request carrying a secret is refused too.
 
-Fetching a stranger's URL is an egress path, so it waits until tailgate has identified the tailnet peer. The fetch:
+Fetching a stranger's URL is an egress path, so it waits until tailgate has identified the tailnet peer and found no policy refusal for the upstream the request names. A request naming no configured upstream is refused only after the fetch, once there is a client to report it to. The fetch:
 
-- dials only global unicast addresses after DNS resolution, never private, loopback, or tailnet ranges
+- dials only global unicast addresses after DNS resolution, never private, loopback, or tailnet ranges, an IPv6 range that embeds an IPv4 address (NAT64, 6to4, Teredo, IPv4-compatible, IPv4-translated), or a documentation, benchmarking, or reserved block
 - follows no redirects
-- caps the document at 16 KiB
+- caps the document at 16 KiB and the response headers at 32 KiB
 - never caches a failure
 
-The `redirect_uri` must exactly match the document, except the loopback port [RFC 8252](https://www.rfc-editor.org/rfc/rfc8252#section-7.3) requires. The consent page shows the document's host and warns by name when the code goes elsewhere, since a hosted client naming a `localhost` redirect is the impersonation the draft warns about.
+The `redirect_uri` must exactly match the document, except the loopback port [RFC 8252](https://www.rfc-editor.org/rfc/rfc8252#section-7.3) requires, and there the rest is compared as written with no userinfo on either side. The consent page shows the document's host beside the name the document claims, which is cut to 128 characters and stripped of control and bidirectional-override characters. It warns by name when the code goes elsewhere, since a hosted client naming a `localhost` redirect is the impersonation the draft warns about.
+
+A document registering a redirect URI with a `javascript`, `data`, `vbscript`, `file`, `blob`, or `about` scheme is refused. A request that fails after its redirect URI validates and before a consent page is shown gets an error page with a link that carries the error to the client, never a redirect, so a request built to fail cannot send a tailnet visitor to a registered URI unasked ([RFC 9700](https://www.rfc-editor.org/rfc/rfc9700#section-4.11)). Once a person answers a consent page, errors redirect.
 
 ### Consent
 
@@ -71,7 +79,8 @@ The approver is the user the tailnet puts behind the connection, recorded when t
 
 - The decision must come from that user over the tailnet within ten minutes, and each pending entry answers once.
 - The `Origin` check guards the form, and the pending handle is unguessable.
-- A tagged node has no person behind it and is refused.
+- The page renders only for a navigation. A `GET` whose `Sec-Fetch-Dest` or `Sec-Fetch-Mode` says otherwise, such as an image on another site, is refused before anything is identified or fetched. A request without those headers passes.
+- A tagged node has no person behind it and is refused. So is a peer that is a Funnel ingress relay by its node or its capabilities, whatever the listener made of the connection.
 - Policy is checked before the page offers a grant and again at the decision, so a person no rule allows gets nothing to approve.
 
 The tailnet names the device, not who is at it, so any program there could post the form. Approving therefore requires the person's passkey; denying does not. The page carries a fresh 32-byte challenge and one script, allowed by digest in its content security policy, which also lets it post to its own origin and nowhere else. A ceremony the browser refuses never posts the form, so the script reports the error's name and message to `/authorize/passkey-failure`, which logs them for the person the page was shown to and changes nothing. tailgate checks:
@@ -83,7 +92,9 @@ The tailnet names the device, not who is at it, so any program there could post 
 
 Tests hold these checks to go-webauthn's, which tailgate does not ship.
 
-The first approval enrolls the passkey, trusted on first use: the same checks apply but attestation is not verified. A second enrollment is refused, and each is logged. A program that enrolls first holds the person's approvals until reset, which the person notices when their own approval asks for a passkey they lack.
+The first approval enrolls the passkey, trusted on first use: the same checks apply but attestation is not verified. A second enrollment is refused. A program that enrolls first holds the person's approvals until reset, which the person notices when their own approval asks for a passkey they lack.
+
+tailgate cannot tell a person's first enrollment from one that follows a lost record, so it says so both times. The consent page warns that no passkey is on record, that approving registers this device's as theirs, and that someone who has approved before should check with the operator first. Each enrollment is logged at warn with the person, the peer address, and the client.
 
 ### Code and Token Handling
 
@@ -93,8 +104,11 @@ A code is bound to its client, redirect URI, PKCE challenge, resource, and ident
 | --- | --- |
 | Code redeemed twice | The tokens from the first redemption are revoked ([RFC 6749](https://www.rfc-editor.org/rfc/rfc6749#section-4.1.2)) |
 | Redemption refused for any reason | The code is consumed |
-| Refresh token used | It rotates; the old one is remembered until it would have expired |
+| Refresh token used | It rotates; the old one is remembered until it would have expired, up to 1,024 per grant |
 | Rotated refresh token presented again, or by another client | Refused, and the whole grant lineage is revoked ([Security BCP](https://www.rfc-editor.org/rfc/rfc9700#section-4.14.2)) |
+| Grant revoked, by any of the above or at `/grants` | Its tokens stop verifying, and every request and stream they have open ends |
+
+An access token lasts one hour, and so does any request it opened: a stream still open at its token's expiry is closed, and the client refreshes and reopens it with nobody present. A stolen access token therefore holds a stream no longer than it verifies.
 
 A refresh token lasts thirty days, renewed by rotation up to ninety days from the code's redemption, after which the person consents again.
 
@@ -112,22 +126,24 @@ A session binds to the identity that minted it. Anyone else gets the `404` an un
 
 ### Auth Before Spawn
 
-Verification and policy gate session creation, so no stdio child spawns for an unauthorized caller. The child cap is per identity per upstream and counts live processes, so no caller can starve others or exceed it by churning sessions.
+Verification and policy gate session creation, so no stdio child spawns for an unauthorized caller. The child cap is per identity per upstream and counts live processes, so no caller can exceed it by churning sessions. A second cap bounds an upstream's children across all identities. It never evicts another identity's child, so many identities holding children can starve a late one until the idle reaper frees a slot.
 
-A child at tailgate's uid can read the node key, every upstream's credentials, and a live bearer token from tailgate's process, whatever its environment. A stdio upstream can instead take a `uid` and `gid`, set together and applied before exec, and the child drops tailgate's supplementary groups. A tailgate that cannot change uid fails the spawn rather than run it uncontained. The inherited `HOME` is unwritable, so set one in `env`, whose entries come last and win.
+A child at tailgate's uid can read the node key, every upstream's credentials, and a live bearer token from tailgate's process, whatever its environment. A stdio upstream can instead take a `uid` and `gid`, set together and applied before exec, and the child drops tailgate's supplementary groups. A tailgate that cannot change uid fails the spawn rather than run it uncontained. Such a child inherits only `PATH`, `LANG`, `LC_*`, `TZ`, and `TMPDIR` from tailgate's environment, so set `HOME` and anything else it needs in `env`, whose entries come last and win.
 
 This is a uid boundary, not a sandbox. The child shares tailgate's network, filesystem, and process table, so it reaches the tailnet, reads anything world-readable, and sees other processes.
 
 ### Resource Limits
 
 - `ReadHeaderTimeout` bounds the header phase against Slowloris.
+- A request body has 30 seconds to arrive. The deadline ends with the body and never cuts a response stream.
 - Bodies are buffered against a [size cap](deploying.md#limits).
-- Per-exchange timeouts bound every response except contractually open-ended streams.
-- Every in-memory table is capped. Token tables evict the least recently used entry, and a full pending-authorization table refuses new consent pages. The rotated-refresh record refuses new entries rather than evict, so a lineage rotating in a loop cannot push out the entry that catches it, and logs each miss at warn.
+- Per-exchange timeouts bound every response except contractually open-ended streams. A stdio response has the same timeout to reach its client, and an open-ended stream has it per event, so a caller that stops reading is cut off rather than left holding a handler, a stream slot, and its child.
+- stdio children are capped per identity and in total per upstream. The total bounds the host's cost and not fairness: identities that fill it keep a late one out until a child exits or goes idle.
+- Every in-memory table is capped. Token tables evict the least recently used entry, and a full pending-authorization table refuses new consent pages. One person holds at most eight pending authorizations, and a ninth evicts their oldest, so no one person's browser fills the table for everyone. The rotated-refresh record refuses new entries rather than evict, so a lineage rotating in a loop cannot push out the entry that catches it, and logs each miss at warn. One grant holds at most 1,024 of its 65,536 entries, so a grant rotating in a loop loses reuse detection for its own later tokens and leaves room for everyone else's.
 
 ### Header and Body Agreement
 
-Where the `2026-07-28` revision mirrors body fields into headers, a request whose pair disagree gets the `400` and JSON-RPC code the spec assigns: routing on a header while the upstream executes the body turns one request into two. The revision header, `Authorization`, and each mirrored header may appear at most once, since a downstream reading another copy is request smuggling.
+Where the `2026-07-28` revision mirrors body fields into headers, a request whose pair disagree gets the `400` and JSON-RPC code the spec assigns: routing on a header while the upstream executes the body turns one request into two. The revision header, `Authorization`, and each mirrored header may appear at most once, since a downstream reading another copy is request smuggling. The body is held to one reading for the same reason, since tailgate forwards the bytes it compared: in the message, `params`, and `params._meta`, a repeated member name, a name differing only in case from one tailgate reads, or an ill-formed string in a compared value is refused, and so is a `null` id, which would otherwise pass as a notification that owes no headers. The stdio transport reads every message through the same reader. A `Connection` header naming a header these checks read is refused, since a proxy deletes what it lists before forwarding.
 
 ### JSON-RPC Refusals
 
@@ -147,6 +163,7 @@ The OAuth endpoints answer in OAuth's grammar, since no client probes them for a
 
 - Token tables key on HMAC-SHA256 digests, and code and pending-authorization tables on SHA-256 digests.
 - Every authorization decision is logged, denials at warn so a warn-filtered operator still sees them. Each grant logs its client, subject, and resource. Claims, codes, and tokens are never logged.
+- Every decision, and every request line the router writes before one (discovery, authorization server, site, and unrouted paths), carries `client_addr`: the public client's address over Funnel, the tailnet peer's otherwise, and an empty string when it could not be recovered. Those request lines repeat the method and path cut to 32 and 256 bytes, so the size of a line does not grow with the request.
 - `WWW-Authenticate` values are reduced to printable ASCII with quotes and backslashes escaped, blocking header splitting.
 - Authorization-server forms cap at 64 KiB, and `/authorize` and `/token` answer `Cache-Control: no-store`.
 - `debug` logs header names. `trace` logs values, but `Authorization`, `Proxy-Authorization`, and `Cookie` show only a scheme or cookie name and a 12-digit SHA-256 fingerprint. Any other header is logged as sent, so a secret in a custom header shows at trace.
@@ -155,22 +172,26 @@ The OAuth endpoints answer in OAuth's grammar, since no client probes them for a
 
 | Limitation | Detail |
 | --- | --- |
-| Revocation is per person | `/grants` revokes a person's own grant and its tokens at once. There is no RFC 7009 endpoint and no view of others' grants. To end all grants, stop tailgate, delete `state_dir/tokens.json`, and restart. |
+| Revocation is per person | `/grants` revokes a person's own grant, its tokens, and the streams they have open at once. There is no RFC 7009 endpoint and no view of others' grants. To end all grants, stop tailgate, delete `state_dir/tokens.json`, and restart. |
 | A lost refresh response costs the grant | A retry presents a rotated token, which revokes the grant. A grace window would serve a thief too. |
 | The first passkey is trusted on first use | One passkey per person; a synced one covers their devices. Replacing it means deleting `tokens.json` or the keychain item, ending every grant. |
 | A client is trusted at its own origin | Whoever controls the `client_id` origin controls where its codes go. That is the draft's model, and consent shows the host. |
 | Sessions do not survive a restart or reload | Bindings are in memory, so every session answers `404`, the signal to re-initialize. Only a caller whose token verifies can re-establish one. |
-| On-disk credentials rest on file permissions | The node key, TLS key, and config file are owner-only, checked at startup. A process at tailgate's uid is inside that boundary. `tsnet` cannot report state encryption on darwin, so there is none at rest there. |
+| On-disk credentials rest on file permissions | The node key, TLS key, and config file are owner-only and owned by tailgate's user or root, checked at startup, and the config file's directory is writable by no one else. A process at tailgate's uid is inside that boundary. `tsnet` cannot report state encryption on darwin, so there is none at rest there. |
 | Process-group cleanup is Unix-only | Elsewhere a stdio child's grandchildren can outlive its session. |
+| Identity is fixed at consent | A grant keeps refreshing for up to ninety days whatever happens to the person's tailnet membership, since the token endpoint is public and asks the tailnet nothing. Ending it takes a policy change and a `SIGHUP`, or a revocation at the person's own `/grants`. |
+| Passkeys can be lost with `tokens.json` | A failed write keeps the file's passkeys and drops its grants. If the keychain refuses the update that marks it stale, or the file is deleted, passkeys go with it. The next approval then enrolls on first use again, which the consent page says and the log records at warn. |
+| A relayed connection is the relaying member | `WhoIs` names the node a connection's address belongs to. Whoever reaches tailgate through a member's device, by a proxy, a port forward, a router that NATs onto the tailnet, or another account on a shared host, is that member. |
+| A shared node's users reach `/authorize` | Sharing the node admits another tailnet's users to the consent page under their own identities. Only a tagged node is refused there, so policy is what keeps them from a grant. |
 
 ### Grants Persist Beside the Node Key
 
 With `state_dir` set and the keychain readable, grants and passkeys persist in `state_dir/tokens.json`:
 
-- Written at `0600`, and refused at startup if readable beyond its owner.
+- Written at `0600`. A file readable beyond its owner, or owned by anyone but tailgate's user or root, is not read: tailgate logs the error, moves the file aside as `tokens.json.unreadable`, and starts with empty tables.
 - Holds each token only as its HMAC digest, beside grant metadata and public passkey records, so reading it yields no bearer.
 - A keychain item, restricted by code signature to the binary that created it, holds the HMAC key and a generation counter.
-- A MAC over tables and generation rejects any record tailgate did not write. An older generation, such as a restored backup, is refused so it cannot revive a revoked grant.
-- A failed write removes the file rather than leave a stale one.
+- A MAC over tables and generation rejects any record tailgate did not write. The token tables of an older generation, such as a restored backup, are refused so it cannot revive a revoked grant. Its passkeys are still read: enrollment only adds them, and forgetting them would reopen first use for everyone.
+- A failed write advances the generation past the file it leaves, so a restart takes that file's passkeys and none of its grants. If the keychain refuses that too, the file is removed.
 
 A process that can read that keychain item or the node key already is tailgate on the tailnet. Without `state_dir` or a readable keychain item (Linux, `go install` builds, a locked keychain), grants and passkeys live in memory, and every restart sends clients back through consent and re-enrolls passkeys.

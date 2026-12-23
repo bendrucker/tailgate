@@ -5,7 +5,25 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
+
+	"github.com/bendrucker/tailgate/internal/proxy"
 )
+
+// openEventStream starts a stream on a request nothing abandons.
+func openEventStream(t *testing.T, w http.ResponseWriter) *eventStream {
+	t.Helper()
+	var drain proxy.Drain
+	inflight, err := drain.Enter(t.Context())
+	if err != nil {
+		t.Fatalf("enter the drain: %v", err)
+	}
+	stream := newEventStream(w, inflight, testDeadline)
+	t.Cleanup(func() {
+		stream.close()
+		inflight.Done()
+	})
+	return stream
+}
 
 // TestNewEventStreamCommitsItsHeaders covers what a client sees before the
 // first event. Committing the headers is what makes the stream visible, and the
@@ -13,7 +31,7 @@ import (
 // until the subscription ends.
 func TestNewEventStreamCommitsItsHeaders(t *testing.T) {
 	recorder := httptest.NewRecorder()
-	newEventStream(recorder)
+	openEventStream(t, recorder)
 
 	if recorder.Code != http.StatusOK {
 		t.Errorf("expected 200, got %d", recorder.Code)
@@ -68,7 +86,7 @@ func TestEventStreamSend(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			recorder := httptest.NewRecorder()
-			stream := newEventStream(recorder)
+			stream := openEventStream(t, recorder)
 
 			if err := stream.send([]byte(tc.message)); err != nil {
 				t.Fatalf("send: %v", err)
@@ -85,7 +103,7 @@ func TestEventStreamSend(t *testing.T) {
 // ignore, which is what makes it usable for that.
 func TestEventStreamComment(t *testing.T) {
 	recorder := httptest.NewRecorder()
-	stream := newEventStream(recorder)
+	stream := openEventStream(t, recorder)
 
 	if err := stream.comment(); err != nil {
 		t.Fatalf("comment: %v", err)
@@ -122,7 +140,7 @@ func TestEventStreamReportsAClosedStream(t *testing.T) {
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			stream := newEventStream(tc.writer(httptest.NewRecorder()))
+			stream := openEventStream(t, tc.writer(httptest.NewRecorder()))
 
 			if err := stream.send([]byte(`{"id":1}`)); !errors.Is(err, errStreamClosed) {
 				t.Errorf("send = %v, want %v", err, errStreamClosed)

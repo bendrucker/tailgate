@@ -14,11 +14,12 @@ import (
 	"github.com/google/go-cmp/cmp"
 )
 
-// ownerOnlyCopy stages a config file at a mode Load accepts. The golden file
+// ownerOnlyCopy stages the golden config at a mode Load accepts. The original
 // lives in testdata, where a checkout gives it the world-readable mode Load
 // refuses.
-func ownerOnlyCopy(t *testing.T, source string) string {
+func ownerOnlyCopy(t *testing.T) string {
 	t.Helper()
+	const source = "testdata/tailgate.hujson"
 	raw, err := os.ReadFile(source)
 	if err != nil {
 		t.Fatalf("read %s: %v", source, err)
@@ -40,7 +41,7 @@ func mustParseURL(t *testing.T, raw string) *url.URL {
 }
 
 func TestLoad(t *testing.T) {
-	got, err := Load(ownerOnlyCopy(t, "testdata/tailgate.hujson"))
+	got, err := Load(ownerOnlyCopy(t))
 	if err != nil {
 		t.Fatalf("Load: %v", err)
 	}
@@ -69,6 +70,7 @@ func TestLoadReaderParsesStdio(t *testing.T) {
 			"command": "mcp-files",
 			"args": ["--root", "/srv"],
 			"max_children": 2,
+			"max_total_children": 16,
 			"idle_timeout": "90s",
 			"uid": 570,
 			"gid": 570,
@@ -78,13 +80,14 @@ func TestLoadReaderParsesStdio(t *testing.T) {
 		t.Fatalf("LoadReader: %v", err)
 	}
 	want := []Upstream{{
-		Name:        "files",
-		Transport:   TransportStdio,
-		Command:     "mcp-files",
-		Args:        []string{"--root", "/srv"},
-		MaxChildren: 2,
-		IdleTimeout: 90 * time.Second,
-		Credential:  &Credential{UID: 570, GID: 570},
+		Name:             "files",
+		Transport:        TransportStdio,
+		Command:          "mcp-files",
+		Args:             []string{"--root", "/srv"},
+		MaxChildren:      2,
+		MaxTotalChildren: 16,
+		IdleTimeout:      90 * time.Second,
+		Credential:       &Credential{UID: 570, GID: 570},
 	}}
 	if diff := cmp.Diff(want, got.Upstreams); diff != "" {
 		t.Errorf("upstreams mismatch (-want +got):\n%s", diff)
@@ -275,6 +278,44 @@ func TestParseRejectsUnevaluableClaimCondition(t *testing.T) {
 	}
 }
 
+// A condition made only of claims fits every tailnet member: aud is the
+// upstream's own URI, client_id anyone's who approves that client, and name
+// whatever a person sets theirs to. The refusal says which condition it is.
+func TestParseRejectsAllowConditionNamingNoPerson(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		claim map[string]string
+	}{
+		{name: "aud alone", claim: map[string]string{"aud": "https://tailgate.example.ts.net/mcp/github"}},
+		{name: "client_id alone", claim: map[string]string{"client_id": "https://client.example.com/oauth/client"}},
+		{name: "name alone", claim: map[string]string{"name": "Ben"}},
+		{name: "every claim together", claim: map[string]string{"aud": "https://tailgate.example.ts.net/mcp/github", "client_id": "https://client.example.com/oauth/client", "name": "Ben"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			d := document{
+				Node: Node{Hostname: "tailgate", Port: 443},
+				Upstreams: []upstream{
+					{Name: "files", Transport: "http", URL: "http://127.0.0.1:9001/mcp"},
+					{Name: "github", Transport: "http", URL: "http://127.0.0.1:9000/mcp"},
+				},
+				Policy: []Rule{
+					{Upstream: "files", Allow: []Match{{Subject: "42"}}},
+					{Upstream: "github", Allow: []Match{{Email: "ben@example.com"}, {Claim: tc.claim}}},
+				},
+			}
+			_, err := d.parse()
+			if err == nil {
+				t.Fatal("expected error for an allow condition that names no person")
+			}
+			for _, want := range []string{"policy[1].allow[1]", `"github"`, "must name a sub or an email"} {
+				if !strings.Contains(err.Error(), want) {
+					t.Errorf("error %q does not contain %q", err, want)
+				}
+			}
+		})
+	}
+}
+
 func TestParseAcceptsMatchableClaims(t *testing.T) {
 	for _, claim := range MatchClaims {
 		t.Run(claim, func(t *testing.T) {
@@ -436,6 +477,48 @@ func TestParseIdleTimeout(t *testing.T) {
 			}
 			if err == nil && cfg.Upstreams[0].IdleTimeout != tc.expected {
 				t.Errorf("expected idle timeout %s, got %s", tc.expected, cfg.Upstreams[0].IdleTimeout)
+			}
+		})
+	}
+}
+
+// TestParseChildCaps covers the upstream's total child cap against the
+// per-identity one. A total below what one caller is allowed would be the real
+// limit on every caller while max_children is the number the operator reads,
+// so the file is refused rather than quietly reinterpreted.
+func TestParseChildCaps(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		perIdentity int
+		total       int
+		wantErr     bool
+	}{
+		{name: "both unset leave the transport its own defaults"},
+		{name: "a total above the per-identity cap", perIdentity: 2, total: 16},
+		{name: "a total equal to the per-identity cap", perIdentity: 8, total: 8},
+		{name: "a total below the per-identity cap", perIdentity: 8, total: 4, wantErr: true},
+		{name: "a total at the default per-identity cap", total: DefaultMaxChildren},
+		{name: "a total below the default per-identity cap", total: DefaultMaxChildren - 1, wantErr: true},
+		{name: "a per-identity cap alone", perIdentity: 128},
+		{name: "a negative total", total: -1, wantErr: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			d := document{
+				Node: Node{Hostname: "tailgate", Port: 443},
+				Upstreams: []upstream{{
+					Name:             "files",
+					Transport:        TransportStdio,
+					Command:          "mcp-files",
+					MaxChildren:      tc.perIdentity,
+					MaxTotalChildren: tc.total,
+				}},
+			}
+			cfg, err := d.parse()
+			if (err != nil) != tc.wantErr {
+				t.Fatalf("parse error = %v, wantErr %v", err, tc.wantErr)
+			}
+			if err == nil && cfg.Upstreams[0].MaxTotalChildren != tc.total {
+				t.Errorf("expected a total of %d, got %d", tc.total, cfg.Upstreams[0].MaxTotalChildren)
 			}
 		})
 	}

@@ -18,7 +18,7 @@ func testPolicy() []config.Rule {
 				{Subject: "12345"},
 				{Email: "bvdrucker@gmail.com"},
 				{Subject: "777", Email: "ops@example.com"},
-				{Claim: map[string]string{"username": "svc@github"}},
+				{Subject: "31337", Claim: map[string]string{"username": "svc@github"}},
 			},
 		},
 		{
@@ -156,6 +156,10 @@ func TestAuthorizeDeniesUnevaluableConditions(t *testing.T) {
 		{
 			name:  "claim with no name",
 			match: config.Match{Claim: map[string]string{"": "svc@github"}},
+		},
+		{
+			name:  "claim that fits with no person named",
+			match: config.Match{Claim: map[string]string{"username": "svc@github"}},
 		},
 		{
 			name:  "claim with no value",

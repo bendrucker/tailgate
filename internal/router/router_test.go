@@ -56,6 +56,16 @@ func (v *fakeVerifier) Verify(_ context.Context, token, res string) (auth.Identi
 	return id, nil
 }
 
+// Hold admits what Verify would. Nothing revokes a fake's tokens, so the
+// request keeps its own context and there is nothing to release.
+func (v *fakeVerifier) Hold(ctx context.Context, token, res string) (context.Context, auth.Identity, func(), error) {
+	id, err := v.Verify(ctx, token, res)
+	if err != nil {
+		return nil, auth.Identity{}, nil, err
+	}
+	return ctx, id, func() {}, nil
+}
+
 func (v *fakeVerifier) audiences() []string {
 	v.mu.Lock()
 	defer v.mu.Unlock()
@@ -856,6 +866,11 @@ type remoteAddrConn struct {
 
 func (c *remoteAddrConn) RemoteAddr() net.Addr { return c.remote }
 
+// panickingConn is a connection that cannot be asked where it came from.
+type panickingConn struct{ net.Conn }
+
+func (panickingConn) RemoteAddr() net.Addr { panic("remote address unavailable") }
+
 // Funnel replaces the connection's RemoteAddr with the relaying tailnet node,
 // so an address read from there would charge every internet client to one
 // bucket. The client's own address rides on the FunnelConn the TLS listener
@@ -894,6 +909,16 @@ func TestClientAddr(t *testing.T) {
 		{
 			name: "connection with an unparseable address",
 			conn: func(c net.Conn) net.Conn { return c },
+			want: netip.Addr{},
+		},
+		{
+			name: "connection reset before it was accepted",
+			conn: func(c net.Conn) net.Conn { return &remoteAddrConn{Conn: c} },
+			want: netip.Addr{},
+		},
+		{
+			name: "reset connection behind tls",
+			conn: func(c net.Conn) net.Conn { return tls.Server(&remoteAddrConn{Conn: c}, &tls.Config{}) },
 			want: netip.Addr{},
 		},
 	} {
@@ -963,6 +988,14 @@ func TestPeerAddr(t *testing.T) {
 			name: "connection with an unparseable address",
 			conn: func(c net.Conn) net.Conn { return c },
 		},
+		{
+			name: "connection reset before it was accepted",
+			conn: func(c net.Conn) net.Conn { return &remoteAddrConn{Conn: c} },
+		},
+		{
+			name: "reset connection behind tls",
+			conn: func(c net.Conn) net.Conn { return tls.Server(&remoteAddrConn{Conn: c}, &tls.Config{}) },
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			local, remote := net.Pipe()
@@ -973,6 +1006,78 @@ func TestPeerAddr(t *testing.T) {
 			got, ok := peerAddr(tc.conn(local))
 			if ok != tc.ok || got != tc.want {
 				t.Errorf("peerAddr = %v, %v, want %v, %v", got, ok, tc.want, tc.ok)
+			}
+		})
+	}
+}
+
+func TestServerBoundsTheRequestBody(t *testing.T) {
+	const timeout = 100 * time.Millisecond
+	for _, tc := range []struct {
+		name    string
+		handler http.HandlerFunc
+		send    string
+		want    string
+	}{
+		{
+			name:    "a stalled body the handler never reads",
+			handler: func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusUnauthorized) },
+			send:    "POST / HTTP/1.1\r\nHost: tailgate\r\nContent-Length: 100\r\n\r\n{",
+			want:    "HTTP/1.1 401",
+		},
+		{
+			name: "a stalled body the handler reads",
+			handler: func(w http.ResponseWriter, r *http.Request) {
+				if _, err := io.ReadAll(r.Body); err != nil {
+					w.WriteHeader(http.StatusBadRequest)
+				}
+			},
+			send: "POST / HTTP/1.1\r\nHost: tailgate\r\nContent-Length: 100\r\n\r\n{",
+			want: "HTTP/1.1 400",
+		},
+		{
+			name: "a response that outlasts the deadline after a complete body",
+			handler: func(w http.ResponseWriter, r *http.Request) {
+				_, _ = io.ReadAll(r.Body)
+				select {
+				case <-r.Context().Done():
+					w.WriteHeader(http.StatusInternalServerError)
+				case <-time.After(3 * timeout):
+				}
+			},
+			send: "POST / HTTP/1.1\r\nHost: tailgate\r\nConnection: close\r\nContent-Length: 2\r\n\r\n{}",
+			want: "HTTP/1.1 200",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			listener, err := net.Listen("tcp", "127.0.0.1:0")
+			if err != nil {
+				t.Fatalf("Listen: %v", err)
+			}
+			// The default timeout outlasts a test run. The handler is wrapped
+			// the way Server wraps it, with a shorter one.
+			server := Server(nil)
+			server.Handler = boundBody(tc.handler, timeout)
+			go func() { _ = server.Serve(listener) }()
+			t.Cleanup(func() { server.Close() })
+
+			conn, err := net.Dial("tcp", listener.Addr().String())
+			if err != nil {
+				t.Fatalf("Dial: %v", err)
+			}
+			defer conn.Close()
+			if _, err := conn.Write([]byte(tc.send)); err != nil {
+				t.Fatalf("Write: %v", err)
+			}
+			if err := conn.SetReadDeadline(time.Now().Add(10 * time.Second)); err != nil {
+				t.Fatalf("SetReadDeadline: %v", err)
+			}
+			answer, err := io.ReadAll(conn)
+			if err != nil {
+				t.Fatalf("connection outlived the body timeout: %v", err)
+			}
+			if !strings.HasPrefix(string(answer), tc.want) {
+				t.Errorf("answer = %q, want it to start %q", answer, tc.want)
 			}
 		})
 	}
@@ -1008,6 +1113,25 @@ func TestServerRecordsTheConnectionAddresses(t *testing.T) {
 			wantClient: peer.Addr(),
 			wantPeer:   peer,
 		},
+		{
+			// gVisor's gonet.TCPConn reports a nil address once the peer has
+			// reset the connection, and ConnContext runs in the accept loop,
+			// where a nil dereference ends the process.
+			name: "tailnet connection reset before it was accepted",
+			conn: func(c net.Conn) net.Conn { return &remoteAddrConn{Conn: c} },
+		},
+		{
+			name: "reset tailnet connection behind tls",
+			conn: func(c net.Conn) net.Conn { return tls.Server(&remoteAddrConn{Conn: c}, &tls.Config{}) },
+		},
+		{
+			name: "connection that panics when inspected",
+			conn: func(c net.Conn) net.Conn { return panickingConn{c} },
+		},
+		{
+			name: "panicking connection behind tls",
+			conn: func(c net.Conn) net.Conn { return tls.Server(panickingConn{c}, &tls.Config{}) },
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			local, remote := net.Pipe()
@@ -1016,6 +1140,9 @@ func TestServerRecordsTheConnectionAddresses(t *testing.T) {
 				remote.Close()
 			})
 			ctx := server.ConnContext(context.Background(), tc.conn(local))
+			if ctx == nil {
+				t.Fatal("ConnContext returned a nil context, which http.Server panics on")
+			}
 			if got := auth.ClientAddrFrom(ctx); got != tc.wantClient {
 				t.Errorf("recorded client address = %v, want %v", got, tc.wantClient)
 			}
@@ -1023,6 +1150,48 @@ func TestServerRecordsTheConnectionAddresses(t *testing.T) {
 				t.Errorf("recorded peer address = %v, want %v", got, tc.wantPeer)
 			}
 		})
+	}
+}
+
+// resetListener hands out connections that report no remote address, as
+// tsnet's netstack does for one the peer reset before it was accepted.
+type resetListener struct{ net.Listener }
+
+func (l resetListener) Accept() (net.Conn, error) {
+	c, err := l.Listener.Accept()
+	if err != nil {
+		return nil, err
+	}
+	return &remoteAddrConn{Conn: c}, nil
+}
+
+// The accept loop has no recovery of its own, so a connection it cannot
+// describe must cost that connection its attribution and nothing else.
+func TestServerSurvivesAConnectionWithNoRemoteAddress(t *testing.T) {
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("Listen: %v", err)
+	}
+	peers := make(chan netip.AddrPort, 2)
+	server := Server(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		peers <- auth.PeerAddrFrom(r.Context())
+	}))
+	go func() { _ = server.Serve(resetListener{listener}) }()
+	t.Cleanup(func() { server.Close() })
+
+	for range 2 {
+		resp, err := http.Get("http://" + listener.Addr().String() + "/")
+		if err != nil {
+			t.Fatalf("Get: %v", err)
+		}
+		resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			t.Errorf("status = %d, want %d", resp.StatusCode, http.StatusOK)
+		}
+		if peer := <-peers; peer.IsValid() {
+			t.Errorf("peer address = %v, want none", peer)
+		}
+		http.DefaultClient.CloseIdleConnections()
 	}
 }
 

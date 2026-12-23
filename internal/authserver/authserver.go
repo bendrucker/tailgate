@@ -38,6 +38,7 @@ import (
 	"net/netip"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"tailscale.com/client/tailscale/apitype"
@@ -83,6 +84,13 @@ const (
 	maxPending  = 1024
 	maxCodes    = 4096
 	maxRedeemed = 4096
+
+	// maxPendingPerSubject bounds the consent pages one person has open. A
+	// GET to /authorize is authenticated by where it comes from, so any page
+	// in a person's browser can open one in their name, and without the bound
+	// one person's browser could fill the table for everyone. A person
+	// answers one page at a time, so a handful covers every honest use.
+	maxPendingPerSubject = 8
 )
 
 // Identify resolves a tailnet peer address to the node and person behind it.
@@ -134,6 +142,8 @@ type Server struct {
 	// redeemed maps a redeemed code to the grant it was issued under, so a
 	// replay can revoke the grant without the table holding its tokens.
 	redeemed *table[string]
+	// redeeming makes taking a code and recording its redemption one step.
+	redeeming sync.Mutex
 }
 
 // metadata is the RFC 8414 document.

@@ -10,19 +10,22 @@ version = "latest"
 asset_pattern = "tailgate-darwin-arm64"
 ```
 
-mise verifies the artifact attestation by default (`github.github_attestations`), which proves the repository but not the workflow. To require the release workflow:
+mise verifies the artifact attestation by default (`github.github_attestations`), which proves the repository but neither the workflow nor the ref it ran on. To require the release workflow at the tag you installed:
 
 ```sh
 gh attestation verify "$(mise which tailgate)" \
   --repo bendrucker/tailgate \
-  --signer-workflow bendrucker/tailgate/.github/workflows/release.yml
+  --signer-workflow bendrucker/tailgate/.github/workflows/release.yml \
+  --source-ref refs/tags/<tag>
 ```
+
+`--signer-workflow` checks the workflow file's path. The file that ran is the copy in the tagged commit, so `--source-ref` is what ties the binary to a tag whose source you can read. A tag can be moved. `--source-digest <commit SHA>` names the commit itself.
 
 Releases are signed with a Developer ID Application certificate. The designated requirement, which keychain ACLs and socket servers check, names the team rather than the certificate, so every release passes, across certificate renewals too:
 
 ```sh
 codesign -d -r - "$(mise which tailgate)"
-# anchor apple generic and identifier "dev.bendrucker.tailgate" and certificate leaf[subject.OU] = <TEAM_ID>
+# anchor apple generic and identifier "dev.bendrucker.tailgate" and certificate leaf[subject.OU] = "<TEAM_ID>"
 ```
 
 `go install github.com/bendrucker/tailgate@latest` builds from source, but with only an ad-hoc signature, which fails that requirement.
@@ -54,7 +57,7 @@ xattr -d com.apple.quarantine tailgate-darwin-arm64
 
 The signing key lives only in the `release` environment's secrets. Setup is one-time and attended.
 
-1. Create the environment and restrict it to `v*` tags, so only a release run can read its secrets:
+1. Create the environment and restrict it to `v*` tags:
 
    ```sh
    gh api -X PUT repos/bendrucker/tailgate/environments/release \
@@ -64,6 +67,8 @@ The signing key lives only in the `release` environment's secrets. Setup is one-
      -f name='v*' -f type=tag
    ```
 
+   The restriction is on the ref's name alone. Any workflow run on a `v*` tag passes it, and the workflow that runs is the copy in the tagged commit, so whoever can push a `v*` tag can read the secrets. The [repository settings](#release-repository-settings) decide who that is.
+
 2. Create a Developer ID Application certificate in the Apple Developer account, from Xcode or the Certificates page, and export it from Keychain Access with its private key as a `.p12` protected by a generated password. Upload it without printing any secret:
 
    ```sh
@@ -72,8 +77,9 @@ The signing key lives only in the `release` environment's secrets. Setup is one-
    password=~/Downloads/developer-id.password
    base64 -i "$p12" | gh secret set SIGNING_P12_BASE64 --env release --repo bendrucker/tailgate
    gh secret set SIGNING_P12_PASSWORD --env release --repo bendrucker/tailgate < "$password"
-   security find-certificate -c "Developer ID Application" -Z \
-     | awk '/SHA-1/ { print tolower($3) }' \
+   /usr/bin/openssl pkcs12 -in "$p12" -passin "file:$password" -nokeys -clcerts \
+     | /usr/bin/openssl x509 -noout -fingerprint -sha1 \
+     | cut -d= -f2 | tr -d : | tr 'A-F' 'a-f' \
      | gh variable set SIGNING_CERT_SHA1 --env release --repo bendrucker/tailgate
    gh variable set SIGNING_TEAM_ID --env release --repo bendrucker/tailgate --body <TEAM_ID>
    rm -f "$p12" "$password"
@@ -82,6 +88,97 @@ The signing key lives only in the `release` environment's secrets. Setup is one-
 3. Run the release workflow on a tag. It refuses a p12 that doesn't hold the public `SIGNING_CERT_SHA1`, then checks that the signed binary's designated requirement and `TeamIdentifier` name `SIGNING_TEAM_ID`.
 
 Renewing the certificate under the same team leaves the requirement and the partition unchanged. A keychain item created by a build from another team, or with none, stays unreadable to releases: delete it, after which every client consents again.
+
+### Release Repository Settings
+
+The signing key is as safe as `v*` tags are hard to push. The release depends on three settings:
+
+| Setting | Requirement | Without it |
+| --- | --- | --- |
+| Tag ruleset | creating, updating, and deleting `v*` tags is restricted to the maintainer | anyone with write access, or an app token with it, tags a commit whose `release.yml` prints the key |
+| `release` environment | a required reviewer | a pushed tag signs with nobody watching |
+| Immutable releases | enabled | a published asset or its tag can be replaced |
+
+The workflow adds two checks of its own. It fails a tag whose commit is not on `main`, and it never replaces an asset a release already holds. Both live in the workflow file, which a tag on another commit carries in whatever form its author chose, so they catch a mistake. Only the settings stop an attacker.
+
+### If the Signing Key Is Compromised
+
+Whoever holds the key can sign a binary that satisfies the designated requirement. Such a binary reads the [token key](#the-token-key) when run as tailgate's user and passes a Unix-socket server's peer check. Apple can revoke the certificate, but the requirement names the team, so it accepts the old certificate for as long as a check doesn't ask Apple about revocation. Refusing that certificate by its hash works without asking.
+
+The maintainer:
+
+1. Deletes `SIGNING_P12_BASE64` and `SIGNING_P12_PASSWORD` from the `release` environment.
+2. Finds how the key left: the environment's deployment history lists every run that could read it.
+3. Revokes the certificate with Apple, creates a new one as in [Release Signing Setup](#release-signing-setup), and publishes a release signed with it.
+4. Publishes a security advisory naming both SHA-1 fingerprints and the last release known to be genuine.
+
+An operator stops trusting the old certificate:
+
+1. Install the release signed with the new certificate, verifying its attestation with `--source-ref`.
+2. Delete the token key's keychain item. The new binary creates its own, and every client consents again and every passkey re-enrolls.
+
+   ```sh
+   security delete-generic-password -s dev.bendrucker.tailgate -a <state_dir>
+   ```
+
+   Under a root LaunchDaemon, run it with `sudo` and append `/Library/Keychains/System.keychain`.
+3. Add `and ! certificate leaf = H"<old SHA-1>"` to the requirement in every [Unix-socket server](#unix-socket-upstreams) that checks tailgate's signature.
+4. If a binary you can't attest ran on the host, treat the host as compromised: [rotate the node key](#node-key-rotation) and every credential in the config.
+
+## Configuration
+
+tailgate reads a [HuJSON](https://github.com/tailscale/hujson) file, the same format Tailscale ACL policies use. The loader rejects unknown fields, so a typo fails at startup instead of silently dropping config.
+
+```jsonc
+{
+  "node": {
+    "hostname": "tailgate",
+    "tailnet": "example.ts.net",
+    "state_dir": "/var/lib/tailgate",
+    "port": 443,
+
+    // Optional. Tagging moves the node's identity into policy and turns off
+    // key expiry along with it. See Tailnet Prerequisites.
+    // "tags": ["tag:tailgate"],
+  },
+  "upstreams": [
+    { "name": "github", "transport": "http", "url": "http://127.0.0.1:9000/mcp" },
+    {
+      // The server checks each connection's peer against tailgate's designated
+      // requirement: anchor apple generic and identifier "dev.bendrucker.tailgate" and
+      // certificate leaf[subject.OU] = "<TEAM_ID>"
+      "name": "sqlite",
+      "transport": "http",
+      "url": "http://sqlite/mcp",
+      "socket": "/Users/you/.local/state/sqlite-mcp/mcp.sock",
+    },
+    {
+      "name": "files",
+      "transport": "stdio",
+      "command": "npx",
+      "args": ["-y", "@modelcontextprotocol/server-filesystem@2.5.0", "/srv/shared"],
+      "max_children": 4,
+      "max_total_children": 64,
+      "idle_timeout": "5m",
+    },
+  ],
+  "policy": [
+    { "upstream": "github", "allow": [ { "email": "you@example.com" } ] },
+    { "upstream": "files", "allow": [ { "sub": "12345" } ] },
+  ],
+}
+```
+
+| Field | Meaning |
+| --- | --- |
+| `node.port` | A port Funnel supports: 443, 8443, or 10000 |
+| `upstreams[].name` | The path segment and the OAuth audience, so a token minted for `/mcp/github` can't be replayed against `/mcp/files` |
+| `upstreams[].socket` | Dials an HTTP upstream over that Unix-domain socket. `url` then supplies only the request path and `Host` header. See [Unix-Socket Upstreams](#unix-socket-upstreams) |
+| `upstreams[].forward_identity` | Sends an HTTP upstream the caller's subject, email, and client ID in `X-Tailgate-` headers. See [Credential Stripping](security.md#credential-stripping) |
+| `upstreams[].uid`, `upstreams[].gid` | Run a stdio upstream's children as that user and group. Set both, and run tailgate with the privilege to change uid. See [Auth Before Spawn](security.md#auth-before-spawn) |
+| `policy` | Allow-only. An upstream with no rule is reachable by nobody, and every allow condition names a person by `sub` or `email`. See [Connecting Clients](#connecting-clients) |
+
+The struct in [`internal/config/config.go`](../internal/config/config.go) is the schema for everything else.
 
 ## Unix-Socket Upstreams
 
@@ -95,7 +192,7 @@ tailgate does not authenticate the listener. Put the socket in a `0700` director
 The server can authenticate tailgate: on macOS, `getsockopt` with `LOCAL_PEERTOKEN` returns the connecting process's audit token, and `SecCodeCreateWithAuditToken` with `SecCodeCheckValidity` checks it against tailgate's designated requirement:
 
 ```text
-anchor apple generic and identifier "dev.bendrucker.tailgate" and certificate leaf[subject.OU] = <TEAM_ID>
+anchor apple generic and identifier "dev.bendrucker.tailgate" and certificate leaf[subject.OU] = "<TEAM_ID>"
 ```
 
 Get the filled-in requirement from [`codesign -d -r -`](#installing). Any release passes wherever it is installed, and a `go install` build fails. Record the requirement in a comment beside the upstream in the config.
@@ -114,16 +211,28 @@ The node key, in `state_dir`, is the longest-lived credential: after the first j
 
 Prefer untagged with a scheduled [rejoin](#node-key-rotation). Tag when a rejoin is impractical, or a shared tailnet needs the identity more than the bound, and grant the tag in your tailnet policy so the control server lets the node adopt it.
 
+The lifetime is one side of the choice. An untagged node is you on the tailnet: whoever reads its node key reaches whatever the tailnet policy lets you reach. tailgate itself opens no connection to a tailnet peer, so a tagged node whose tag the policy grants nothing outbound is the tighter option, at the cost of the unbounded key.
+
+The tailnet policy also decides who can reach the node's port, and so the consent page and `/grants`. That includes the users of another tailnet the node is shared with. tailgate's own `policy` then decides which of them can approve a client for an upstream.
+
 ## Running as a Service
 
-tailgate refuses to start if the config file or `state_dir` is readable by anyone but its owner.
+tailgate refuses to start if the config file or `state_dir` is readable by anyone but its owner, or owned by anyone but the user tailgate runs as or root. It also refuses a config file whose directory is writable by group or other, or owned by anyone else, since whoever can write there can replace the file.
 
 | Path | Mode | Holds |
 | --- | --- | --- |
 | config file | `600` | every stdio upstream's credentials in `env` |
 | `state_dir` | `700` | the node key, the TLS private key, and `tokens.json` |
 
-`tsnet` creates a missing `state_dir` at `0700` but leaves an existing one as it is. Set `TS_AUTHKEY` for the first start so the node joins unattended; later starts reuse the node key. launchd sketch:
+`tsnet` creates a missing `state_dir` at `0700` but leaves an existing one as it is.
+
+Run tailgate as a user that exists for it and owns both paths. The process faces the internet, and a stdio child without a `uid` runs as the same user. The exception is a stdio upstream with a [`uid` and `gid`](security.md#auth-before-spawn): changing a child's uid takes privilege, so that tailgate runs as root. Give every stdio upstream a `uid` there, since one without runs as root too.
+
+tailgate logs to stderr. launchd discards it unless the job names a `StandardErrorPath`, and with it the line saying the [token key](#the-token-key) was unavailable. The log names every caller and client, so create the file owner-only. systemd keeps stderr in the journal.
+
+[The Token Key](#the-token-key) covers a LaunchAgent and a root LaunchDaemon. Under any other arrangement, look for `token key unavailable` in the first start's log.
+
+Set `TS_AUTHKEY` for the first start so the node joins unattended. Later starts reuse the node key. launchd sketch, as a LaunchDaemon:
 
 ```xml
 <dict>
@@ -134,6 +243,10 @@ tailgate refuses to start if the config file or `state_dir` is readable by anyon
     <string>-config</string>
     <string>/etc/tailgate.hujson</string>
   </array>
+  <key>UserName</key><string>_tailgate</string>
+  <!-- 077: a plist integer is decimal. -->
+  <key>Umask</key><integer>63</integer>
+  <key>StandardErrorPath</key><string>/var/log/tailgate.log</string>
   <key>EnvironmentVariables</key>
   <dict>
     <key>TS_AUTHKEY</key><string>tskey-auth-...</string>
@@ -150,10 +263,17 @@ systemd:
 [Service]
 ExecStart=/usr/local/bin/tailgate -config /etc/tailgate.hujson
 ExecReload=/bin/kill -HUP $MAINPID
-Environment=TS_AUTHKEY=tskey-auth-...
+User=tailgate
+UMask=0077
+EnvironmentFile=-/etc/tailgate.env
 Restart=always
 TimeoutStopSec=60
 ```
+
+A LaunchDaemon plist and a unit file are normally world-readable, and an auth key written in one is too. Either way of handling that works:
+
+- Mint a single-use key with a short expiry and delete it from the plist once the node has joined. The node key in `state_dir` carries every later start.
+- Keep the key out of the readable file. A plist can be `0600` and owned by root. A unit reads `TS_AUTHKEY=tskey-auth-...` from an `EnvironmentFile` that is `0600` and owned by root, and the leading `-` lets the unit start once the file is gone.
 
 On `SIGINT` or `SIGTERM`, tailgate drains in-flight requests and SSE streams for up to 30 seconds, then waits up to 10 more for connections that never reached a transport. Keep the supervisor's kill timeout above 40 seconds.
 
@@ -187,7 +307,7 @@ Nothing serves until every startup step succeeds, so a failure is downtime, neve
 | Refuses to serve after joining | the joined name doesn't match `node.tailnet`, usually because the control server suffixed a taken hostname | delete the stale node in the admin console and [rejoin](#node-key-rotation) |
 | Favicon error | the optional `favicon` path can't be read or is empty | fix the path or file |
 | Config refused for an unknown key | an `oidc` section from a release that used tsidp | delete it (`tailgate grant` and the tsidp client and ACL grant it wrote are no longer used) |
-| Mode error | config or `state_dir` readable beyond its owner | see [Running as a Service](#running-as-a-service) |
+| Mode or owner error | config or `state_dir` readable beyond its owner or owned by another user, or the config's directory writable by others | see [Running as a Service](#running-as-a-service) |
 
 `favicon` is served at `/favicon.ico` under a root page that links it. Without one, icon crawlers give a client like claude.ai Tailscale's logo for a `*.ts.net` node.
 
@@ -211,19 +331,24 @@ There is no registration or client secret: a client identifies itself with a [Cl
 
 - Replace revokes the chosen token once the client redeems its new code.
 - Keep all connects a second account without disconnecting the first.
-- `/grants` revokes a token you no longer use.
+- `/grants` lists the tokens issued in your name and revokes one you no longer use.
 
-**Policy.** Policy is allow-only: an upstream with no rule is reachable by nobody, and consent tells a person no rule allows instead of offering a token.
+<p align="center">
+  <img src="images/consent-replace.png" width="380" align="top" alt="The consent page when the client already holds a token for the upstream. It offers to replace that token or keep both.">
+  <img src="images/grants.png" width="380" align="top" alt="The grants page, listing each connected client by upstream with a Revoke button.">
+</p>
+
+**Policy.** Policy is allow-only: an upstream with no rule is reachable by nobody, and consent tells a person no rule allows instead of offering a token. Every allow condition names a person by `sub` or `email`, and a `claim` beside it narrows when that person is allowed.
 
 | Match | Value |
 | --- | --- |
 | `sub` | your bare decimal Tailscale user ID |
 | `email` | your tailnet login name |
-| `claim.name` | your Tailscale display name |
+| `claim.name` | your Tailscale display name, which you can edit, so it identifies nobody |
 | `claim.client_id` | the client ID |
 | `claim.aud` | the upstream's canonical URI |
 
-Any other claim, or an empty value, refuses the config.
+A condition with neither `sub` nor `email` refuses the config, since its claims alone would fit every tailnet member. So does any other claim, or an empty value. Nothing allows everyone on the tailnet at once: list each person.
 
 ## Getting a Token
 
@@ -275,9 +400,12 @@ Deleting the node first frees the hostname. A held name comes back suffixed, suc
 | Request body | 1 MiB | no |
 | Session binding lifetime | 1 hour | no |
 | `max_children` (stdio) | 4 | per upstream |
+| `max_total_children` (stdio) | 64 | per upstream |
 | `idle_timeout` (stdio) | `5m` | per upstream |
 
 `max_children` bounds one caller's busy sessions on an upstream. At the cap, a new session evicts that caller's least recently used idle one.
+
+`max_total_children` bounds an upstream's live children across every caller, and must be at least `max_children`. At this cap a caller can still replace an idle child of its own, but never takes another caller's: it gets `429` until a child exits or `idle_timeout` reaps one. Enough callers holding children can therefore keep a late one out, so size it to the host and shorten `idle_timeout` if that happens.
 
 ## Operating Notes
 

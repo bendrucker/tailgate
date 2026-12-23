@@ -2,6 +2,10 @@
 
 Every request arrives at `internal/router` from the embedded tsnet node's Funnel listener and leaves through a `proxy.Transport`. This document maps what calls what. Each package's doc comment states its own contract, and [security.md](security.md) covers the defenses this code enforces.
 
+<p align="center">
+  <img src="images/topology.svg" width="800" alt="An MCP client on the public internet reaches the tailgate node through the Tailscale Funnel edge. The node is on the tailnet and runs on a host machine. A person's browser on the same tailnet reaches the node directly to approve the client. tailgate fetches the client's metadata document from the client's origin, forwards authorized calls to HTTP, Unix-socket, and stdio MCP servers on the host, and persists token digests and passkeys to tokens.json.">
+</p>
+
 ## Endpoints
 
 The router dispatches in this order, after the origin check:
@@ -18,19 +22,9 @@ The router dispatches in this order, after the origin check:
 
 ## Request Pipeline
 
-```mermaid
-flowchart TD
-    A["Panic recovery"] --> B["Origin check"]
-    B --> C{"Route"}
-    C -->|"metadata, authserver, site"| D["Public handler"]
-    C -->|"no route"| E["404"]
-    C -->|"/mcp/name"| F["authenticate"]
-    F --> G["authorize"]
-    G --> H["session"]
-    H --> I["body"]
-    I --> J["protocol"]
-    J --> K["Dispatch to Transport"]
-```
+<p align="center">
+  <img src="images/request.svg" width="800" alt="The checks a request to /mcp/name passes in order: origin, authenticate, authorize, session, body, protocol, then dispatch to the upstream with the client's token stripped. Each check shows the status it refuses with.">
+</p>
 
 The upstream steps are an ordered slice in `internal/router`, each returning nothing or a refusal that ends the request. `newPipeline` is the order and `TestPipelineOrder` pins it. The origin check has the same shape but runs ahead of routing, since it guards every path tailgate serves. It audits the upstream name only when the path resolved to a configured one.
 
@@ -51,13 +45,13 @@ Dispatch clones the request with the identity in its context, strips credentials
 
 ## Tokens
 
-`auth.Tokens` holds every token tailgate has issued, keyed by the token's HMAC-SHA256 digest. `Verify` is a lookup that rejects anything outside the [RFC 6750](https://www.rfc-editor.org/rfc/rfc6750) token grammar, an unknown or expired token, and a token whose audience is not the requested upstream's canonical URI.
+`auth.Tokens` holds every token tailgate has issued, keyed by the token's HMAC-SHA256 digest. `Verify` is a lookup that rejects anything outside the [RFC 6750](https://www.rfc-editor.org/rfc/rfc6750) token grammar, an unknown or expired token, and a token whose audience is not the requested upstream's canonical URI. The router calls `Hold`, which verifies the same way and registers the request under its grant: revoking the grant cancels the context of every request it has in flight, and each request's context also ends at its own token's expiry.
 
 | Table | Entries live | Cap | When full |
 |---|---|---|---|
 | Access tokens | 1 hour | 16,384 | Evicts the least recently used |
 | Refresh tokens | 30 days, renewed on each rotation up to 90 days from the code's redemption | 16,384 | Evicts the least recently used |
-| Rotated refresh tokens | Until each would have expired | 65,536 | Refuses new entries |
+| Rotated refresh tokens | Until each would have expired | 65,536, and 1,024 per grant | Refuses new entries |
 | Revoked grants | Until their last token could have been issued | 4,096 | Refuses new entries |
 
 ### Persistence
@@ -66,13 +60,19 @@ Without `state_dir`, the tables live in memory and a restart sends every client 
 
 - The tables, with each token as its HMAC digest, and the enrolled passkeys' public records are written to `state_dir/tokens.json` after every issue and revocation, and read at startup.
 - A redemption is written with the pair its refresh issues, so a crash cannot record a client's only refresh token as spent.
-- A failed write removes the file, so it is current or absent. An unreadable file is renamed to `tokens.json.unreadable` and the tables start empty.
+- A failed write advances the item's generation past the file it leaves, or removes the file when the item cannot be updated, so the file is current, older than the item, or absent. An unreadable file is renamed to `tokens.json.unreadable` and the tables start empty.
 - A keychain item (service `dev.bendrucker.tailgate`, account the absolute `state_dir`) holds 32 random bytes, from which the digest and MAC keys derive, and an 8-byte generation. When it cannot be opened, the tables live in memory.
-- Each write stores the next generation in the file, renames it into place, then advances the item. At startup the file must verify and carry the item's generation, or the next one after a crash between rename and update. Anything else is renamed aside.
+- Each write stores the next generation in the file, renames it into place, then advances the item. At startup the file must verify and carry the item's generation, or the next one after a crash between rename and update. A verified file of an older generation gives up its passkeys and no tokens. Anything else is renamed aside.
 
 ## Authorization Server
 
 `internal/authserver` issues the tokens tailgate's resources accept, at tailgate's own origin, where both spec-following clients and those assuming same-origin OAuth (claude.ai among them) look.
+
+<p align="center">
+  <img src="images/authorization.svg" width="800" alt="Sequence of a first connection. The client's request without a token gets a 401 naming tailgate's metadata. The client sends the person's browser to /authorize. tailgate identifies the person from the tailnet connection, fetches the client's metadata document, and shows the consent page. The person approves with a passkey, the client redeems the code at /token, and its next request carries the bearer token.">
+</p>
+
+[Getting a Token](deploying.md#getting-a-token) has every request in the exchange.
 
 | Endpoint | Does |
 |---|---|
@@ -133,9 +133,9 @@ Passkey verification in `passkey.go` is ES256 only, on the standard library and 
 | Through 2025-11-25 | One per session | `initialize` |
 | 2026-07-28 | One per identity, shared across its concurrent requests | First request |
 
-A caller's JSON-RPC ID never reaches the child. The transport substitutes a monotonic ID on the way in and restores the caller's on the way out, since independent POSTs and retries can reuse an ID the child is still working on.
+A caller's JSON-RPC ID never reaches the child. The transport substitutes a random ID on the way in and restores the caller's on the way out, since independent POSTs and retries can reuse an ID the child is still working on. The minted ID is unguessable, so no caller can name another's request.
 
-A notification is the one caller message that reaches the child unmodified. tailgate drops a child's server-initiated requests, so a POSTed response answers nothing and is never forwarded. It gets `202` in the stateful era and `400` in the stateless one.
+A notification is the one caller message that carries no ID to substitute. It is still re-encoded, so it reaches the child's line-framed input escaped as a request is. `notifications/cancelled` is translated to the minted ID of the caller's own in-flight request and dropped when it names none. A request whose caller hangs up or whose exchange times out is cancelled at the child the same way. tailgate drops a child's server-initiated requests, so a POSTed response answers nothing and is never forwarded. It gets `202` in the stateful era and `400` in the stateless one.
 
 ### Stateful Sessions
 
@@ -143,7 +143,7 @@ A notification is the one caller message that reaches the child unmodified. tail
 
 ### Stateless Children
 
-The first request spawns the child while concurrent arrivals wait on the same ready signal. A `server/discover` probe settles the child's era:
+The first request starts the child and every concurrent arrival waits on the same ready signal. The start runs on no request's context, so a caller that hangs up during it fails only itself. A `server/discover` probe settles the child's era:
 
 | Probe result | Meaning |
 |---|---|
@@ -156,19 +156,21 @@ The first request spawns the child while concurrent arrivals wait on the same re
 - The listener registers before the request is sent, so no notification is lost.
 - Notifications flow as SSE frames, with a comment keep-alive every thirty seconds.
 - The child's response to the listen request ends the stream.
-- A listener that falls behind is closed rather than block the child's single reader.
+- A listener that falls behind is closed rather than block the child's single reader. It keeps its stream slot until its handler returns.
+- Each event has the exchange timeout to reach the client, and a stream whose client stops reading ends there.
 
 ### Concurrency and Reaping
 
 - The cap is per identity per upstream, defaults to 4, and counts live processes: a slot releases only when the child has exited.
+- A second cap bounds the upstream's children across all identities and defaults to 64. A child's slot counts against both.
 - A reaper terminates sessions idle past the configured timeout, five minutes by default.
 - At the cap, a new session evicts the caller's least recently used idle session. The evicted client gets `404` and re-initializes.
-- A session with a request in flight or an open subscription stream is never evicted. The cap answers `429`, with a JSON-RPC error body, only when every one of the caller's sessions is busy.
+- A session with a request in flight or an open subscription stream is never evicted. The cap answers `429`, with a JSON-RPC error body, only when every one of the caller's sessions is busy, or when the upstream is full and the caller has no idle session of its own to give up. Another identity's child is never evicted.
 
 ### Child Processes
 
-- Children inherit tailgate's environment minus `TS_AUTHKEY` and `TS_AUTH_KEY`, plus whatever the upstream's config adds.
-- Termination closes stdin, waits two seconds, then kills the whole process group, so wrappers like `npx` and `uv` do not orphan the real server.
+- Children inherit tailgate's environment minus every `TS_` and `TAILGATE_` variable, plus whatever the upstream's config adds. A child with a `uid` inherits only `PATH`, `LANG`, `LC_*`, `TZ`, and `TMPDIR`.
+- Termination closes stdin, waits two seconds, then kills the whole process group, so wrappers like `npx` and `uv` do not orphan the real server. A child that exits sooner has its group killed before it is reaped, so nothing it started outlives it by detaching from the pipes.
 - A child whose stdout framing breaks, or that stops reading stdin, is torn down immediately.
 
 ## Session Binding
@@ -181,10 +183,12 @@ HTTP upstreams mint their own session IDs, so the router binds each one to the i
 
 ## Protocol Revisions
 
-`internal/protocol` is the single place that knows which revision has what.
+tailgate speaks every MCP revision from [2024-11-05](https://modelcontextprotocol.io/specification/2024-11-05) through [2026-07-28](https://modelcontextprotocol.io/specification/2026-07-28) and resolves the revision per request, because it controls neither the clients it serves nor the servers it fronts. `internal/protocol` is the single place that knows which revision has what.
 
 - `Parse` resolves `MCP-Protocol-Version`. An absent header means 2025-03-26, and an unrecognized value is refused with the supported list attached. The router refuses a duplicated header before parsing.
 - `ValidateMirrored` requires `Mcp-Method` to equal the body's method, the header and `_meta` protocol versions to agree, and `Mcp-Name` (decoded through the `=?base64?…?=` sentinel) to equal the named tool, prompt, or resource. Disagreement is a `400` with JSON-RPC code `-32020`, naming the offending header but not the caller's value.
+- `ReadEnvelope` is the one reading of a message that `ValidateMirrored` and the stdio transport share. It refuses a repeated or case-variant member name and an ill-formed compared string in the message, `params`, and `params._meta`, so the bytes forwarded read the way they were checked.
+- `DroppedByConnection` names a validated header a request's `Connection` header lists, which the router refuses with a `400`, since a proxy deletes what that header lists.
 - `Mcp-Param-*` headers are forwarded unchecked, and a notification that carries no mirrored headers is left alone.
 
 ## Startup
@@ -215,4 +219,4 @@ The token store, authorization server, and client metadata cache sit outside the
 3. Give remaining HTTP connections 10 more seconds, then hard-close what is left.
 4. Leave the tailnet.
 
-The stdio transport's `Close` kills children first, since a request blocked on a child is released by that child's death.
+The stdio transport's `Close` kills children first, since a request blocked on a child is released by that child's death. It then expires the write deadline of every response still in flight, so a client that has stopped reading holds neither `Close` nor a reload.

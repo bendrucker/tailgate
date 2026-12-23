@@ -45,7 +45,7 @@ jobs:
             ${{ steps.go-env.outputs.modules }}
           key: go-${{ runner.os }}-${{ runner.arch }}-${{ github.job }}-${{ hashFiles('go.mod', 'go.sum') }}
           restore-keys: go-${{ runner.os }}-${{ runner.arch }}-${{ github.job }}-
-      - uses: golangci/golangci-lint-action@v9.3.0
+      - uses: golangci/golangci-lint-action@v10.0.0
         with:
           version-file: .tool-versions
       - &go-cache-save
@@ -76,7 +76,42 @@ jobs:
         run: go test -race ./...
       - *go-cache-save
 
+  # macOS runners are scarce, so a pull request that changes only docs or other
+  # workflows skips darwin. A push to main repeats what its pull request ran, so
+  # there darwin runs only to save a cache for new modules.
+  changes:
+    if: github.event_name != 'workflow_dispatch'
+    runs-on: ubuntu-slim
+    permissions:
+      contents: read
+    outputs:
+      darwin: ${{ steps.decide.outputs.darwin }}
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: decide whether darwin runs
+        id: decide
+        env:
+          # A pull request checks out its merge commit, whose first parent is main.
+          BASE: ${{ github.event_name == 'push' && github.event.before || 'HEAD^1' }}
+        run: |
+          changed="$(git diff --name-only --no-renames "$BASE" HEAD)"
+          echo "$changed"
+          darwin=false
+          if [ "$GITHUB_EVENT_NAME" = push ]; then
+            if grep -qE '^go\.(mod|sum)$' <<< "$changed"; then darwin=true; fi
+          elif grep -qE '^\.github/workflows/ci\.yml$' <<< "$changed" ||
+            grep -qvE '\.md$|^docs/|^\.github/' <<< "$changed"; then
+            darwin=true
+          fi
+          echo "darwin=$darwin" >> "$GITHUB_OUTPUT"
+
   darwin:
+    needs: changes
+    # Anything but a clear no runs it, including a changes job that failed.
+    if: ${{ !cancelled() && needs.changes.outputs.darwin != 'false' }}
     runs-on: macos-latest
     permissions:
       contents: read

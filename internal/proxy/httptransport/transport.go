@@ -141,6 +141,10 @@ func New(target *url.URL, logger *slog.Logger, options ...Option) *Transport {
 			}
 			return nil
 		},
+		// A stream cut after its headers went out is reported here and nowhere
+		// else, and unset it goes to the standard logger, past the configured
+		// level and format.
+		ErrorLog: slog.NewLogLogger(logger.Handler(), slog.LevelDebug),
 		ErrorHandler: func(w http.ResponseWriter, r *http.Request, err error) {
 			cause := context.Cause(r.Context())
 			switch {
@@ -174,7 +178,10 @@ const corsHeaderPrefix = "Access-Control-"
 // rather than the upstream that set them. Every upstream, the authorization
 // server facade, the metadata documents, and the site answer on one Funnel
 // origin, so a cookie one upstream sets is sent back to all of them, and a CORS
-// allowance one upstream grants opens the origin to that grantee.
+// allowance one upstream grants opens the origin to that grantee. The
+// authentication challenge is tailgate's alone to issue: a client follows it
+// to find the authorization server, and an upstream never authenticates the
+// caller, whose token tailgate does not forward.
 //
 // The list is a denylist because MCP does not enumerate what a server may put
 // on a response. An allowlist would drop whatever a legitimate upstream sends
@@ -182,6 +189,7 @@ const corsHeaderPrefix = "Access-Control-"
 // carrying an extensible protocol cannot afford.
 func stripResponse(header http.Header) {
 	header.Del("Set-Cookie")
+	header.Del("WWW-Authenticate")
 	for name := range header {
 		if len(name) >= len(corsHeaderPrefix) && strings.EqualFold(name[:len(corsHeaderPrefix)], corsHeaderPrefix) {
 			delete(header, name)

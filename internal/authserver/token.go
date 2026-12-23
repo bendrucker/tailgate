@@ -61,6 +61,11 @@ func (s *Server) serveToken(w http.ResponseWriter, r *http.Request) {
 // first.
 func (s *Server) redeemCode(w http.ResponseWriter, form url.Values, clientID string) {
 	code := form.Get("code")
+	// A replay has to find either the code or the record of its redemption,
+	// so nothing may look between the code being taken and that record
+	// being written.
+	s.redeeming.Lock()
+	defer s.redeeming.Unlock()
 	entry, ok := s.codes.take(code)
 	if !ok {
 		if grant, replayed := s.redeemed.take(code); replayed {
@@ -151,7 +156,7 @@ func (s *Server) refresh(w http.ResponseWriter, form url.Values, clientID string
 		return
 	}
 	if redemption.Untracked {
-		s.logger.Warn("consumed refresh token table is full, so a reuse of this token cannot revoke its grant", "client_id", logValue(clientID))
+		s.logger.Warn("consumed refresh token record has no room for this grant, so a reuse of this token cannot revoke it", "client_id", logValue(clientID))
 	}
 	grant := redemption.Grant
 

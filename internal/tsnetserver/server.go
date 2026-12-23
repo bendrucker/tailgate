@@ -158,7 +158,7 @@ func ownerOnlyStateDir(dir string) error {
 	if !info.IsDir() {
 		return fmt.Errorf("tsnetserver: state dir %s is not a directory", dir)
 	}
-	if err := config.OwnerOnly("state dir "+dir, info.Mode(), "the node key"); err != nil {
+	if err := config.OwnerOnly("state dir "+dir, info, "the node key"); err != nil {
 		return fmt.Errorf("tsnetserver: %w", err)
 	}
 	return nil
