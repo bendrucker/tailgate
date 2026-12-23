@@ -34,7 +34,8 @@ var errStdinBlocked = fmt.Errorf("%w: stdio child stopped reading stdin", proxy.
 type execConfig struct {
 	Command string
 	Args    []string
-	// Env entries ("KEY=VALUE") are appended to tailgate's own environment.
+	// Env entries ("KEY=VALUE") are appended to what the child inherits of
+	// tailgate's own environment.
 	Env []string
 	Dir string
 	UID int
@@ -278,37 +279,66 @@ func (c *execChild) markReaped() {
 	c.reaped = true
 }
 
-// scrubbedEnv names tailgate's tailnet auth key, which tsnet reads under both
-// spellings. It is the one secret in this environment that keeps working
-// wherever it is carried: a key that can join nodes to the tailnet outlives the
-// host it leaked from.
-var scrubbedEnv = []string{"TS_AUTHKEY", "TS_AUTH_KEY"}
+// scrubbedPrefixes name the variables no child inherits. tsnet reads its
+// tailnet credentials from TS_ names: the auth key under two spellings, and the
+// OAuth client secret and identity token that mint auth keys. Those keep
+// working wherever they are carried, since a credential that can join nodes to
+// the tailnet outlives the host it leaked from. The prefix goes rather than a
+// list of names, so a variable a later tsnet reads is scrubbed before anyone
+// learns it exists, and tailgate's own TAILGATE_ names go the same way.
+var scrubbedPrefixes = []string{"TS_", "TAILGATE_"}
 
-// environ passes tailgate's environment plus the upstream's additions, so a
-// child inherits PATH and HOME without every upstream restating them.
+// containedNames and containedPrefixes are all a child under its own uid
+// inherits: enough to find its interpreter, its locale, and its clock.
+var (
+	containedNames    = []string{"PATH", "LANG", "TZ", "TMPDIR"}
+	containedPrefixes = []string{"LC_"}
+)
+
+// environ is what the child starts with: some of tailgate's environment, then
+// the upstream's additions.
 //
-// The scrub is a denylist because a child still needs the ordinary environment
-// to run at all, and it is not a boundary: an upstream left at tailgate's uid
-// reads the node state directory and the config file whatever the environment
-// says. The configured uid is what changes that.
+// A child at tailgate's uid inherits everything but the scrubbed names, so it
+// gets PATH and HOME without every upstream restating them. That scrub is a
+// denylist and no boundary: such a child reads the node state directory and
+// the config file whatever the environment says.
+//
+// A configured uid is the operator asking for containment, and there the
+// environment is the one thing of tailgate's the child would still be handed.
+// It inherits an allowlist instead, which carries no credential tailgate's
+// own environment happens to hold for some other purpose.
 //
 // An upstream's own Env is appended last, which is also how it overrides an
 // inherited value: os/exec keeps the last occurrence of each name. An upstream
-// under its own uid names its own HOME that way.
+// under its own uid names its HOME that way, and an operator who names a
+// scrubbed variable there is deliberately handing the child a value.
 func (cfg execConfig) environ() []string {
+	inherits := inheritedUncontained
+	if cfg.UID != 0 {
+		inherits = inheritedContained
+	}
 	parent := os.Environ()
 	env := make([]string, 0, len(parent)+len(cfg.Env))
 	for _, entry := range parent {
-		if !isScrubbed(entry) {
+		if name, _, ok := strings.Cut(entry, "="); ok && inherits(name) {
 			env = append(env, entry)
 		}
 	}
 	return append(env, cfg.Env...)
 }
 
-func isScrubbed(entry string) bool {
-	name, _, ok := strings.Cut(entry, "=")
-	return ok && slices.Contains(scrubbedEnv, name)
+func inheritedUncontained(name string) bool {
+	return !hasAnyPrefix(name, scrubbedPrefixes)
+}
+
+func inheritedContained(name string) bool {
+	return slices.Contains(containedNames, name) || hasAnyPrefix(name, containedPrefixes)
+}
+
+func hasAnyPrefix(name string, prefixes []string) bool {
+	return slices.ContainsFunc(prefixes, func(prefix string) bool {
+		return strings.HasPrefix(name, prefix)
+	})
 }
 
 var _ Child = (*execChild)(nil)

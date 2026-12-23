@@ -10,7 +10,7 @@ tailgate is an internet-facing authorization boundary: a validation gap in its r
 | Approving person | Authorizing a client | `/authorize` answers only a tailnet peer, resolved to a user. A public browser is told to use a tailnet device. |
 | OAuth client | Codes sent to its own redirect URIs | Its `client_id` is an HTTPS URL serving a [Client ID Metadata Document](https://datatracker.ietf.org/doc/draft-ietf-oauth-client-id-metadata-document/). Those redirect URIs and PKCE bind a code to it. |
 | tailgate | Issuing and verifying every token | Tokens are opaque and verified by digest lookup, so nothing is signed. The one secret, the key protecting persisted grants, is in the macOS keychain. |
-| HTTP or stdio upstream | Request bodies, never credentials | Credentials are [stripped](#credential-stripping). stdio children are third-party code, running as tailgate's user unless given a `uid`, with the tailnet auth key scrubbed from their environment. |
+| HTTP or stdio upstream | Request bodies, never credentials | Credentials are [stripped](#credential-stripping). stdio children are third-party code, running as tailgate's user unless given a `uid`, with every `TS_` and `TAILGATE_` variable scrubbed from their environment. |
 | Unix-socket upstream | Whatever listens at the path | The socket's directory must admit only the server's user, and the server can check tailgate's code signature. See [Unix-Socket Upstreams](deploying.md#unix-socket-upstreams). |
 
 The token endpoint and metadata are public, since a client's backend has no tailnet identity.
@@ -114,7 +114,7 @@ A session binds to the identity that minted it. Anyone else gets the `404` an un
 
 Verification and policy gate session creation, so no stdio child spawns for an unauthorized caller. The child cap is per identity per upstream and counts live processes, so no caller can starve others or exceed it by churning sessions.
 
-A child at tailgate's uid can read the node key, every upstream's credentials, and a live bearer token from tailgate's process, whatever its environment. A stdio upstream can instead take a `uid` and `gid`, set together and applied before exec, and the child drops tailgate's supplementary groups. A tailgate that cannot change uid fails the spawn rather than run it uncontained. The inherited `HOME` is unwritable, so set one in `env`, whose entries come last and win.
+A child at tailgate's uid can read the node key, every upstream's credentials, and a live bearer token from tailgate's process, whatever its environment. A stdio upstream can instead take a `uid` and `gid`, set together and applied before exec, and the child drops tailgate's supplementary groups. A tailgate that cannot change uid fails the spawn rather than run it uncontained. Such a child inherits only `PATH`, `LANG`, `LC_*`, `TZ`, and `TMPDIR` from tailgate's environment, so set `HOME` and anything else it needs in `env`, whose entries come last and win.
 
 This is a uid boundary, not a sandbox. The child shares tailgate's network, filesystem, and process table, so it reaches the tailnet, reads anything world-readable, and sees other processes.
 
