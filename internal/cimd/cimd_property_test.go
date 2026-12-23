@@ -56,6 +56,29 @@ func TestParseClientIDAcceptsOnlyUntwistedURLs(t *testing.T) {
 			dots := hegel.Draw(ht, hegel.SampledFrom([]string{".", ".."}))
 			u.path = strings.Join(slices.Insert(segments, at, dots), "/")
 		},
+		"escaped dot segment": func(ht *hegel.T, u *clientURL) {
+			segments := strings.Split(u.path, "/")
+			at := hegel.Draw(ht, hegel.Integers(1, len(segments)))
+			dots := hegel.Draw(ht, hegel.FromRegex(`(\.|%2[eE]){1,2}`, true))
+			u.path = strings.Join(slices.Insert(segments, at, dots), "/")
+		},
+		"dot segment behind an escaped slash": func(ht *hegel.T, u *clientURL) {
+			u.path += hegel.Draw(ht, hegel.FromRegex(`%2[fF]\.{1,2}(%2[fF][a-z]{0,4})?`, true))
+		},
+		"uppercase host": func(ht *hegel.T, u *clientURL) {
+			at := hegel.Draw(ht, hegel.Integers(0, len(u.host)-1))
+			upper := u.host[:at] + strings.ToUpper(u.host[at:at+1]) + u.host[at+1:]
+			if upper == u.host {
+				upper = "X" + u.host
+			}
+			u.host = upper
+		},
+		"port": func(ht *hegel.T, u *clientURL) {
+			u.port = ":" + hegel.Draw(ht, hegel.FromRegex(`|0[0-9]{0,4}|6553[6-9]|[1-9][0-9]{5,8}`, true))
+		},
+		"escaped control byte": func(ht *hegel.T, u *clientURL) {
+			u.path += hegel.Draw(ht, hegel.FromRegex(`%([01][0-9a-fA-F]|7[fF])`, true))
+		},
 		"fragment": func(ht *hegel.T, u *clientURL) {
 			u.fragment = hegel.Draw(ht, hegel.FromRegex(`#[a-z0-9/]{0,8}`, true))
 		},

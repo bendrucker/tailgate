@@ -54,7 +54,7 @@ Every token carries an [RFC 8707](https://www.rfc-editor.org/rfc/rfc8707) audien
 
 ### Client Identification
 
-A `client_id` must be an HTTPS URL with a path and no userinfo, fragment, or dot segments. The document there must repeat that exact URL and carry no secret or shared-secret auth method. A token request carrying a secret is refused too.
+A `client_id` must be an HTTPS URL with a path and no userinfo, fragment, or dot segments, whether or not they are percent-encoded. Its host must be in lower case and its port, if it names one, a plain port number, so one client has one spelling. The document there must repeat that exact URL and carry no secret or shared-secret auth method. A token request carrying a secret is refused too.
 
 Fetching a stranger's URL is an egress path, so it waits until tailgate has identified the tailnet peer and found no policy refusal for the upstream the request names. A request naming no configured upstream is refused only after the fetch, once there is a client to report it to. The fetch:
 
@@ -63,7 +63,7 @@ Fetching a stranger's URL is an egress path, so it waits until tailgate has iden
 - caps the document at 16 KiB
 - never caches a failure
 
-The `redirect_uri` must exactly match the document, except the loopback port [RFC 8252](https://www.rfc-editor.org/rfc/rfc8252#section-7.3) requires. The consent page shows the document's host and warns by name when the code goes elsewhere, since a hosted client naming a `localhost` redirect is the impersonation the draft warns about.
+The `redirect_uri` must exactly match the document, except the loopback port [RFC 8252](https://www.rfc-editor.org/rfc/rfc8252#section-7.3) requires, and there the rest is compared as written with no userinfo on either side. The consent page shows the document's host and warns by name when the code goes elsewhere, since a hosted client naming a `localhost` redirect is the impersonation the draft warns about.
 
 A document registering a redirect URI with a `javascript`, `data`, `vbscript`, `file`, `blob`, or `about` scheme is refused. A request that fails after its redirect URI validates and before a consent page is shown gets an error page with a link that carries the error to the client, never a redirect, so a request built to fail cannot send a tailnet visitor to a registered URI unasked ([RFC 9700](https://www.rfc-editor.org/rfc/rfc9700#section-4.11)). Once a person answers a consent page, errors redirect.
 

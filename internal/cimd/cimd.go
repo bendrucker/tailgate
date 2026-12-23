@@ -19,13 +19,16 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
+	"strconv"
 	"strings"
+	"unicode"
 )
 
 var (
 	// ErrInvalidClientID means the client_id is not a usable metadata document
 	// URL. The rules are the draft's: https, a host, a path, and no userinfo,
-	// fragment, or dot segments.
+	// fragment, or dot segments. The host and port must also be written the
+	// one canonical way.
 	ErrInvalidClientID = errors.New("cimd: invalid client_id")
 	// ErrInvalidDocument means the document was fetched but does not describe
 	// the client that named it, or describes one this server cannot serve.
@@ -77,16 +80,37 @@ func ParseClientID(raw string) (*url.URL, error) {
 		return nil, fmt.Errorf("%w: fragment is not allowed", ErrInvalidClientID)
 	case parsed.Path == "" || parsed.Path == "/":
 		return nil, fmt.Errorf("%w: a path component is required", ErrInvalidClientID)
+	case parsed.Host != strings.ToLower(parsed.Host):
+		return nil, fmt.Errorf("%w: the host must be in lower case", ErrInvalidClientID)
+	case !validPort(parsed):
+		return nil, fmt.Errorf("%w: the port is not a port number", ErrInvalidClientID)
 	}
-	for segment := range strings.SplitSeq(parsed.EscapedPath(), "/") {
+	// The decoded path is what an origin that unescapes before routing sees,
+	// so a dot segment or a slash hidden behind an escape counts as one.
+	for segment := range strings.SplitSeq(parsed.Path, "/") {
 		if segment == "." || segment == ".." {
 			return nil, fmt.Errorf("%w: dot segments are not allowed", ErrInvalidClientID)
 		}
+	}
+	if strings.ContainsFunc(parsed.Path, unicode.IsControl) {
+		return nil, fmt.Errorf("%w: control characters are not allowed in the path", ErrInvalidClientID)
 	}
 	if parsed.String() != raw {
 		return nil, fmt.Errorf("%w: not in canonical form", ErrInvalidClientID)
 	}
 	return parsed, nil
+}
+
+// validPort reports whether u names no port or one a connection can be made
+// to, written the one way a number is. The client_id is the cache key and
+// the client's identity, so a host must not have several spellings: a bare
+// trailing colon and a zero-padded port would each be one more.
+func validPort(u *url.URL) bool {
+	if !strings.HasSuffix(u.Host, ":"+u.Port()) {
+		return true
+	}
+	port, err := strconv.Atoi(u.Port())
+	return err == nil && port >= 1 && port <= 65535 && strconv.Itoa(port) == u.Port()
 }
 
 // wireDocument is the document as decoded, with the fields whose presence

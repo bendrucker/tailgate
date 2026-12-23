@@ -4,6 +4,7 @@ import (
 	"html/template"
 	"net/http"
 	"net/url"
+	"strings"
 
 	"github.com/bendrucker/tailgate/internal/cimd"
 )
@@ -29,7 +30,15 @@ func resolveRedirectURI(requested string, registered []string) (string, bool) {
 }
 
 // loopbackMatch reports whether two http loopback URIs differ only by port.
+// Everything else is compared as written rather than as parsed, since the
+// port is the one thing RFC 8252 lets vary: the scheme in lower case, the
+// path with its escapes, and a query that is present even when empty.
+// Userinfo and a fragment are no part of a redirect URI, so neither side may
+// carry one.
 func loopbackMatch(registered, requested string) bool {
+	if !strings.HasPrefix(registered, "http://") || !strings.HasPrefix(requested, "http://") || strings.Contains(registered+requested, "#") {
+		return false
+	}
 	a, err := url.Parse(registered)
 	if err != nil {
 		return false
@@ -38,10 +47,10 @@ func loopbackMatch(registered, requested string) bool {
 	if err != nil {
 		return false
 	}
-	if a.Scheme != "http" || b.Scheme != "http" || !cimd.IsLoopbackHost(a.Hostname()) || a.Hostname() != b.Hostname() {
+	if a.User != nil || b.User != nil || !cimd.IsLoopbackHost(a.Hostname()) || a.Hostname() != b.Hostname() {
 		return false
 	}
-	return a.Path == b.Path && a.RawQuery == b.RawQuery && a.Fragment == "" && b.Fragment == ""
+	return a.EscapedPath() == b.EscapedPath() && a.ForceQuery == b.ForceQuery && a.RawQuery == b.RawQuery
 }
 
 // redirectWith sends the browser back to redirectURI with params added to its

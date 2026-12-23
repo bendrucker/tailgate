@@ -27,6 +27,22 @@ func TestParseClientID(t *testing.T) {
 		{name: "not a url", raw: "://"},
 		{name: "empty", raw: ""},
 		{name: "uppercase scheme", raw: "HTTPS://example.com/client"},
+		{name: "escaped path", raw: "https://example.com/a%20client", valid: true},
+		{name: "highest port", raw: "https://example.com:65535/client", valid: true},
+		{name: "ipv6 host", raw: "https://[2606:4700::1]:8443/client", valid: true},
+		{name: "escaped double dot segment", raw: "https://example.com/a/%2e%2e/client"},
+		{name: "escaped single dot segment", raw: "https://example.com/%2E/client"},
+		{name: "half escaped dot segment", raw: "https://example.com/a/.%2e/client"},
+		{name: "dot segment behind an escaped slash", raw: "https://example.com/a%2F..%2Fclient"},
+		{name: "uppercase host", raw: "https://Example.com/client"},
+		{name: "empty port", raw: "https://example.com:/client"},
+		{name: "empty port on an ipv6 host", raw: "https://[2606:4700::1]:/client"},
+		{name: "port out of range", raw: "https://example.com:99999/client"},
+		{name: "port zero", raw: "https://example.com:0/client"},
+		{name: "zero padded port", raw: "https://example.com:0443/client"},
+		{name: "escaped nul", raw: "https://example.com/client%00"},
+		{name: "escaped line feed", raw: "https://example.com/a%0Aclient"},
+		{name: "escaped delete", raw: "https://example.com/client%7f"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			parsed, err := ParseClientID(tc.raw)

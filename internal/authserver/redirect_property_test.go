@@ -64,10 +64,35 @@ func TestResolveRedirectURIIgnoresOnlyTheLoopbackPort(t *testing.T) {
 		if got, ok := resolveRedirectURI(requested, registered); !ok || got != requested {
 			ht.Fatalf("resolveRedirectURI(%q, %q) = %q, %v", requested, registered, got, ok)
 		}
-		for _, other := range []string{uri("https", path), uri("http", path+"x"), uri("http", "/x"+path)} {
+		userinfo := hegel.Draw(ht, hegel.FromRegex(`[a-z0-9]{0,6}(:[a-z0-9]{0,6})?@`, true))
+		others := []string{
+			uri("https", path),
+			uri("http", path+"x"),
+			uri("http", "/x"+path),
+			uri("HTTP", path),
+			uri("http", path+"#"),
+			uri("http", path+"#"+hegel.Draw(ht, hegel.FromRegex(`[a-z]{0,4}`, true))),
+			strings.Replace(uri("http", path), "://", "://"+userinfo, 1),
+		}
+		if !strings.Contains(path, "?") {
+			others = append(others, uri("http", path+"?"))
+		}
+		for _, other := range others {
 			if got, ok := resolveRedirectURI(other, registered); ok {
 				ht.Fatalf("resolveRedirectURI(%q, %q) = %q", other, registered, got)
 			}
+		}
+
+		// The same path spelled with and without an escape is two paths.
+		escaped, plain := []string{uri("http", "/a%2Fb"+path)}, uri("http", "/a/b"+path)
+		if got, ok := resolveRedirectURI(plain, escaped); ok {
+			ht.Fatalf("resolveRedirectURI(%q, %q) = %q", plain, escaped, got)
+		}
+		// Neither side of a match may carry userinfo, even the same userinfo.
+		withUser := strings.Replace(uri("http", path), "://", "://"+userinfo, 1)
+		otherPort := strings.Replace(uri("http", path), "://", "://"+userinfo, 1)
+		if got, ok := resolveRedirectURI(otherPort, []string{withUser}); ok != (otherPort == withUser) {
+			ht.Fatalf("resolveRedirectURI(%q, %q) = %q, %v", otherPort, withUser, got, ok)
 		}
 	})
 }
