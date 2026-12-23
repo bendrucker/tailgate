@@ -3,6 +3,7 @@ package audit
 import (
 	"context"
 	"log/slog"
+	"net/netip"
 	"testing"
 
 	"github.com/google/go-cmp/cmp"
@@ -65,12 +66,13 @@ func TestRecord(t *testing.T) {
 				Level: slog.LevelInfo,
 				Msg:   Message,
 				Attrs: map[string]any{
-					KeyOutcome:  OutcomeAllow,
-					KeySubject:  "12345",
-					KeyEmail:    "user@example.com",
-					KeyUpstream: "files",
-					KeyReason:   "policy: email allowlist",
-					KeyRule:     "policy[0].allow[1]",
+					KeyOutcome:    OutcomeAllow,
+					KeySubject:    "12345",
+					KeyEmail:      "user@example.com",
+					KeyUpstream:   "files",
+					KeyReason:     "policy: email allowlist",
+					KeyRule:       "policy[0].allow[1]",
+					KeyClientAddr: "",
 				},
 			},
 		},
@@ -86,12 +88,13 @@ func TestRecord(t *testing.T) {
 				Level: slog.LevelWarn,
 				Msg:   Message,
 				Attrs: map[string]any{
-					KeyOutcome:  OutcomeDeny,
-					KeySubject:  "67890",
-					KeyEmail:    "other@example.com",
-					KeyUpstream: "files",
-					KeyReason:   "policy: no matching rule",
-					KeyRule:     "",
+					KeyOutcome:    OutcomeDeny,
+					KeySubject:    "67890",
+					KeyEmail:      "other@example.com",
+					KeyUpstream:   "files",
+					KeyReason:     "policy: no matching rule",
+					KeyRule:       "",
+					KeyClientAddr: "",
 				},
 			},
 		},
@@ -106,12 +109,13 @@ func TestRecord(t *testing.T) {
 				Level: slog.LevelWarn,
 				Msg:   Message,
 				Attrs: map[string]any{
-					KeyOutcome:  OutcomeDeny,
-					KeySubject:  "",
-					KeyEmail:    "",
-					KeyUpstream: "files",
-					KeyReason:   "auth: invalid token",
-					KeyRule:     "",
+					KeyOutcome:    OutcomeDeny,
+					KeySubject:    "",
+					KeyEmail:      "",
+					KeyUpstream:   "files",
+					KeyReason:     "auth: invalid token",
+					KeyRule:       "",
+					KeyClientAddr: "",
 				},
 			},
 		},
@@ -127,12 +131,13 @@ func TestRecord(t *testing.T) {
 				Level: slog.LevelInfo,
 				Msg:   Message,
 				Attrs: map[string]any{
-					KeyOutcome:  OutcomeAllow,
-					KeySubject:  "12345",
-					KeyEmail:    "",
-					KeyUpstream: "notes",
-					KeyReason:   "policy: sub allowlist",
-					KeyRule:     "",
+					KeyOutcome:    OutcomeAllow,
+					KeySubject:    "12345",
+					KeyEmail:      "",
+					KeyUpstream:   "notes",
+					KeyReason:     "policy: sub allowlist",
+					KeyRule:       "",
+					KeyClientAddr: "",
 				},
 			},
 		},
@@ -168,12 +173,13 @@ func TestOutcomeHelpers(t *testing.T) {
 				Level: slog.LevelInfo,
 				Msg:   Message,
 				Attrs: map[string]any{
-					KeyOutcome:  OutcomeAllow,
-					KeySubject:  "12345",
-					KeyEmail:    "user@example.com",
-					KeyUpstream: "files",
-					KeyReason:   "policy: email allowlist",
-					KeyRule:     "",
+					KeyOutcome:    OutcomeAllow,
+					KeySubject:    "12345",
+					KeyEmail:      "user@example.com",
+					KeyUpstream:   "files",
+					KeyReason:     "policy: email allowlist",
+					KeyRule:       "",
+					KeyClientAddr: "",
 				},
 			},
 		},
@@ -186,12 +192,13 @@ func TestOutcomeHelpers(t *testing.T) {
 				Level: slog.LevelWarn,
 				Msg:   Message,
 				Attrs: map[string]any{
-					KeyOutcome:  OutcomeDeny,
-					KeySubject:  "12345",
-					KeyEmail:    "user@example.com",
-					KeyUpstream: "files",
-					KeyReason:   "policy: no matching rule",
-					KeyRule:     "",
+					KeyOutcome:    OutcomeDeny,
+					KeySubject:    "12345",
+					KeyEmail:      "user@example.com",
+					KeyUpstream:   "files",
+					KeyReason:     "policy: no matching rule",
+					KeyRule:       "",
+					KeyClientAddr: "",
 				},
 			},
 		},
@@ -205,6 +212,60 @@ func TestOutcomeHelpers(t *testing.T) {
 			}
 			if diff := cmp.Diff(tc.expected, rec.entries[0]); diff != "" {
 				t.Errorf("record mismatch (-want +got):\n%s", diff)
+			}
+		})
+	}
+}
+
+// A decision names where its request came from, so a refused token can be
+// traced to a client and a run of denials to one address.
+func TestRecordNamesTheClientAddress(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		ctx  context.Context
+		want string
+	}{
+		{
+			name: "public client over funnel",
+			ctx:  auth.WithClientAddr(context.Background(), netip.MustParseAddr("203.0.113.7")),
+			want: "203.0.113.7",
+		},
+		{
+			name: "ipv6 client",
+			ctx:  auth.WithClientAddr(context.Background(), netip.MustParseAddr("2001:db8::7")),
+			want: "2001:db8::7",
+		},
+		{
+			name: "ipv4 client reported as mapped ipv6",
+			ctx:  auth.WithClientAddr(context.Background(), netip.MustParseAddr("::ffff:203.0.113.7")),
+			want: "203.0.113.7",
+		},
+		{
+			name: "address that could not be recovered",
+			ctx:  auth.WithClientAddr(context.Background(), netip.Addr{}),
+			want: "",
+		},
+		{
+			name: "decision made outside a request",
+			ctx:  context.Background(),
+			want: "",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			for _, allow := range []bool{true, false} {
+				rec := &recorder{}
+				New(slog.New(rec)).Record(tc.ctx, auth.Decision{Upstream: "files", Allow: allow})
+
+				if len(rec.entries) != 1 {
+					t.Fatalf("expected 1 record, got %d", len(rec.entries))
+				}
+				got, ok := rec.entries[0].Attrs[KeyClientAddr]
+				if !ok {
+					t.Fatalf("record with allow=%t carries no %q key", allow, KeyClientAddr)
+				}
+				if got != tc.want {
+					t.Errorf("%s with allow=%t = %q, want %q", KeyClientAddr, allow, got, tc.want)
+				}
 			}
 		})
 	}

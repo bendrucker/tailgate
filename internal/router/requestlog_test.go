@@ -6,8 +6,12 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"strings"
 	"testing"
+
+	"github.com/bendrucker/tailgate/internal/audit"
+	"github.com/bendrucker/tailgate/internal/auth"
 )
 
 // loggedLine is one line of the router's own log, decoded.
@@ -16,6 +20,7 @@ type loggedLine struct {
 	Msg    string `json:"msg"`
 	Method string `json:"method"`
 	Path   string `json:"path"`
+	Client string `json:"client_addr"`
 }
 
 // captureLog points the harness's request log at a buffer.
@@ -99,6 +104,86 @@ func TestUnauthenticatedLogLinesKeepAnOrdinaryRequest(t *testing.T) {
 	want := []loggedLine{{Level: "INFO", Msg: "no route", Method: http.MethodGet, Path: "/mcp/nope"}}
 	if got := decodeLog(t, &buf); len(got) != 1 || got[0] != want[0] {
 		t.Errorf("log = %+v, want %+v", got, want)
+	}
+}
+
+// The address is recovered per connection and is the only thing that tells
+// one anonymous caller from another, so every line written for one carries it,
+// and so does the decision on a token that was refused.
+func TestLogLinesNameTheClientAddress(t *testing.T) {
+	client := netip.MustParseAddr("203.0.113.7")
+	facade := &recordingAuthServer{paths: map[string]bool{"/token": true}}
+	site := &recordingAuthServer{paths: map[string]bool{"/favicon.ico": true}}
+
+	for _, tc := range []struct {
+		name  string
+		req   func(h *harness) *http.Request
+		msg   string
+		level string
+	}{
+		{
+			name:  "no route",
+			req:   func(*harness) *http.Request { return httptest.NewRequest(http.MethodGet, "/mcp/nope", nil) },
+			msg:   "no route",
+			level: "INFO",
+		},
+		{
+			name: "discovery",
+			req: func(h *harness) *http.Request {
+				return httptest.NewRequest(http.MethodGet, h.urls.MetadataPath(httpUpstream), nil)
+			},
+			msg:   "discovery request",
+			level: "INFO",
+		},
+		{
+			name:  "authorization server",
+			req:   func(*harness) *http.Request { return httptest.NewRequest(http.MethodPost, "/token", nil) },
+			msg:   "authorization server request",
+			level: "INFO",
+		},
+		{
+			name:  "site",
+			req:   func(*harness) *http.Request { return httptest.NewRequest(http.MethodGet, "/favicon.ico", nil) },
+			msg:   "site request",
+			level: "INFO",
+		},
+		{
+			name:  "refused token",
+			req:   func(*harness) *http.Request { return post(PathPrefix+httpUpstream, "forged") },
+			msg:   audit.Message,
+			level: "WARN",
+		},
+		{
+			name: "allowed request",
+			req: func(h *harness) *http.Request {
+				h.grant("good", "42", "user@example.com", httpUpstream)
+				return post(PathPrefix+httpUpstream, "good")
+			},
+			msg:   audit.Message,
+			level: "INFO",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var buf bytes.Buffer
+			h := newHarness(t, captureLog(&buf), func(o *Options) {
+				o.AuthServer = facade
+				o.Site = site
+				o.Audit = audit.New(o.Logger)
+			})
+			req := tc.req(h)
+			h.serve(req.WithContext(auth.WithClientAddr(req.Context(), client)))
+
+			lines := decodeLog(t, &buf)
+			if len(lines) != 1 {
+				t.Fatalf("logged %d lines, want 1: %+v", len(lines), lines)
+			}
+			if lines[0].Msg != tc.msg || lines[0].Level != tc.level {
+				t.Errorf("line = %s %q, want %s %q", lines[0].Level, lines[0].Msg, tc.level, tc.msg)
+			}
+			if lines[0].Client != client.String() {
+				t.Errorf("client_addr = %q, want %q", lines[0].Client, client)
+			}
+		})
 	}
 }
 
