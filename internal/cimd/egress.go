@@ -19,15 +19,47 @@ var ErrForbiddenAddress = errors.New("cimd: address is not reachable for client 
 const dialTimeout = 5 * time.Second
 
 // forbiddenPrefixes are the ranges the standard library's address predicates
-// do not cover: the carrier-grade NAT block Tailscale assigns node addresses
-// from, its IPv6 ULA prefix, and the RFC 1122 "this network" block, which
-// Linux routes to the local host for any address in it and not only 0.0.0.0.
-// Every tailnet peer, including tailgate's own node and any private service
-// reachable through it, lives in one of the first two.
+// do not cover. Every tailnet peer, including tailgate's own node and any
+// private service reachable through it, lives in one of the first two.
 var forbiddenPrefixes = []netip.Prefix{
+	// The carrier-grade NAT block Tailscale assigns node addresses from, and
+	// its IPv6 ULA prefix.
 	netip.MustParsePrefix("100.64.0.0/10"),
 	netip.MustParsePrefix("fd7a:115c:a1e0::/48"),
+	// The RFC 1122 "this network" block, which Linux routes to the local host
+	// for any address in it and not only 0.0.0.0.
 	netip.MustParsePrefix("0.0.0.0/8"),
+
+	// IPv6 ranges that carry an IPv4 address inside them. Where the host or
+	// its network translates one, the packet lands on the embedded address,
+	// which none of the IPv4 rules ever saw: NAT64 and its local-use prefix,
+	// 6to4, Teredo, IPv4-compatible, and IPv4-translated.
+	netip.MustParsePrefix("64:ff9b::/96"),
+	netip.MustParsePrefix("64:ff9b:1::/48"),
+	netip.MustParsePrefix("2002::/16"),
+	netip.MustParsePrefix("2001::/32"),
+	netip.MustParsePrefix("::/96"),
+	netip.MustParsePrefix("::ffff:0:0:0/96"),
+
+	// Special-purpose ranges no client publishes a document from, and which a
+	// network may route somewhere internal: IPv6 site-local, discard,
+	// documentation, benchmarking, ORCHIDv2, and SRv6 SIDs, then the IPv4
+	// protocol-assignment, documentation, 6to4 relay, benchmarking, and
+	// reserved blocks.
+	netip.MustParsePrefix("fec0::/10"),
+	netip.MustParsePrefix("100::/64"),
+	netip.MustParsePrefix("2001:db8::/32"),
+	netip.MustParsePrefix("3fff::/20"),
+	netip.MustParsePrefix("2001:2::/48"),
+	netip.MustParsePrefix("2001:20::/28"),
+	netip.MustParsePrefix("5f00::/16"),
+	netip.MustParsePrefix("192.0.0.0/24"),
+	netip.MustParsePrefix("192.0.2.0/24"),
+	netip.MustParsePrefix("192.88.99.0/24"),
+	netip.MustParsePrefix("198.18.0.0/15"),
+	netip.MustParsePrefix("198.51.100.0/24"),
+	netip.MustParsePrefix("203.0.113.0/24"),
+	netip.MustParsePrefix("240.0.0.0/4"),
 }
 
 // NewClient builds the client that fetches documents in production. Its

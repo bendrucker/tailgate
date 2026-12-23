@@ -58,7 +58,7 @@ A `client_id` must be an HTTPS URL with a path and no userinfo, fragment, or dot
 
 Fetching a stranger's URL is an egress path, so it waits until tailgate has identified the tailnet peer and found no policy refusal for the upstream the request names. A request naming no configured upstream is refused only after the fetch, once there is a client to report it to. The fetch:
 
-- dials only global unicast addresses after DNS resolution, never private, loopback, or tailnet ranges
+- dials only global unicast addresses after DNS resolution, never private, loopback, or tailnet ranges, an IPv6 range that embeds an IPv4 address (NAT64, 6to4, Teredo, IPv4-compatible, IPv4-translated), or a documentation, benchmarking, or reserved block
 - follows no redirects
 - caps the document at 16 KiB
 - never caches a failure
