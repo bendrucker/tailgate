@@ -137,7 +137,7 @@ This is a uid boundary, not a sandbox. The child shares tailgate's network, file
 - `ReadHeaderTimeout` bounds the header phase against Slowloris.
 - A request body has 30 seconds to arrive. The deadline ends with the body and never cuts a response stream.
 - Bodies are buffered against a [size cap](deploying.md#limits).
-- Per-exchange timeouts bound every response except contractually open-ended streams.
+- Per-exchange timeouts bound every response except contractually open-ended streams. A stdio response has the same timeout to reach its client, and an open-ended stream has it per event, so a caller that stops reading is cut off rather than left holding a handler, a stream slot, and its child.
 - Every in-memory table is capped. Token tables evict the least recently used entry, and a full pending-authorization table refuses new consent pages. One person holds at most eight pending authorizations, and a ninth evicts their oldest, so no one person's browser fills the table for everyone. The rotated-refresh record refuses new entries rather than evict, so a lineage rotating in a loop cannot push out the entry that catches it, and logs each miss at warn. One grant holds at most 1,024 of its 65,536 entries, so a grant rotating in a loop loses reuse detection for its own later tokens and leaves room for everyone else's.
 
 ### Header and Body Agreement

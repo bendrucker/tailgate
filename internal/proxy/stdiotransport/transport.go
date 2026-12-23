@@ -43,7 +43,8 @@
 //
 // A child's notifications reach a client only on the response stream of a
 // subscriptions/listen request, which is the one response this transport holds
-// open and therefore the one exempt from the exchange timeout. With no such
+// open and therefore the one exempt from the exchange timeout, though each
+// event on it still has that long to reach its client. With no such
 // stream open, a notification has nowhere to go and is dropped.
 //
 // The no-token-passthrough invariant holds by construction here. Nothing from
@@ -62,6 +63,7 @@ import (
 	"log/slog"
 	"net/http"
 	"os"
+	"strconv"
 	"sync"
 	"time"
 
@@ -370,7 +372,7 @@ func (t *Transport) servePost(w http.ResponseWriter, r *http.Request, inflight *
 		t.refuse(w, s, err)
 		return
 	}
-	writeJSON(w, response)
+	t.writeJSON(w, inflight, response)
 }
 
 // readMessage buffers the POSTed JSON-RPC message. The read is bounded in both
@@ -473,7 +475,7 @@ func (t *Transport) serveInitialize(ctx context.Context, w http.ResponseWriter, 
 
 	t.logger.Info("stdio session established", "session", s.id, "sub", identity.Subject, "pid", s.child.Pid())
 	w.Header().Set(sessionHeader, s.id)
-	writeJSON(w, response)
+	t.writeJSON(w, inflight, response)
 }
 
 func (t *Transport) serveDelete(w http.ResponseWriter, r *http.Request, identity auth.Identity) {
@@ -814,10 +816,24 @@ func newSessionID() string {
 	return base64.RawURLEncoding.EncodeToString(raw[:])
 }
 
-func writeJSON(w http.ResponseWriter, response []byte) {
-	w.Header().Set("Content-Type", "application/json")
+// writeJSON answers a request with the child's response, which has the request
+// timeout to reach the client. The child's answer may be megabytes, and a
+// client that asked for it and then stopped reading would otherwise hold the
+// handler in the write.
+//
+// The length is declared so that flushing inside the deadline sends the whole
+// response, leaving nothing for the server to frame after the handler returns.
+func (t *Transport) writeJSON(w http.ResponseWriter, inflight *proxy.InFlight, response []byte) {
+	header := w.Header()
+	header.Set("Content-Type", "application/json")
+	header.Set("Content-Length", strconv.Itoa(len(response)))
 	w.WriteHeader(http.StatusOK)
-	_, _ = w.Write(response)
+
+	out := boundResponse(w, inflight, t.options.RequestTimeout)
+	defer out.release()
+	if err := out.write(response); errors.Is(err, errClientGone) {
+		t.logger.Debug("stdio response abandoned by its client")
+	}
 }
 
 // writeError maps a request-path failure to its status. Malformed input is the

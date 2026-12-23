@@ -156,7 +156,8 @@ The first request starts the child and every concurrent arrival waits on the sam
 - The listener registers before the request is sent, so no notification is lost.
 - Notifications flow as SSE frames, with a comment keep-alive every thirty seconds.
 - The child's response to the listen request ends the stream.
-- A listener that falls behind is closed rather than block the child's single reader.
+- A listener that falls behind is closed rather than block the child's single reader. It keeps its stream slot until its handler returns.
+- Each event has the exchange timeout to reach the client, and a stream whose client stops reading ends there.
 
 ### Concurrency and Reaping
 
@@ -217,4 +218,4 @@ The token store, authorization server, and client metadata cache sit outside the
 3. Give remaining HTTP connections 10 more seconds, then hard-close what is left.
 4. Leave the tailnet.
 
-The stdio transport's `Close` kills children first, since a request blocked on a child is released by that child's death.
+The stdio transport's `Close` kills children first, since a request blocked on a child is released by that child's death. It then expires the write deadline of every response still in flight, so a client that has stopped reading holds neither `Close` nor a reload.
