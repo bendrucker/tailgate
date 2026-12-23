@@ -23,6 +23,7 @@ import (
 	"github.com/google/go-cmp/cmp"
 	"tailscale.com/client/tailscale/apitype"
 	"tailscale.com/tailcfg"
+	"tailscale.com/tailcfg/peercap"
 
 	"github.com/bendrucker/tailgate/internal/auth"
 	"github.com/bendrucker/tailgate/internal/cimd"
@@ -739,6 +740,21 @@ func TestAuthorizeRefusesUnidentifiedPeersBeforeFetching(t *testing.T) {
 			identify: &fakeIdentify{who: &apitype.WhoIsResponse{
 				Node:        &tailcfg.Node{Name: "server.example.ts.net.", Tags: []string{"tag:server"}},
 				UserProfile: &tailcfg.UserProfile{ID: 1, LoginName: "tagged-devices"},
+			}},
+		},
+		{
+			name: "funnel relay by capability",
+			identify: &fakeIdentify{who: &apitype.WhoIsResponse{
+				Node:        &tailcfg.Node{Name: "ingress.example.ts.net."},
+				UserProfile: &tailcfg.UserProfile{ID: 7, LoginName: "relay@example.com"},
+				CapMap:      tailcfg.PeerCapMap{peercap.Ingress: nil},
+			}},
+		},
+		{
+			name: "funnel relay by node",
+			identify: &fakeIdentify{who: &apitype.WhoIsResponse{
+				Node:        &tailcfg.Node{Name: "ingress.example.ts.net.", UnsignedPeerAPIOnly: true},
+				UserProfile: &tailcfg.UserProfile{ID: 7, LoginName: "relay@example.com"},
 			}},
 		},
 		{

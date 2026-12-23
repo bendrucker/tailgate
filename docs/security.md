@@ -74,7 +74,7 @@ The approver is the user the tailnet puts behind the connection, recorded when t
 - The decision must come from that user over the tailnet within ten minutes, and each pending entry answers once.
 - The `Origin` check guards the form, and the pending handle is unguessable.
 - The page renders only for a navigation. A `GET` whose `Sec-Fetch-Dest` or `Sec-Fetch-Mode` says otherwise, such as an image on another site, is refused before anything is identified or fetched. A request without those headers passes.
-- A tagged node has no person behind it and is refused.
+- A tagged node has no person behind it and is refused. So is a peer that is a Funnel ingress relay by its node or its capabilities, whatever the listener made of the connection.
 - Policy is checked before the page offers a grant and again at the decision, so a person no rule allows gets nothing to approve.
 
 The tailnet names the device, not who is at it, so any program there could post the form. Approving therefore requires the person's passkey; denying does not. The page carries a fresh 32-byte challenge and one script, allowed by digest in its content security policy, which also lets it post to its own origin and nowhere else. A ceremony the browser refuses never posts the form, so the script reports the error's name and message to `/authorize/passkey-failure`, which logs them for the person the page was shown to and changes nothing. tailgate checks:
