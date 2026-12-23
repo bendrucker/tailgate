@@ -51,15 +51,16 @@ func upstreamRoute(cfg config.Upstream, logger *slog.Logger, auditor *audit.Logg
 
 	case config.TransportStdio:
 		options := stdiotransport.Options{
-			Name:        cfg.Name,
-			Command:     cfg.Command,
-			Args:        cfg.Args,
-			Env:         cfg.Env,
-			Dir:         cfg.Dir,
-			MaxSessions: cfg.MaxChildren,
-			IdleTimeout: cfg.IdleTimeout,
-			Logger:      logger,
-			Audit:       auditor,
+			Name:             cfg.Name,
+			Command:          cfg.Command,
+			Args:             cfg.Args,
+			Env:              cfg.Env,
+			Dir:              cfg.Dir,
+			MaxSessions:      cfg.MaxChildren,
+			MaxTotalChildren: cfg.MaxTotalChildren,
+			IdleTimeout:      cfg.IdleTimeout,
+			Logger:           logger,
+			Audit:            auditor,
 		}
 		// The transport still spells an unset credential as a zero uid and gid.
 		if credential := cfg.Credential; credential != nil {

@@ -10,7 +10,7 @@ tailgate is an internet-facing authorization boundary: a validation gap in its r
 | Approving person | Authorizing a client | `/authorize` answers only a tailnet peer, resolved to a user. A public browser is told to use a tailnet device. |
 | OAuth client | Codes sent to its own redirect URIs | Its `client_id` is an HTTPS URL serving a [Client ID Metadata Document](https://datatracker.ietf.org/doc/draft-ietf-oauth-client-id-metadata-document/). Those redirect URIs and PKCE bind a code to it. |
 | tailgate | Issuing and verifying every token | Tokens are opaque and verified by digest lookup, so nothing is signed. The one secret, the key protecting persisted grants, is in the macOS keychain. |
-| HTTP or stdio upstream | Request bodies, never credentials | Credentials are [stripped](#credential-stripping). stdio children are third-party code, running as tailgate's user unless given a `uid`, with the tailnet auth key scrubbed from their environment. |
+| HTTP or stdio upstream | Request bodies, never credentials | Credentials are [stripped](#credential-stripping). stdio children are third-party code, running as tailgate's user unless given a `uid`, with every `TS_` and `TAILGATE_` variable scrubbed from their environment. |
 | Unix-socket upstream | Whatever listens at the path | The socket's directory must admit only the server's user, and the server can check tailgate's code signature. See [Unix-Socket Upstreams](deploying.md#unix-socket-upstreams). |
 
 The token endpoint and metadata are public, since a client's backend has no tailnet identity.
@@ -126,9 +126,9 @@ A session binds to the identity that minted it. Anyone else gets the `404` an un
 
 ### Auth Before Spawn
 
-Verification and policy gate session creation, so no stdio child spawns for an unauthorized caller. The child cap is per identity per upstream and counts live processes, so no caller can starve others or exceed it by churning sessions.
+Verification and policy gate session creation, so no stdio child spawns for an unauthorized caller. The child cap is per identity per upstream and counts live processes, so no caller can exceed it by churning sessions. A second cap bounds an upstream's children across all identities. It never evicts another identity's child, so many identities holding children can starve a late one until the idle reaper frees a slot.
 
-A child at tailgate's uid can read the node key, every upstream's credentials, and a live bearer token from tailgate's process, whatever its environment. A stdio upstream can instead take a `uid` and `gid`, set together and applied before exec, and the child drops tailgate's supplementary groups. A tailgate that cannot change uid fails the spawn rather than run it uncontained. The inherited `HOME` is unwritable, so set one in `env`, whose entries come last and win.
+A child at tailgate's uid can read the node key, every upstream's credentials, and a live bearer token from tailgate's process, whatever its environment. A stdio upstream can instead take a `uid` and `gid`, set together and applied before exec, and the child drops tailgate's supplementary groups. A tailgate that cannot change uid fails the spawn rather than run it uncontained. Such a child inherits only `PATH`, `LANG`, `LC_*`, `TZ`, and `TMPDIR` from tailgate's environment, so set `HOME` and anything else it needs in `env`, whose entries come last and win.
 
 This is a uid boundary, not a sandbox. The child shares tailgate's network, filesystem, and process table, so it reaches the tailnet, reads anything world-readable, and sees other processes.
 
@@ -137,7 +137,8 @@ This is a uid boundary, not a sandbox. The child shares tailgate's network, file
 - `ReadHeaderTimeout` bounds the header phase against Slowloris.
 - A request body has 30 seconds to arrive. The deadline ends with the body and never cuts a response stream.
 - Bodies are buffered against a [size cap](deploying.md#limits).
-- Per-exchange timeouts bound every response except contractually open-ended streams.
+- Per-exchange timeouts bound every response except contractually open-ended streams. A stdio response has the same timeout to reach its client, and an open-ended stream has it per event, so a caller that stops reading is cut off rather than left holding a handler, a stream slot, and its child.
+- stdio children are capped per identity and in total per upstream. The total bounds the host's cost and not fairness: identities that fill it keep a late one out until a child exits or goes idle.
 - Every in-memory table is capped. Token tables evict the least recently used entry, and a full pending-authorization table refuses new consent pages. One person holds at most eight pending authorizations, and a ninth evicts their oldest, so no one person's browser fills the table for everyone. The rotated-refresh record refuses new entries rather than evict, so a lineage rotating in a loop cannot push out the entry that catches it, and logs each miss at warn. One grant holds at most 1,024 of its 65,536 entries, so a grant rotating in a loop loses reuse detection for its own later tokens and leaves room for everyone else's.
 
 ### Header and Body Agreement

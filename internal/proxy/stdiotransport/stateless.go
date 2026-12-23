@@ -2,7 +2,6 @@ package stdiotransport
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"net/http"
 	"time"
@@ -62,25 +61,23 @@ type statelessChild struct {
 func (t *Transport) serveStateless(w http.ResponseWriter, r *http.Request, inflight *proxy.InFlight, identity auth.Identity, msg message) {
 	s, err := t.statelessSession(r.Context(), identity)
 	if err != nil {
-		if errors.Is(err, proxy.ErrCapExceeded) {
-			t.audit.Deny(r.Context(), identity, t.options.Name, ReasonSessionCap)
-		}
+		t.auditCapRefusal(r.Context(), identity, err)
 		t.writeErrorFor(w, err, msg.ID)
 		return
 	}
 	defer s.finish()
 
 	if !msg.IsRequest() {
-		// Only a notification reaches the child unmodified. This revision left
-		// no server-initiated request to answer, so a POSTed response is
-		// invalid input, and forwarding it verbatim would put a caller-chosen
-		// id into the namespace s.request mints from, where the child's answer
-		// to it would satisfy another request's pending wait.
+		// Only a notification reaches the child under no minted id. This
+		// revision left no server-initiated request to answer, so a POSTed
+		// response is invalid input, and forwarding it would put a
+		// caller-chosen id into the namespace s.request mints from, where the
+		// child's answer to it would satisfy another request's pending wait.
 		if !msg.IsNotification() {
 			t.writeError(w, errInvalidMessage)
 			return
 		}
-		if err := s.send(msg.Line, t.options.RequestTimeout); err != nil {
+		if err := s.forward(msg, t.options.RequestTimeout); err != nil {
 			t.refuse(w, s, err)
 			return
 		}
@@ -98,7 +95,7 @@ func (t *Transport) serveStateless(w http.ResponseWriter, r *http.Request, infli
 		t.refuse(w, s, err)
 		return
 	}
-	writeJSON(w, response)
+	t.writeJSON(w, inflight, response)
 }
 
 // drainNotifications writes whatever the stream has already buffered, and
@@ -261,7 +258,8 @@ func (t *Transport) initialize(ctx context.Context, s *session) error {
 // the child's notifications until the subscription ends.
 //
 // This is the one response the transport holds open, so it is the one exempt
-// from the request timeout. The acknowledgement the child sends first is a
+// from the request timeout as a whole, though each event on it still has that
+// long to reach the client. The acknowledgement the child sends first is a
 // notification and rides the stream like any other, and the JSON-RPC response
 // is what ends the subscription rather than what opens it. Waiting for that
 // response before writing any headers would hold every conforming child past
@@ -283,7 +281,8 @@ func (t *Transport) serveListen(w http.ResponseWriter, inflight *proxy.InFlight,
 	}
 	defer release()
 
-	stream := newEventStream(w)
+	stream := newEventStream(w, inflight, t.options.RequestTimeout)
+	defer stream.close()
 	keepAlive := time.NewTicker(t.options.KeepAliveInterval)
 	defer keepAlive.Stop()
 	for {

@@ -131,37 +131,54 @@ func TestLogLinesBoundsALoggedLine(t *testing.T) {
 	}
 }
 
-// TestExecConfigEnviron covers what a child inherits. The scrub removes the one
-// long-lived transportable credential tailgate holds and nothing else, and the
-// upstream's own entries land last, which is both how an operator adds one and
-// how they override an inherited one.
+// TestExecConfigEnviron covers what a child inherits. Every name tsnet or
+// tailgate reads is scrubbed, a child under its own uid inherits an allowlist
+// instead, and the upstream's own entries land last, which is both how an
+// operator adds one and how they override an inherited one.
 func TestExecConfigEnviron(t *testing.T) {
-	t.Setenv("TS_AUTHKEY", "tskey-parent")
-	t.Setenv("TS_AUTH_KEY", "tskey-parent")
-	t.Setenv("TAILGATE_TEST_HOME", "/parent")
+	tailnetCredentials := []string{"TS_AUTHKEY", "TS_AUTH_KEY", "TS_CLIENT_SECRET", "TS_CLIENT_ID", "TS_ID_TOKEN", "TS_AUDIENCE", "TS_CONTROL_URL"}
+	for _, name := range tailnetCredentials {
+		t.Setenv(name, "parent-"+name)
+	}
+	t.Setenv("TAILGATE_TSNET_DEBUG", "1")
+	t.Setenv("STDIO_TEST_HOME", "/parent")
+	t.Setenv("STDIO_TEST_SECRET", "parent-secret")
+	t.Setenv("PATH", "/parent/bin")
+	t.Setenv("LANG", "en_US.UTF-8")
+	t.Setenv("LC_ALL", "C")
+	t.Setenv("TZ", "UTC")
+	t.Setenv("TMPDIR", "/parent/tmp")
+
+	scrubbed := append([]string{"TAILGATE_TSNET_DEBUG"}, tailnetCredentials...)
+	allowlisted := map[string]string{
+		"PATH":   "/parent/bin",
+		"LANG":   "en_US.UTF-8",
+		"LC_ALL": "C",
+		"TZ":     "UTC",
+		"TMPDIR": "/parent/tmp",
+	}
 
 	for _, tc := range []struct {
 		name     string
+		uid      int
 		env      []string
 		expected map[string]string
 		absent   []string
 	}{
 		{
-			name:     "the tailnet auth key is scrubbed under both spellings",
-			expected: map[string]string{"TAILGATE_TEST_HOME": "/parent"},
-			absent:   []string{"TS_AUTHKEY", "TS_AUTH_KEY"},
+			name:     "every tailnet and tailgate variable is scrubbed",
+			expected: map[string]string{"STDIO_TEST_HOME": "/parent", "STDIO_TEST_SECRET": "parent-secret", "PATH": "/parent/bin"},
+			absent:   scrubbed,
 		},
 		{
 			name:     "the upstream's own entries are added",
-			env:      []string{"TAILGATE_TEST_TOKEN=upstream"},
-			expected: map[string]string{"TAILGATE_TEST_TOKEN": "upstream", "TAILGATE_TEST_HOME": "/parent"},
+			env:      []string{"STDIO_TEST_TOKEN=upstream"},
+			expected: map[string]string{"STDIO_TEST_TOKEN": "upstream", "STDIO_TEST_HOME": "/parent"},
 		},
 		{
-			// A child running under its own uid names its own HOME here,
-			// since it cannot write tailgate's.
 			name:     "an upstream entry overrides the inherited one",
-			env:      []string{"TAILGATE_TEST_HOME=/child"},
-			expected: map[string]string{"TAILGATE_TEST_HOME": "/child"},
+			env:      []string{"STDIO_TEST_HOME=/child"},
+			expected: map[string]string{"STDIO_TEST_HOME": "/child"},
 		},
 		{
 			// The scrub is not a boundary: an operator naming the key is
@@ -171,9 +188,24 @@ func TestExecConfigEnviron(t *testing.T) {
 			expected: map[string]string{"TS_AUTHKEY": "tskey-upstream"},
 			absent:   []string{"TS_AUTH_KEY"},
 		},
+		{
+			name:     "a child under its own uid inherits only the allowlist",
+			uid:      1234,
+			expected: allowlisted,
+			absent:   append([]string{"STDIO_TEST_HOME", "STDIO_TEST_SECRET", "HOME"}, scrubbed...),
+		},
+		{
+			// A child under its own uid names its own HOME here, since
+			// tailgate's is neither inherited nor writable to it.
+			name:     "a child under its own uid still gets the upstream's entries",
+			uid:      1234,
+			env:      []string{"HOME=/child", "PATH=/child/bin", "TS_AUTHKEY=tskey-upstream"},
+			expected: map[string]string{"HOME": "/child", "PATH": "/child/bin", "TS_AUTHKEY": "tskey-upstream", "TZ": "UTC"},
+			absent:   []string{"STDIO_TEST_SECRET", "TS_CLIENT_SECRET"},
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			env := execConfig{Env: tc.env}.environ()
+			env := execConfig{Env: tc.env, UID: tc.uid, GID: tc.uid}.environ()
 			for name, expected := range tc.expected {
 				value, ok := lastValue(env, name)
 				if !ok {

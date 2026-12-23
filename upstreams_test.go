@@ -45,12 +45,13 @@ func TestUpstreamRoute(t *testing.T) {
 		{
 			name: "stdio",
 			upstream: config.Upstream{
-				Name:        "files",
-				Transport:   config.TransportStdio,
-				Command:     "mcp-files",
-				Args:        []string{"--root", "/srv"},
-				MaxChildren: 2,
-				IdleTimeout: 90 * time.Second,
+				Name:             "files",
+				Transport:        config.TransportStdio,
+				Command:          "mcp-files",
+				Args:             []string{"--root", "/srv"},
+				MaxChildren:      2,
+				MaxTotalChildren: 16,
+				IdleTimeout:      90 * time.Second,
 			},
 			expectedType: (*stdiotransport.Transport)(nil),
 			// The router must not bind sessions this transport binds itself.
@@ -86,6 +87,15 @@ func TestUpstreamRoute(t *testing.T) {
 				t.Errorf("expected TransportManagesSessions %t, got %t", tc.managesSession, route.TransportManagesSessions)
 			}
 		})
+	}
+}
+
+// The config checks an upstream's total child cap against the per-identity
+// default without importing the transport that owns it, so the two must agree
+// or a file is refused, or accepted, against the wrong number.
+func TestConfigRestatesTheStdioChildDefault(t *testing.T) {
+	if config.DefaultMaxChildren != stdiotransport.DefaultMaxSessions {
+		t.Errorf("config.DefaultMaxChildren = %d, stdiotransport.DefaultMaxSessions = %d", config.DefaultMaxChildren, stdiotransport.DefaultMaxSessions)
 	}
 }
 

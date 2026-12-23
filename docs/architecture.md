@@ -133,9 +133,9 @@ Passkey verification in `passkey.go` is ES256 only, on the standard library and 
 | Through 2025-11-25 | One per session | `initialize` |
 | 2026-07-28 | One per identity, shared across its concurrent requests | First request |
 
-A caller's JSON-RPC ID never reaches the child. The transport substitutes a monotonic ID on the way in and restores the caller's on the way out, since independent POSTs and retries can reuse an ID the child is still working on.
+A caller's JSON-RPC ID never reaches the child. The transport substitutes a random ID on the way in and restores the caller's on the way out, since independent POSTs and retries can reuse an ID the child is still working on. The minted ID is unguessable, so no caller can name another's request.
 
-A notification is the one caller message that reaches the child unmodified. tailgate drops a child's server-initiated requests, so a POSTed response answers nothing and is never forwarded. It gets `202` in the stateful era and `400` in the stateless one.
+A notification is the one caller message that carries no ID to substitute. It is still re-encoded, so it reaches the child's line-framed input escaped as a request is. `notifications/cancelled` is translated to the minted ID of the caller's own in-flight request and dropped when it names none. A request whose caller hangs up or whose exchange times out is cancelled at the child the same way. tailgate drops a child's server-initiated requests, so a POSTed response answers nothing and is never forwarded. It gets `202` in the stateful era and `400` in the stateless one.
 
 ### Stateful Sessions
 
@@ -156,19 +156,21 @@ The first request starts the child and every concurrent arrival waits on the sam
 - The listener registers before the request is sent, so no notification is lost.
 - Notifications flow as SSE frames, with a comment keep-alive every thirty seconds.
 - The child's response to the listen request ends the stream.
-- A listener that falls behind is closed rather than block the child's single reader.
+- A listener that falls behind is closed rather than block the child's single reader. It keeps its stream slot until its handler returns.
+- Each event has the exchange timeout to reach the client, and a stream whose client stops reading ends there.
 
 ### Concurrency and Reaping
 
 - The cap is per identity per upstream, defaults to 4, and counts live processes: a slot releases only when the child has exited.
+- A second cap bounds the upstream's children across all identities and defaults to 64. A child's slot counts against both.
 - A reaper terminates sessions idle past the configured timeout, five minutes by default.
 - At the cap, a new session evicts the caller's least recently used idle session. The evicted client gets `404` and re-initializes.
-- A session with a request in flight or an open subscription stream is never evicted. The cap answers `429`, with a JSON-RPC error body, only when every one of the caller's sessions is busy.
+- A session with a request in flight or an open subscription stream is never evicted. The cap answers `429`, with a JSON-RPC error body, only when every one of the caller's sessions is busy, or when the upstream is full and the caller has no idle session of its own to give up. Another identity's child is never evicted.
 
 ### Child Processes
 
-- Children inherit tailgate's environment minus `TS_AUTHKEY` and `TS_AUTH_KEY`, plus whatever the upstream's config adds.
-- Termination closes stdin, waits two seconds, then kills the whole process group, so wrappers like `npx` and `uv` do not orphan the real server.
+- Children inherit tailgate's environment minus every `TS_` and `TAILGATE_` variable, plus whatever the upstream's config adds. A child with a `uid` inherits only `PATH`, `LANG`, `LC_*`, `TZ`, and `TMPDIR`.
+- Termination closes stdin, waits two seconds, then kills the whole process group, so wrappers like `npx` and `uv` do not orphan the real server. A child that exits sooner has its group killed before it is reaped, so nothing it started outlives it by detaching from the pipes.
 - A child whose stdout framing breaks, or that stops reading stdin, is torn down immediately.
 
 ## Session Binding
@@ -217,4 +219,4 @@ The token store, authorization server, and client metadata cache sit outside the
 3. Give remaining HTTP connections 10 more seconds, then hard-close what is left.
 4. Leave the tailnet.
 
-The stdio transport's `Close` kills children first, since a request blocked on a child is released by that child's death.
+The stdio transport's `Close` kills children first, since a request blocked on a child is released by that child's death. It then expires the write deadline of every response still in flight, so a client that has stopped reading holds neither `Close` nor a reload.
