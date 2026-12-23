@@ -1,0 +1,77 @@
+<svg xmlns="http://www.w3.org/2000/svg" role="img" aria-labelledby="overview-title overview-desc"
+     width="640" height="288" viewBox="0 0 640 288"
+     font-family="system-ui, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="16">
+  <title id="overview-title">What tailgate does</title>
+  <desc id="overview-desc">Claude, on a phone or the web, calls tools over the public internet through Tailscale Funnel. The calls reach tailgate, which runs on your machine as a node on your tailnet, requires OAuth, and passes them to your MCP servers, such as files, sqlite, and github. You approve Claude from a browser on the same tailnet.</desc>
+
+  <style>
+    .bg { fill: #ffffff; stroke: #d1d9e0; }
+    text { fill: #1f2328; }
+    .strong { font-weight: 600; }
+    .small { font-size: 14px; }
+    .muted { fill: #59636e; }
+    .caps { font-size: 12.5px; font-weight: 600; letter-spacing: 0.05em; }
+    .box { fill: #ffffff; stroke: #8c959f; stroke-width: 1.5; }
+    .node { stroke: #0969da; stroke-width: 2; }
+    .zone { fill: #f6f8fa; stroke: #8c959f; stroke-width: 1; stroke-dasharray: 2 3; }
+    .edge { fill: none; stroke: #6e7781; stroke-width: 1.75; }
+    .head { fill: #6e7781; }
+
+    @media (prefers-color-scheme: dark) {
+      .bg { fill: #0d1117; stroke: #3d444d; }
+      text { fill: #f0f6fc; }
+      .muted { fill: #9198a1; }
+      .box { fill: #0d1117; stroke: #656c76; }
+      .node { stroke: #4493f8; }
+      .zone { fill: #151b23; stroke: #656c76; }
+      .edge { stroke: #9198a1; }
+      .head { fill: #9198a1; }
+    }
+  </style>
+
+  <defs>
+    <marker id="head" markerUnits="userSpaceOnUse" markerWidth="10" markerHeight="9" refX="9" refY="4.5" orient="auto">
+      <path class="head" d="M0,0 L10,4.5 L0,9 Z"/>
+    </marker>
+  </defs>
+
+  <rect class="bg" x="0.5" y="0.5" width="639" height="287" rx="8"/>
+
+  <!-- Public internet -->
+  <text class="caps muted" x="76" y="35" text-anchor="middle">INTERNET</text>
+  <rect class="box" x="16" y="80" width="120" height="80" rx="6"/>
+  <text class="strong" x="76" y="115" text-anchor="middle">Claude</text>
+  <text class="small muted" x="76" y="137" text-anchor="middle">phone or web</text>
+
+  <!-- Tailnet -->
+  <rect class="zone" x="256" y="12" width="372" height="264" rx="8"/>
+  <text class="caps muted" x="272" y="35">YOUR TAILNET</text>
+
+  <rect class="box node" x="272" y="50" width="136" height="140" rx="6"/>
+  <text class="strong" x="340" y="105" text-anchor="middle">tailgate</text>
+  <text class="small muted" x="340" y="127" text-anchor="middle">on your machine</text>
+  <text class="small muted" x="340" y="146" text-anchor="middle">requires OAuth</text>
+
+  <rect class="box" x="272" y="222" width="136" height="40" rx="6"/>
+  <text class="strong" x="340" y="248" text-anchor="middle">Your browser</text>
+
+  <text class="small muted" x="550" y="35" text-anchor="middle">Your MCP servers</text>
+  <rect class="box" x="488" y="50" width="124" height="48" rx="6"/>
+  <text class="strong" x="550" y="79" text-anchor="middle">files</text>
+  <rect class="box" x="488" y="132" width="124" height="48" rx="6"/>
+  <text class="strong" x="550" y="161" text-anchor="middle">sqlite</text>
+  <rect class="box" x="488" y="214" width="124" height="48" rx="6"/>
+  <text class="strong" x="550" y="243" text-anchor="middle">github</text>
+
+  <!-- Edges -->
+  <path class="edge" d="M136,120 H270" marker-end="url(#head)"/>
+  <text class="small" x="195" y="109" text-anchor="middle">calls tools</text>
+  <text class="small muted" x="195" y="140" text-anchor="middle">Tailscale Funnel</text>
+
+  <path class="edge" d="M340,222 V192" marker-end="url(#head)"/>
+  <text x="348" y="211" font-size="13">approves Claude</text>
+
+  <path class="edge" d="M408,120 H466 V74 H486" marker-end="url(#head)"/>
+  <path class="edge" d="M466,120 V156 H486" marker-end="url(#head)"/>
+  <path class="edge" d="M466,156 V238 H486" marker-end="url(#head)"/>
+</svg>
