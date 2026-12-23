@@ -1,6 +1,7 @@
 package authserver
 
 import (
+	"html/template"
 	"net/http"
 	"net/url"
 
@@ -52,6 +53,17 @@ func redirectWith(w http.ResponseWriter, r *http.Request, redirectURI string, pa
 		http.Error(w, "invalid redirect_uri", http.StatusBadRequest)
 		return
 	}
+	addParams(target, params)
+
+	noStore(w.Header())
+	status := http.StatusFound
+	if r.Method == http.MethodPost {
+		status = http.StatusSeeOther
+	}
+	http.Redirect(w, r, target.String(), status)
+}
+
+func addParams(target *url.URL, params url.Values) {
 	query := target.Query()
 	for key, values := range params {
 		for _, value := range values {
@@ -59,20 +71,17 @@ func redirectWith(w http.ResponseWriter, r *http.Request, redirectURI string, pa
 		}
 	}
 	target.RawQuery = query.Encode()
-
-	noStore(w.Header())
-	status := http.StatusFound
-	if r.Method == http.MethodPost {
-		status = http.StatusSeeOther
-	}
-	//nolint:gosec // Callers pass only a redirect URI matched against the client's metadata document.
-	http.Redirect(w, r, target.String(), status)
 }
 
 // redirectError reports an authorization failure to the client through its
 // redirect URI, as RFC 6749 section 4.1.2.1 has it once the redirect URI is
-// validated.
+// validated. It is for a failure after a person answered a consent page;
+// before that, errorLink is what keeps the report from being automatic.
 func redirectError(w http.ResponseWriter, r *http.Request, redirectURI, state, code, description string) {
+	redirectWith(w, r, redirectURI, errorParams(state, code, description))
+}
+
+func errorParams(state, code, description string) url.Values {
 	params := url.Values{"error": {code}}
 	if description != "" {
 		params.Set("error_description", description)
@@ -80,5 +89,25 @@ func redirectError(w http.ResponseWriter, r *http.Request, redirectURI, state, c
 	if state != "" {
 		params.Set("state", state)
 	}
-	redirectWith(w, r, redirectURI, params)
+	return params
+}
+
+// errorLink is where redirectError would send the browser, as a link for a
+// page to offer and the name to show for it. It reports false for a URI a
+// link must never carry: one that does not parse, or one whose scheme runs
+// script or opens local content when followed. html/template would rewrite a
+// custom app scheme it does not know, so the link is marked safe here, and
+// this check is what makes that true.
+func errorLink(redirectURI, state, code, description string) (template.URL, string, bool) {
+	target, err := url.Parse(redirectURI)
+	if err != nil || target.Scheme == "" || cimd.UnsafeRedirectScheme(target.Scheme) {
+		return "", "", false
+	}
+	addParams(target, errorParams(state, code, description))
+	name := target.Host
+	if name == "" {
+		name = "the client"
+	}
+	//nolint:gosec // The scheme is checked above and the template escapes the rest for its attribute.
+	return template.URL(target.String()), name, true
 }

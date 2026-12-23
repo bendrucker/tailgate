@@ -97,6 +97,7 @@ func TestParseDocumentAcceptsOnlyUntwistedDocuments(t *testing.T) {
 		hegel.Map(clientURLs(), func(u clientURL) string { u.scheme = "http"; return u.String() }),
 		hegel.Map(clientURLs(), func(u clientURL) string { return u.path }),
 		hegel.Map(clientURLs(), func(u clientURL) string { u.host = ""; return u.String() }),
+		hegel.FromRegex(`(?i:javascript|data|vbscript|file|blob|about):[a-z0-9/,.()]{0,12}`, true),
 	)
 	secrets := hegel.SampledFrom([]any{"s3cret", "", 0, false, nil, []string{}, map[string]string{}})
 	twists := map[string]func(*hegel.T, map[string]any){

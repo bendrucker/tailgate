@@ -60,8 +60,12 @@ func (s *Server) serveAuthorize(w http.ResponseWriter, r *http.Request) {
 // must be navigating to the page, a person must be behind the connection,
 // and policy must not already deny them the upstream the request names.
 // Failures before the redirect URI is validated are answered as pages, since
-// there is nowhere trustworthy to send the browser. Failures after it go back
-// to the client through the redirect URI, per RFC 6749 section 4.1.2.1.
+// there is nowhere trustworthy to send the browser. Failures after it are
+// the client's to hear, per RFC 6749 section 4.1.2.1, but nobody has agreed
+// to anything yet, and redirecting on a request built to fail would make
+// tailgate an open redirector to any URI a client document registers, per
+// RFC 9700 section 4.11. Those are pages too, with a link that carries the
+// error to the client if the person follows it.
 func (s *Server) serveConsent(w http.ResponseWriter, r *http.Request) {
 	peer := auth.PeerAddrFrom(r.Context())
 	if !peer.IsValid() {
@@ -123,23 +127,27 @@ func (s *Server) serveConsent(w http.ResponseWriter, r *http.Request) {
 
 	state := query.Get("state")
 	if query.Get("response_type") != "code" {
-		redirectError(w, r, redirectURI, state, "unsupported_response_type", "only the code response type is supported")
+		s.renderClientError(w, http.StatusBadRequest, redirectURI, state, "unsupported_response_type", "only the code response type is supported",
+			"The client asked for a kind of authorization tailgate does not offer. This is a fault in the client, and nothing was authorized.")
 		return
 	}
 	challenge := query.Get("code_challenge")
 	if query.Get("code_challenge_method") != "S256" || !validCodeChallenge(challenge) {
-		redirectError(w, r, redirectURI, state, "invalid_request", "PKCE with the S256 code_challenge_method is required")
+		s.renderClientError(w, http.StatusBadRequest, redirectURI, state, "invalid_request", "PKCE with the S256 code_challenge_method is required",
+			"The client did not send the proof of possession tailgate requires. This is a fault in the client, and nothing was authorized.")
 		return
 	}
 	if !known {
-		redirectError(w, r, redirectURI, state, "invalid_target", "resource must be the canonical URL of a configured upstream")
+		s.renderClientError(w, http.StatusBadRequest, redirectURI, state, "invalid_target", "resource must be the canonical URL of a configured upstream",
+			"The client asked for access to something that is not one of tailgate's upstreams. Nothing was authorized.")
 		return
 	}
 
 	passkey, options, err := s.beginPasskey(identity)
 	if err != nil {
 		s.logger.Error("starting the passkey ceremony", "sub", identity.Subject, "err", err)
-		redirectError(w, r, redirectURI, state, "server_error", "tailgate could not start the passkey check")
+		s.renderClientError(w, http.StatusInternalServerError, redirectURI, state, "server_error", "tailgate could not start the passkey check",
+			"tailgate could not start the passkey check. Nothing was authorized.")
 		return
 	}
 
@@ -156,7 +164,8 @@ func (s *Server) serveConsent(w http.ResponseWriter, r *http.Request) {
 		replaceable: grantIDs(existing),
 	}, maxPendingPerSubject, func(other pendingAuthorization) bool { return other.subject == identity.Subject })
 	if !ok {
-		redirectError(w, r, redirectURI, state, "temporarily_unavailable", "too many authorization requests are waiting on a decision")
+		s.renderClientError(w, http.StatusServiceUnavailable, redirectURI, state, "temporarily_unavailable", "too many authorization requests are waiting on a decision",
+			"Too many authorization requests are waiting on a decision. Start the connection again from the client in a few minutes.")
 		return
 	}
 

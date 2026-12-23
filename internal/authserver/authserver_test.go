@@ -6,12 +6,14 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"html"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
 	"net/url"
 	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -329,6 +331,28 @@ func redirectQuery(t *testing.T, rec *httptest.ResponseRecorder, redirectURI str
 	return location.Query()
 }
 
+var backLink = regexp.MustCompile(`<p class="back"><a href="([^"]+)"`)
+
+// returnLink checks an error page links to redirectURI and returns the
+// link's query.
+func returnLink(t *testing.T, rec *httptest.ResponseRecorder, redirectURI string) url.Values {
+	t.Helper()
+	match := backLink.FindStringSubmatch(rec.Body.String())
+	if match == nil {
+		t.Fatalf("page carries no link back to the client:\n%s", rec.Body.String())
+	}
+	location, err := url.Parse(html.UnescapeString(match[1]))
+	if err != nil {
+		t.Fatalf("parse link %q: %v", match[1], err)
+	}
+	base := *location
+	base.RawQuery = ""
+	if base.String() != redirectURI {
+		t.Fatalf("link goes to %s, want %s", base.String(), redirectURI)
+	}
+	return location.Query()
+}
+
 func oauthError(t *testing.T, rec *httptest.ResponseRecorder) string {
 	t.Helper()
 	var body struct {
@@ -572,7 +596,11 @@ func TestAuthorizeRefusalsBeforeRedirect(t *testing.T) {
 	}
 }
 
-func TestAuthorizeRefusalsThroughRedirect(t *testing.T) {
+// A request that fails after its redirect URI validates, and before anyone
+// has seen a consent page, is answered with a page that links to the client
+// with the error. Redirecting there would send whoever opened the link to a
+// URI of the client's choosing with no one having agreed to anything.
+func TestAuthorizeRefusalsBeforeConsentLinkToTheClient(t *testing.T) {
 	for _, tc := range []struct {
 		name string
 		edit func(q url.Values)
@@ -624,10 +652,16 @@ func TestAuthorizeRefusalsThroughRedirect(t *testing.T) {
 			query := f.authorizeQuery()
 			tc.edit(query)
 			rec := f.get(AuthorizePath, query, true)
-			if rec.Code != http.StatusFound {
-				t.Fatalf("status = %d, want 302: %s", rec.Code, rec.Body.String())
+			if rec.Code != http.StatusBadRequest {
+				t.Fatalf("status = %d, want 400: %s", rec.Code, rec.Body.String())
 			}
-			location := redirectQuery(t, rec, callback)
+			if got := rec.Header().Get("Location"); got != "" {
+				t.Errorf("redirected to %q before anyone saw a consent page", got)
+			}
+			if requestField.MatchString(rec.Body.String()) {
+				t.Error("refusal page carries a request a person could approve")
+			}
+			location := returnLink(t, rec, callback)
 			if got := location.Get("error"); got != tc.want {
 				t.Errorf("error = %q, want %q (%s)", got, tc.want, location.Get("error_description"))
 			}
@@ -635,7 +669,54 @@ func TestAuthorizeRefusalsThroughRedirect(t *testing.T) {
 				t.Errorf("state = %q, want xyz", got)
 			}
 			if location.Get("code") != "" {
-				t.Error("an error redirect carries a code")
+				t.Error("an error link carries a code")
+			}
+		})
+	}
+}
+
+// A pending table full of other people's requests is reported the same way:
+// on a page, with the redirect left to the person.
+func TestAuthorizeRefusesWhenThePendingTableIsFull(t *testing.T) {
+	f := newFixture(t)
+	for i := range maxPending {
+		f.server.pending.put(pendingAuthorization{subject: "other-" + strconv.Itoa(i)})
+	}
+	rec := f.get(AuthorizePath, f.authorizeQuery(), true)
+	if rec.Code != http.StatusServiceUnavailable {
+		t.Fatalf("status = %d, want 503: %s", rec.Code, rec.Body.String())
+	}
+	if got := rec.Header().Get("Location"); got != "" {
+		t.Errorf("redirected to %q before anyone saw a consent page", got)
+	}
+	if got := returnLink(t, rec, callback).Get("error"); got != "temporarily_unavailable" {
+		t.Errorf("error = %q, want temporarily_unavailable", got)
+	}
+}
+
+func TestErrorLink(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		redirectURI string
+		want        string
+		to          string
+	}{
+		{name: "https", redirectURI: callback, want: callback + "?error=invalid_request&state=xyz", to: "client.example.com"},
+		{name: "registered query is kept", redirectURI: callback + "?app=1", want: callback + "?app=1&error=invalid_request&state=xyz", to: "client.example.com"},
+		{name: "loopback", redirectURI: "http://127.0.0.1:5000/cb", want: "http://127.0.0.1:5000/cb?error=invalid_request&state=xyz", to: "127.0.0.1:5000"},
+		{name: "custom app scheme", redirectURI: "com.example.app:/callback", want: "com.example.app:/callback?error=invalid_request&state=xyz", to: "the client"},
+		{name: "javascript", redirectURI: "javascript:alert(1)//"},
+		{name: "javascript in another case", redirectURI: "JavaScript:alert(1)//"},
+		{name: "data", redirectURI: "data:text/html,<script>alert(1)</script>"},
+		{name: "vbscript", redirectURI: "vbscript:msgbox(1)"},
+		{name: "file", redirectURI: "file:///etc/passwd"},
+		{name: "relative", redirectURI: "/callback"},
+		{name: "unparseable", redirectURI: "https://client.example.com/%zz"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			link, to, ok := errorLink(tc.redirectURI, "xyz", "invalid_request", "")
+			if string(link) != tc.want || to != tc.to || ok != (tc.want != "") {
+				t.Errorf("errorLink(%q) = %q, %q, %v, want %q, %q", tc.redirectURI, link, to, ok, tc.want, tc.to)
 			}
 		})
 	}
