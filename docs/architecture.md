@@ -57,7 +57,7 @@ Dispatch clones the request with the identity in its context, strips credentials
 |---|---|---|---|
 | Access tokens | 1 hour | 16,384 | Evicts the least recently used |
 | Refresh tokens | 30 days, renewed on each rotation up to 90 days from the code's redemption | 16,384 | Evicts the least recently used |
-| Rotated refresh tokens | Until each would have expired | 65,536 | Refuses new entries |
+| Rotated refresh tokens | Until each would have expired | 65,536, and 1,024 per grant | Refuses new entries |
 | Revoked grants | Until their last token could have been issued | 4,096 | Refuses new entries |
 
 ### Persistence
