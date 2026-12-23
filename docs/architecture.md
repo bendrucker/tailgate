@@ -143,7 +143,7 @@ A notification is the one caller message that reaches the child unmodified. tail
 
 ### Stateless Children
 
-The first request spawns the child while concurrent arrivals wait on the same ready signal. A `server/discover` probe settles the child's era:
+The first request starts the child and every concurrent arrival waits on the same ready signal. The start runs on no request's context, so a caller that hangs up during it fails only itself. A `server/discover` probe settles the child's era:
 
 | Probe result | Meaning |
 |---|---|
