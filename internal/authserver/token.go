@@ -156,7 +156,7 @@ func (s *Server) refresh(w http.ResponseWriter, form url.Values, clientID string
 		return
 	}
 	if redemption.Untracked {
-		s.logger.Warn("consumed refresh token table is full, so a reuse of this token cannot revoke its grant", "client_id", logValue(clientID))
+		s.logger.Warn("consumed refresh token record has no room for this grant, so a reuse of this token cannot revoke it", "client_id", logValue(clientID))
 	}
 	grant := redemption.Grant
 

@@ -27,6 +27,9 @@ type exchange struct {
 	// release ends the session hold the session step took, and is nil when it
 	// took none.
 	release func()
+	// releaseGrant ends the hold the authenticate step took on the caller's
+	// grant, and is nil until a token verifies.
+	releaseGrant func()
 }
 
 // upstreamName is the name to record about the request, empty until routing
@@ -44,6 +47,15 @@ func (ex *exchange) upstreamName() string {
 func (ex *exchange) releaseSession() {
 	if ex.release != nil {
 		ex.release()
+	}
+}
+
+// releaseGrantHold tells the verifier the request is over, whether it
+// dispatched, was refused by a later step, or panicked. A hold left behind
+// stays registered against its grant for the life of the process.
+func (ex *exchange) releaseGrantHold() {
+	if ex.releaseGrant != nil {
+		ex.releaseGrant()
 	}
 }
 
@@ -91,6 +103,7 @@ func newPipeline(rt *Router) []step {
 
 // serveUpstream runs the pipeline and dispatches whatever survives it.
 func (rt *Router) serveUpstream(ex *exchange) {
+	defer ex.releaseGrantHold()
 	defer ex.releaseSession()
 
 	for _, s := range rt.pipeline {
