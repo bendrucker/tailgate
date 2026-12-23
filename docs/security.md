@@ -28,7 +28,7 @@ Every check fails closed. On an MCP path:
 | [Session Binding](#session-binding) | Another identity's session | `404` |
 | [Auth Before Spawn](#auth-before-spawn) | A caller at its child cap | `429` |
 | [Resource Limits](#resource-limits) | A body over the size cap | `413` |
-| [Header and Body Agreement](#header-and-body-agreement) | Disagreeing or repeated headers | `400` |
+| [Header and Body Agreement](#header-and-body-agreement) | Disagreeing or repeated headers, or a body that reads two ways | `400` |
 
 ### Fail Closed
 
@@ -133,7 +133,7 @@ This is a uid boundary, not a sandbox. The child shares tailgate's network, file
 
 ### Header and Body Agreement
 
-Where the `2026-07-28` revision mirrors body fields into headers, a request whose pair disagree gets the `400` and JSON-RPC code the spec assigns: routing on a header while the upstream executes the body turns one request into two. The revision header, `Authorization`, and each mirrored header may appear at most once, since a downstream reading another copy is request smuggling.
+Where the `2026-07-28` revision mirrors body fields into headers, a request whose pair disagree gets the `400` and JSON-RPC code the spec assigns: routing on a header while the upstream executes the body turns one request into two. The revision header, `Authorization`, and each mirrored header may appear at most once, since a downstream reading another copy is request smuggling. The body is held to one reading for the same reason, since tailgate forwards the bytes it compared: in the message, `params`, and `params._meta`, a repeated member name, a name differing only in case from one tailgate reads, or an ill-formed string in a compared value is refused, and so is a `null` id, which would otherwise pass as a notification that owes no headers. The stdio transport reads every message through the same reader. A `Connection` header naming a header these checks read is refused, since a proxy deletes what it lists before forwarding.
 
 ### JSON-RPC Refusals
 

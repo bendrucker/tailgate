@@ -3,10 +3,10 @@ package protocol
 import (
 	"bytes"
 	"encoding/base64"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
+	"net/textproto"
 	"strings"
 )
 
@@ -59,6 +59,38 @@ func mismatch(header, format string, args ...any) *HeaderError {
 	return &HeaderError{Header: header, Detail: fmt.Sprintf(format, args...)}
 }
 
+// paramHeaderPrefix begins every header a server asks clients to mirror a tool
+// argument into.
+const paramHeaderPrefix = "Mcp-Param-"
+
+// DroppedByConnection reports the first header the request's Connection field
+// names that the checks on an MCP request read, or "" when it names none. Every
+// Mcp-Param-* header is reported as the prefix, so the answer never carries
+// caller-chosen text.
+//
+// A field listed in Connection is hop-by-hop, so an HTTP intermediary removes
+// it before forwarding, as RFC 9110 section 7.6.1 has it do. Naming Mcp-Method
+// there would have tailgate compare the header against the body and then relay
+// the body without it, which makes every check on that header a check on
+// something the upstream never sees. No client has a reason to list one of
+// these, so the request is refused rather than forwarded in either shape.
+func DroppedByConnection(header http.Header) string {
+	for _, field := range header.Values("Connection") {
+		for token := range strings.SplitSeq(field, ",") {
+			token = textproto.TrimString(token)
+			for _, name := range []string{VersionHeader, MethodHeader, NameHeader, SessionHeader, "Origin"} {
+				if strings.EqualFold(token, name) {
+					return name
+				}
+			}
+			if len(token) >= len(paramHeaderPrefix) && strings.EqualFold(token[:len(paramHeaderPrefix)], paramHeaderPrefix) {
+				return paramHeaderPrefix + "*"
+			}
+		}
+	}
+	return ""
+}
+
 // The sentinel wrapping a header value that could not be sent as plain ASCII.
 const (
 	base64Prefix = "=?base64?"
@@ -93,9 +125,21 @@ var namedMethods = map[string]string{
 // body must be the complete request body. Callers that have not buffered it
 // cannot run this check, and must not claim to have run it.
 func ValidateMirrored(header http.Header, body []byte) error {
-	msg, err := parseEnvelope(body)
+	// A body that is not a JSON-RPC message fails the check rather than
+	// skipping it: nothing downstream can be validated against it, and
+	// forwarding it unchecked is the case the mirroring rules exist to prevent.
+	// The same holds for one that reads two ways, since the comparison below
+	// would vouch for whichever reading tailgate happened to take.
+	msg, err := ReadEnvelope(body)
 	if err != nil {
-		return err
+		return mismatch("", "body is not an unambiguous JSON-RPC message: %v", err)
+	}
+	if bytes.Equal(msg.ID, []byte("null")) {
+		// JSON-RPC makes a message a notification by the absence of the id
+		// member, so a null id is not one, and MCP does not allow it on a
+		// request. Reading it as a notification would excuse from every
+		// mirrored header a message the upstream may execute as a request.
+		return mismatch("", "body id is null")
 	}
 
 	method, err := singleHeader(header, MethodHeader)
@@ -103,31 +147,31 @@ func ValidateMirrored(header http.Header, body []byte) error {
 		return err
 	}
 	switch {
-	case msg.method == "":
+	case msg.Method == "":
 		// A body carrying an id and no method is neither request nor
 		// notification. Passing it on would hand the upstream a message no
 		// mirrored header describes, which downstream reads as one the
 		// intermediary vouched for.
 		return mismatch(MethodHeader, "body carries no method")
-	case method == "" && !msg.isRequest:
+	case method == "" && msg.ID == nil:
 		// The revision requires the mirrored headers and the per-request
 		// _meta on requests. It states neither for notifications, so an
 		// unmirrored one is left alone rather than refused, and the version
 		// check below does not apply to it either.
 		return nil
-	case method != msg.method:
-		return mismatch(MethodHeader, "header is %q, body method is %q", method, msg.method)
+	case method != msg.Method:
+		return mismatch(MethodHeader, "header is %q, body method is %q", method, msg.Method)
 	}
 
 	version, err := singleHeader(header, VersionHeader)
 	if err != nil {
 		return err
 	}
-	if versionsComparable(version, msg.protocolVersion) && msg.protocolVersion != version {
-		return mismatch(VersionHeader, "header is %q, body _meta declares %q", version, msg.protocolVersion)
+	if versionsComparable(version, msg.ProtocolVersion) && msg.ProtocolVersion != version {
+		return mismatch(VersionHeader, "header is %q, body _meta declares %q", version, msg.ProtocolVersion)
 	}
 
-	field, named := namedMethods[msg.method]
+	field, named := namedMethods[msg.Method]
 	if !named {
 		return nil
 	}
@@ -135,7 +179,11 @@ func ValidateMirrored(header http.Header, body []byte) error {
 	if err != nil {
 		return err
 	}
-	if expected := msg.params[field]; name != expected {
+	expected := msg.Name
+	if field == "uri" {
+		expected = msg.URI
+	}
+	if name != expected {
 		return mismatch(NameHeader, "header is %q, body params.%s is %q", name, field, expected)
 	}
 	return nil
@@ -159,63 +207,6 @@ func versionsComparable(header, body string) bool {
 	}
 	declared, err := Parse(header)
 	return err != nil || declared.MirrorsHeaders()
-}
-
-// envelope is the part of a JSON-RPC message the mirrored headers restate.
-type envelope struct {
-	method          string
-	protocolVersion string
-	// params holds only the string-valued members the headers can mirror.
-	params    map[string]string
-	isRequest bool
-}
-
-// parseEnvelope reads the mirrored fields out of a request body. A body that
-// is not a JSON-RPC message fails the check rather than skipping it: nothing
-// downstream can be validated against it, and forwarding it unchecked is the
-// case the mirroring rules exist to prevent.
-func parseEnvelope(body []byte) (envelope, error) {
-	var raw struct {
-		ID     json.RawMessage `json:"id"`
-		Method string          `json:"method"`
-		Params json.RawMessage `json:"params"`
-	}
-	if err := json.Unmarshal(body, &raw); err != nil {
-		return envelope{}, mismatch("", "body is not a JSON-RPC message: %v", err)
-	}
-
-	msg := envelope{
-		method:    raw.Method,
-		params:    map[string]string{},
-		isRequest: hasID(raw.ID),
-	}
-
-	// JSON-RPC permits array params, and a method with no arguments may omit
-	// them, so anything but an object simply mirrors nothing.
-	if len(raw.Params) == 0 || !bytes.HasPrefix(bytes.TrimLeft(raw.Params, " \t\r\n"), []byte("{")) {
-		return msg, nil
-	}
-	var params struct {
-		Name string `json:"name"`
-		URI  string `json:"uri"`
-		Meta struct {
-			ProtocolVersion string `json:"io.modelcontextprotocol/protocolVersion"`
-		} `json:"_meta"`
-	}
-	if err := json.Unmarshal(raw.Params, &params); err != nil {
-		return envelope{}, mismatch("", "request params are malformed: %v", err)
-	}
-	msg.params["name"] = params.Name
-	msg.params["uri"] = params.URI
-	msg.protocolVersion = params.Meta.ProtocolVersion
-	return msg, nil
-}
-
-// hasID reports whether the message expects a response. A null id is not an
-// identifier, so a message carrying one is not a request.
-func hasID(raw json.RawMessage) bool {
-	trimmed := bytes.TrimSpace(raw)
-	return len(trimmed) > 0 && !bytes.Equal(trimmed, []byte("null"))
 }
 
 // singleHeader reads a header that may appear at most once. A repeated header
