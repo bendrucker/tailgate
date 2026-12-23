@@ -80,6 +80,12 @@ func (a *Authorizer) Authorize(id Identity, upstream string) Decision {
 // id. Conditions are conjunctive, and a match stating none never applies: an
 // unconditional rule would allow every identity that ever authenticates.
 func matchesIdentity(match config.Match, id Identity) bool {
+	// Claims fit every tailnet member who uses the same client or upstream, so
+	// a condition naming no person matches nobody. Config load refuses one;
+	// this holds if a rule reaches here some other way.
+	if match.Subject == "" && match.Email == "" {
+		return false
+	}
 	conditions := 0
 	if match.Subject != "" {
 		if match.Subject != id.Subject {

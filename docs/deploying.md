@@ -298,8 +298,6 @@ There is no registration or client secret: a client identifies itself with a [Cl
 
 A condition with neither `sub` nor `email` refuses the config, since its claims alone would fit every tailnet member. So does any other claim, or an empty value. Nothing allows everyone on the tailnet at once: list each person.
 
-Name `sub` or `email` in every rule, and use the claims only to narrow it. A rule made of `claim.aud` alone matches everyone who can reach the consent page, and one made of `claim.client_id` alone matches everyone who uses that client. `claim.name` identifies nobody: a display name is not unique, and a person can usually edit their own.
-
 ## Getting a Token
 
 ```mermaid
