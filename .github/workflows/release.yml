@@ -87,9 +87,10 @@ jobs:
           P12_BASE64: ${{ secrets.SIGNING_P12_BASE64 }}
           P12_PASSWORD: ${{ secrets.SIGNING_P12_PASSWORD }}
           CERT_SHA1: ${{ vars.SIGNING_CERT_SHA1 }}
+          TEAM_ID: ${{ vars.SIGNING_TEAM_ID }}
         run: |
-          if [ -z "$P12_BASE64" ] || [ -z "$P12_PASSWORD" ] || [ -z "$CERT_SHA1" ]; then
-            echo "::error::the release environment needs SIGNING_P12_BASE64, SIGNING_P12_PASSWORD, and SIGNING_CERT_SHA1"
+          if [ -z "$P12_BASE64" ] || [ -z "$P12_PASSWORD" ] || [ -z "$CERT_SHA1" ] || [ -z "$TEAM_ID" ]; then
+            echo "::error::the release environment needs SIGNING_P12_BASE64, SIGNING_P12_PASSWORD, SIGNING_CERT_SHA1, and SIGNING_TEAM_ID"
             exit 1
           fi
           keychain="$RUNNER_TEMP/signing.keychain-db"
@@ -105,10 +106,9 @@ jobs:
           security import "$RUNNER_TEMP/signing.p12" -k "$keychain" -P "$P12_PASSWORD" -f pkcs12 -T /usr/bin/codesign
           rm -f "$RUNNER_TEMP/signing.p12"
           security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$keychain_password" "$keychain" > /dev/null
-          imported="$(security find-certificate -c "tailgate Code Signing" -Z "$keychain" | awk '/SHA-1/ { print tolower($3) }')"
           expected="$(printf '%s' "$CERT_SHA1" | tr 'A-F' 'a-f')"
-          if [ "$imported" != "$expected" ]; then
-            echo "::error::imported certificate $imported does not match SIGNING_CERT_SHA1 $expected"
+          if ! security find-certificate -a -c "Developer ID Application" -Z "$keychain" | awk '/SHA-1/ { print tolower($3) }' | grep -qx "$expected"; then
+            echo "::error::no imported Developer ID Application certificate matches SIGNING_CERT_SHA1 $expected"
             exit 1
           fi
           echo "KEYCHAIN=$keychain" >> "$GITHUB_ENV"
@@ -122,9 +122,13 @@ jobs:
       - name: sign
         env:
           CERT_SHA1: ${{ vars.SIGNING_CERT_SHA1 }}
+          TEAM_ID: ${{ vars.SIGNING_TEAM_ID }}
         run: |
           sha1="$(printf '%s' "$CERT_SHA1" | tr 'A-F' 'a-f')"
-          requirement="designated => identifier \"$IDENTIFIER\" and certificate leaf = H\"$sha1\""
+          # Naming the team, not the certificate, keeps the requirement and the
+          # keychain item's teamid partition the same when the certificate is
+          # renewed. The quotes are part of it: a team ID can start with a digit.
+          requirement="designated => anchor apple generic and identifier \"$IDENTIFIER\" and certificate leaf[subject.OU] = \"$TEAM_ID\""
           # --timestamp asks Apple's timestamp service to countersign, so the
           # signature carries a signing time the key's holder cannot choose.
           codesign --force --sign "$sha1" --keychain "$KEYCHAIN" \
@@ -138,6 +142,7 @@ jobs:
           fi
           codesign -dvv "$ASSET" 2>&1 | grep -q 'flags=0x10000(runtime)'
           codesign -dvv "$ASSET" 2>&1 | grep -q '^Timestamp='
+          codesign -dvv "$ASSET" 2>&1 | grep -qx "TeamIdentifier=$TEAM_ID"
       - name: delete the signing keychain
         if: always()
         run: |

@@ -4,10 +4,10 @@
 // An item is created in the default keychain, the login keychain for a
 // LaunchAgent and the System keychain for a LaunchDaemon, with an access
 // control list trusting the calling binary alone, by its code signature's
-// designated requirement. A release signed with tailgate's certificate keeps
-// access across releases. An ad hoc signed build, such as one from go
-// install, is trusted by its cdhash, so the next build is a different
-// application to the keychain. Every call disables user interaction. An
+// designated requirement. macOS also binds the item to a partition: the
+// signer's team for a Developer ID signature, which every release shares, and
+// otherwise the build's own cdhash, which the next build, however it is
+// signed, fails. Every call disables user interaction. An
 // untrusted binary gets an error instead of a prompt that would block a
 // launchd job.
 package keychain

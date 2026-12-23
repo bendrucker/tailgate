@@ -21,11 +21,11 @@ gh attestation verify "$(mise which tailgate)" \
 
 `--signer-workflow` checks the workflow file's path. The file that ran is the copy in the tagged commit, so `--source-ref` is what ties the binary to a tag whose source you can read. A tag can be moved. `--source-digest <commit SHA>` names the commit itself.
 
-The designated requirement, which keychain ACLs and socket servers check, names the certificate, so every release signed with it passes:
+Releases are signed with a Developer ID Application certificate. The designated requirement, which keychain ACLs and socket servers check, names the team rather than the certificate, so every release passes, across certificate renewals too:
 
 ```sh
 codesign -d -r - "$(mise which tailgate)"
-# identifier "dev.bendrucker.tailgate" and certificate leaf = H"<SHA-1>"
+# anchor apple generic and identifier "dev.bendrucker.tailgate" and certificate leaf[subject.OU] = "<TEAM_ID>"
 ```
 
 `go install github.com/bendrucker/tailgate@latest` builds from source, but with only an ad-hoc signature, which fails that requirement.
@@ -41,13 +41,13 @@ With `state_dir` set, tailgate creates a generic password in the default keychai
 | Label | `tailgate token key` |
 | Keychain | login keychain under a LaunchAgent (must be unlocked), System keychain under a root LaunchDaemon |
 
-Its access list trusts tailgate's designated requirement, so later releases read it without a prompt and other processes, `security find-generic-password` included, are refused. tailgate never prompts: if it can't read the item, it logs an error and keeps grants in memory for that run.
+Its access list trusts tailgate's designated requirement, and macOS binds it to the `teamid:` partition of the signing team, so later releases read it without a prompt and other processes, `security find-generic-password` included, are refused. A build without a team, ad hoc or self-signed, is bound to its own cdhash instead, and no other build can read the item. tailgate never prompts: if it can't read the item, it logs an error and keeps grants in memory for that run.
 
 Deleting the item ends every persisted grant, because `tokens.json` no longer verifies and is moved aside. Deleting `tokens.json` alone does the same and keeps the key.
 
 ### Gatekeeper
 
-The release binary is self-signed and not notarized. Installed by mise it runs as is, since Gatekeeper assesses only binaries marked `com.apple.quarantine` and mise doesn't set it. A browser download is quarantined and refused. Verify the attestation, then clear the attribute:
+The release binary is not notarized. Installed by mise it runs as is, since Gatekeeper assesses only binaries marked `com.apple.quarantine` and mise doesn't set it. A browser download is quarantined and refused. Verify the attestation, then clear the attribute:
 
 ```sh
 xattr -d com.apple.quarantine tailgate-darwin-arm64
@@ -69,33 +69,25 @@ The signing key lives only in the `release` environment's secrets. Setup is one-
 
    The restriction is on the ref's name alone. Any workflow run on a `v*` tag passes it, and the workflow that runs is the copy in the tagged commit, so whoever can push a `v*` tag can read the secrets. The [repository settings](#release-repository-settings) decide who that is.
 
-2. Generate the certificate and upload it without printing any secret. This needs Homebrew's OpenSSL, since `security import` accepts only legacy PKCS#12 encryption and the system LibreSSL lacks `-legacy`.
+2. Create a Developer ID Application certificate in the Apple Developer account, from Xcode or the Certificates page, and export it from Keychain Access with its private key as a `.p12` protected by a generated password. Upload it without printing any secret:
 
    ```sh
-   openssl=/opt/homebrew/bin/openssl
    umask 077
-   dir="$(mktemp -d)"
-   "$openssl" req -x509 -newkey rsa:3072 -noenc -days 3650 \
-     -keyout "$dir/key.pem" -out "$dir/cert.pem" \
-     -subj '/CN=tailgate Code Signing' \
-     -addext 'basicConstraints=critical,CA:FALSE' \
-     -addext 'keyUsage=critical,digitalSignature' \
-     -addext 'extendedKeyUsage=critical,codeSigning'
-   "$openssl" rand -base64 32 > "$dir/password"
-   "$openssl" pkcs12 -export -legacy -name 'tailgate Code Signing' \
-     -inkey "$dir/key.pem" -in "$dir/cert.pem" \
-     -passout "file:$dir/password" -out "$dir/signing.p12"
-   base64 -i "$dir/signing.p12" | gh secret set SIGNING_P12_BASE64 --env release --repo bendrucker/tailgate
-   gh secret set SIGNING_P12_PASSWORD --env release --repo bendrucker/tailgate < "$dir/password"
-   "$openssl" x509 -in "$dir/cert.pem" -noout -fingerprint -sha1 \
+   p12=~/Downloads/developer-id.p12
+   password=~/Downloads/developer-id.password
+   base64 -i "$p12" | gh secret set SIGNING_P12_BASE64 --env release --repo bendrucker/tailgate
+   gh secret set SIGNING_P12_PASSWORD --env release --repo bendrucker/tailgate < "$password"
+   /usr/bin/openssl pkcs12 -in "$p12" -passin "file:$password" -nokeys -clcerts \
+     | /usr/bin/openssl x509 -noout -fingerprint -sha1 \
      | cut -d= -f2 | tr -d : | tr 'A-F' 'a-f' \
      | gh variable set SIGNING_CERT_SHA1 --env release --repo bendrucker/tailgate
-   rm -rf "$dir"
+   gh variable set SIGNING_TEAM_ID --env release --repo bendrucker/tailgate --body <TEAM_ID>
+   rm -f "$p12" "$password"
    ```
 
-3. Run the release workflow on a tag. It refuses a p12 that doesn't match the public `SIGNING_CERT_SHA1`, then checks the signed binary's designated requirement names it.
+3. Run the release workflow on a tag. It refuses a p12 that doesn't hold the public `SIGNING_CERT_SHA1`, then checks that the signed binary's designated requirement and `TeamIdentifier` name `SIGNING_TEAM_ID`.
 
-Replacing the certificate changes the designated requirement, and every keychain ACL that trusted the old one stops trusting new releases. The token key then falls back to in-memory grants until the old item is deleted, after which every client consents again.
+Renewing the certificate under the same team leaves the requirement and the partition unchanged. A keychain item created by a build from another team, or with none, stays unreadable to releases: delete it, after which every client consents again.
 
 ### Release Repository Settings
 
@@ -111,16 +103,16 @@ The workflow adds two checks of its own. It fails a tag whose commit is not on `
 
 ### If the Signing Key Is Compromised
 
-The certificate is self-signed, so nothing revokes it. Whoever holds the key can sign a binary that satisfies the designated requirement for as long as anything trusts that requirement. Such a binary reads the [token key](#the-token-key) when run as tailgate's user and passes a Unix-socket server's peer check.
+Whoever holds the key can sign a binary that satisfies the designated requirement. Such a binary reads the [token key](#the-token-key) when run as tailgate's user and passes a Unix-socket server's peer check. Apple can revoke the certificate, but the requirement names the team, so it accepts the old certificate for as long as a check doesn't ask Apple about revocation. Refusing that certificate by its hash works without asking.
 
 The maintainer:
 
 1. Deletes `SIGNING_P12_BASE64` and `SIGNING_P12_PASSWORD` from the `release` environment.
 2. Finds how the key left: the environment's deployment history lists every run that could read it.
-3. Generates a new certificate as in [Release Signing Setup](#release-signing-setup) and publishes a release signed with it.
+3. Revokes the certificate with Apple, creates a new one as in [Release Signing Setup](#release-signing-setup), and publishes a release signed with it.
 4. Publishes a security advisory naming both SHA-1 fingerprints and the last release known to be genuine.
 
-An operator stops trusting the old requirement everywhere it is written down:
+An operator stops trusting the old certificate:
 
 1. Install the release signed with the new certificate, verifying its attestation with `--source-ref`.
 2. Delete the token key's keychain item. The new binary creates its own, and every client consents again and every passkey re-enrolls.
@@ -130,7 +122,7 @@ An operator stops trusting the old requirement everywhere it is written down:
    ```
 
    Under a root LaunchDaemon, run it with `sudo` and append `/Library/Keychains/System.keychain`.
-3. Replace the requirement in every [Unix-socket server](#unix-socket-upstreams) that checks tailgate's signature.
+3. Add `and ! certificate leaf = H"<old SHA-1>"` to the requirement in every [Unix-socket server](#unix-socket-upstreams) that checks tailgate's signature.
 4. If a binary you can't attest ran on the host, treat the host as compromised: [rotate the node key](#node-key-rotation) and every credential in the config.
 
 ## Configuration
@@ -153,7 +145,8 @@ tailgate reads a [HuJSON](https://github.com/tailscale/hujson) file, the same fo
     { "name": "github", "transport": "http", "url": "http://127.0.0.1:9000/mcp" },
     {
       // The server checks each connection's peer against tailgate's designated
-      // requirement: identifier "dev.bendrucker.tailgate" and certificate leaf = H"<SHA-1>"
+      // requirement: anchor apple generic and identifier "dev.bendrucker.tailgate" and
+      // certificate leaf[subject.OU] = "<TEAM_ID>"
       "name": "sqlite",
       "transport": "http",
       "url": "http://sqlite/mcp",
@@ -199,7 +192,7 @@ tailgate does not authenticate the listener. Put the socket in a `0700` director
 The server can authenticate tailgate: on macOS, `getsockopt` with `LOCAL_PEERTOKEN` returns the connecting process's audit token, and `SecCodeCreateWithAuditToken` with `SecCodeCheckValidity` checks it against tailgate's designated requirement:
 
 ```text
-identifier "dev.bendrucker.tailgate" and certificate leaf = H"<SHA-1>"
+anchor apple generic and identifier "dev.bendrucker.tailgate" and certificate leaf[subject.OU] = "<TEAM_ID>"
 ```
 
 Get the filled-in requirement from [`codesign -d -r -`](#installing). Any release passes wherever it is installed, and a `go install` build fails. Record the requirement in a comment beside the upstream in the config.
