@@ -4,7 +4,7 @@
 
 <p align="center">
   <a href="docs/architecture.md">
-    <img src="docs/images/overview.svg" width="640" alt="Claude, on a phone or the web, calls tools through Tailscale Funnel. The calls reach tailgate, which runs on your machine as a node on your tailnet, requires OAuth, and passes them to your MCP servers, such as files, sqlite, and github. You approve Claude from a browser on the same tailnet.">
+    <img src="docs/images/overview.svg" width="640" alt="Claude, on a phone or the web, calls tools through Tailscale Funnel. The calls reach tailgate, which runs on your machine as a node on your tailnet, requires OAuth, and passes them to your MCP servers, such as files and sqlite. You approve Claude from a browser on the same tailnet.">
   </a>
 </p>
 
@@ -59,11 +59,13 @@ Save this as `tailgate.hujson`, with your own tailnet, email, and servers:
       "args": ["-y", "@modelcontextprotocol/server-filesystem@2.5.0", "/Users/you/notes"],
     },
     // This one is already running on port 9000.
-    { "name": "github", "transport": "http", "url": "http://127.0.0.1:9000/mcp" },
+    { "name": "sqlite", "transport": "http", "url": "http://127.0.0.1:9000/mcp" },
+    // ...
   ],
   "policy": [
     { "upstream": "files", "allow": [{ "email": "you@example.com" }] },
-    { "upstream": "github", "allow": [{ "email": "you@example.com" }] },
+    { "upstream": "sqlite", "allow": [{ "email": "you@example.com" }] },
+    // ...
   ],
 }
 ```
@@ -90,7 +92,7 @@ To keep it running, see [Running as a Service](docs/deploying.md#running-as-a-se
 In Claude, go to **Customize > Connectors**, click **Add custom connector**, and paste the server's URL:
 
 ```text
-https://tailgate.example.ts.net/mcp/github
+https://tailgate.example.ts.net/mcp/files
 ```
 
 When you connect it, Claude opens Tailgate's approval page. Your phone works for this too, as long as Tailscale is on. The first approval creates your passkey. Save it somewhere that syncs, like iCloud Keychain or 1Password, so you can approve from your other devices.
@@ -99,7 +101,7 @@ When you connect it, Claude opens Tailgate's approval page. Your phone works for
   <img src="docs/images/consent-enroll.png" width="380" alt="Tailgate's approval page the first time. It names the client, the host that published its metadata document, and the server it wants, and says approving creates a passkey.">
 </p>
 
-Repeat with `/mcp/files` for the next server. `https://tailgate.example.ts.net/grants` lists what you've approved, with a button to revoke each one.
+Repeat with `/mcp/sqlite` for the next server. `https://tailgate.example.ts.net/grants` lists what you've approved, with a button to revoke each one.
 
 ## Documentation
 

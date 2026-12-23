@@ -2,7 +2,7 @@
      width="640" height="288" viewBox="0 0 640 288"
      font-family="system-ui, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="16">
   <title id="overview-title">What tailgate does</title>
-  <desc id="overview-desc">Claude, on a phone or the web, calls tools over the public internet through Tailscale Funnel. The calls reach tailgate, which runs on your machine as a node on your tailnet, requires OAuth, and passes them to your MCP servers, such as files, sqlite, and github. You approve Claude from a browser on the same tailnet.</desc>
+  <desc id="overview-desc">Claude, on a phone or the web, calls tools over the public internet through Tailscale Funnel. The calls reach tailgate, which runs on your machine as a node on your tailnet, requires OAuth, and passes them to your MCP servers, such as files and sqlite. You approve Claude from a browser on the same tailnet.</desc>
 
   <style>
     .bg { fill: #ffffff; stroke: #d1d9e0; }
@@ -61,7 +61,7 @@
   <rect class="box" x="488" y="132" width="124" height="48" rx="6"/>
   <text class="strong" x="550" y="161" text-anchor="middle">sqlite</text>
   <rect class="box" x="488" y="214" width="124" height="48" rx="6"/>
-  <text class="strong" x="550" y="243" text-anchor="middle">github</text>
+  <text class="strong" x="550" y="243" text-anchor="middle">…</text>
 
   <!-- Edges -->
   <path class="edge" d="M136,120 H270" marker-end="url(#head)"/>
