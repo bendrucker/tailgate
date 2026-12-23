@@ -2,11 +2,13 @@ package stdiotransport
 
 import (
 	"bufio"
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
+	"net/http/httptest"
 	"slices"
 	"strings"
 	"sync"
@@ -198,6 +200,75 @@ func TestStatelessChildRecoversFromARemovedSession(t *testing.T) {
 	defer h.transport.mu.Unlock()
 	if entry := h.transport.stateless[identity.Subject]; entry == stale {
 		t.Error("the stale entry outlived the child it named")
+	}
+}
+
+// TestStatelessStartOutlivesTheCallerThatBeganIt covers the start attempt every
+// concurrent request from one caller shares. The first of them hangs up while
+// the child is still coming up, here behind the eviction of a session slow to
+// exit. Run on that request's context, the attempt would fail with its
+// cancellation and publish that to the others, who would answer a client still
+// waiting as though it were the one that left.
+func TestStatelessStartOutlivesTheCallerThatBeganIt(t *testing.T) {
+	h := newHarness(t, Options{MaxSessions: 1})
+	h.initialize(t, "alice")
+	evicted := h.children.next(t)
+	evicted.linger.Store(true)
+
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	abandoned := make(chan struct{})
+	go func() {
+		defer close(abandoned)
+		if response := h.do(t, call{subject: "alice", protocol: stateless, body: statelessBody(1, "tools/list", `{"echo":"first"}`), ctx: ctx}); response != nil {
+			response.Body.Close()
+		}
+	}()
+	waitFor(t, "the first request to begin the start", func() bool {
+		h.transport.mu.Lock()
+		defer h.transport.mu.Unlock()
+		return h.transport.stateless["alice"] != nil
+	})
+
+	waiting := make(chan *http.Response, 1)
+	go func() {
+		waiting <- h.do(t, call{subject: "alice", protocol: stateless, body: statelessBody(2, "tools/list", `{"echo":"second"}`)})
+	}()
+	// Nothing announces a request joining the wait, and the test holds either
+	// way: one that arrives after the hangup must be answered just the same.
+	time.Sleep(50 * time.Millisecond)
+
+	cancel()
+	awaitClose(t, abandoned, "the first request to be abandoned")
+	evicted.Kill()
+
+	var response *http.Response
+	select {
+	case response = <-waiting:
+	case <-time.After(testDeadline):
+		t.Fatal("the request that kept waiting was never answered")
+	}
+	defer response.Body.Close()
+	if response.StatusCode != http.StatusOK {
+		t.Fatalf("expected the request that kept waiting to be served, got %d", response.StatusCode)
+	}
+	result, _ := decodeMessage(t, response)["result"].(map[string]any)
+	if result["echo"] != "second" {
+		t.Errorf("expected the child's answer, got %v", result)
+	}
+}
+
+// TestAbandonedRequestIsStillAnswered covers the handler that has nothing to
+// say because its caller left. Returning without a status has net/http send an
+// empty 200, which is a success to anything still reading.
+func TestAbandonedRequestIsStillAnswered(t *testing.T) {
+	h := newHarness(t, Options{})
+	recorder := httptest.NewRecorder()
+
+	h.transport.writeError(recorder, fmt.Errorf("wait for the child: %w", context.Canceled))
+
+	if recorder.Code != http.StatusServiceUnavailable {
+		t.Errorf("expected 503, got %d", recorder.Code)
 	}
 }
 

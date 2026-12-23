@@ -832,7 +832,12 @@ func (t *Transport) writeError(w http.ResponseWriter, err error) {
 // cap refusal answers in JSON-RPC so a proxy relaying it can parse the body.
 func (t *Transport) writeErrorFor(w http.ResponseWriter, err error, id json.RawMessage) {
 	if errors.Is(err, context.Canceled) {
-		// The caller hung up. There is nobody to answer.
+		// The caller hung up, so nobody reads this. It is written all the same:
+		// a handler that returns having written nothing is answered for with an
+		// empty 200, and a cancellation that turned out not to be this caller's
+		// own would hand that to a client still waiting.
+		t.logger.Debug("stdio request abandoned by its caller")
+		http.Error(w, http.StatusText(http.StatusServiceUnavailable), http.StatusServiceUnavailable)
 		return
 	}
 	status := statusOf(err)
