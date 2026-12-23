@@ -66,9 +66,9 @@ Without `state_dir`, the tables live in memory and a restart sends every client 
 
 - The tables, with each token as its HMAC digest, and the enrolled passkeys' public records are written to `state_dir/tokens.json` after every issue and revocation, and read at startup.
 - A redemption is written with the pair its refresh issues, so a crash cannot record a client's only refresh token as spent.
-- A failed write removes the file, so it is current or absent. An unreadable file is renamed to `tokens.json.unreadable` and the tables start empty.
+- A failed write advances the item's generation past the file it leaves, or removes the file when the item cannot be updated, so the file is current, older than the item, or absent. An unreadable file is renamed to `tokens.json.unreadable` and the tables start empty.
 - A keychain item (service `dev.bendrucker.tailgate`, account the absolute `state_dir`) holds 32 random bytes, from which the digest and MAC keys derive, and an 8-byte generation. When it cannot be opened, the tables live in memory.
-- Each write stores the next generation in the file, renames it into place, then advances the item. At startup the file must verify and carry the item's generation, or the next one after a crash between rename and update. Anything else is renamed aside.
+- Each write stores the next generation in the file, renames it into place, then advances the item. At startup the file must verify and carry the item's generation, or the next one after a crash between rename and update. A verified file of an older generation gives up its passkeys and no tokens. Anything else is renamed aside.
 
 ## Authorization Server
 
