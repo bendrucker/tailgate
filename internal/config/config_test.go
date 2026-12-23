@@ -14,11 +14,12 @@ import (
 	"github.com/google/go-cmp/cmp"
 )
 
-// ownerOnlyCopy stages a config file at a mode Load accepts. The golden file
+// ownerOnlyCopy stages the golden config at a mode Load accepts. The original
 // lives in testdata, where a checkout gives it the world-readable mode Load
 // refuses.
-func ownerOnlyCopy(t *testing.T, source string) string {
+func ownerOnlyCopy(t *testing.T) string {
 	t.Helper()
+	const source = "testdata/tailgate.hujson"
 	raw, err := os.ReadFile(source)
 	if err != nil {
 		t.Fatalf("read %s: %v", source, err)
@@ -40,7 +41,7 @@ func mustParseURL(t *testing.T, raw string) *url.URL {
 }
 
 func TestLoad(t *testing.T) {
-	got, err := Load(ownerOnlyCopy(t, "testdata/tailgate.hujson"))
+	got, err := Load(ownerOnlyCopy(t))
 	if err != nil {
 		t.Fatalf("Load: %v", err)
 	}

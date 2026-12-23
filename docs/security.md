@@ -161,14 +161,14 @@ The OAuth endpoints answer in OAuth's grammar, since no client probes them for a
 | The first passkey is trusted on first use | One passkey per person; a synced one covers their devices. Replacing it means deleting `tokens.json` or the keychain item, ending every grant. |
 | A client is trusted at its own origin | Whoever controls the `client_id` origin controls where its codes go. That is the draft's model, and consent shows the host. |
 | Sessions do not survive a restart or reload | Bindings are in memory, so every session answers `404`, the signal to re-initialize. Only a caller whose token verifies can re-establish one. |
-| On-disk credentials rest on file permissions | The node key, TLS key, and config file are owner-only, checked at startup. A process at tailgate's uid is inside that boundary. `tsnet` cannot report state encryption on darwin, so there is none at rest there. |
+| On-disk credentials rest on file permissions | The node key, TLS key, and config file are owner-only and owned by tailgate's user or root, checked at startup, and the config file's directory is writable by no one else. A process at tailgate's uid is inside that boundary. `tsnet` cannot report state encryption on darwin, so there is none at rest there. |
 | Process-group cleanup is Unix-only | Elsewhere a stdio child's grandchildren can outlive its session. |
 
 ### Grants Persist Beside the Node Key
 
 With `state_dir` set and the keychain readable, grants and passkeys persist in `state_dir/tokens.json`:
 
-- Written at `0600`, and refused at startup if readable beyond its owner.
+- Written at `0600`, and refused at startup if readable beyond its owner or owned by anyone but tailgate's user or root.
 - Holds each token only as its HMAC digest, beside grant metadata and public passkey records, so reading it yields no bearer.
 - A keychain item, restricted by code signature to the binary that created it, holds the HMAC key and a generation counter.
 - A MAC over tables and generation rejects any record tailgate did not write. An older generation, such as a restored backup, is refused so it cannot revive a revoked grant.

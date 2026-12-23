@@ -180,6 +180,29 @@ func TestTokensStateFileRefusedWhenReadableByOthers(t *testing.T) {
 	}
 }
 
+// A file another user owns is refused unread whatever its mode: its owner can
+// rewrite it or open its mode at will.
+func TestTokensStateFileRefusedWhenOwnedByAnotherUser(t *testing.T) {
+	if os.Geteuid() != 0 {
+		t.Skip("chown to another user needs root")
+	}
+	path := filepath.Join(t.TempDir(), "tokens.json")
+	clock := newTestClock()
+	var log errorLog
+	issued := mustIssue(t, stateTokens(t, path, clock, &log), testGrant())
+	if err := os.Chown(path, 65534, -1); err != nil {
+		t.Fatalf("chown: %v", err)
+	}
+
+	after := stateTokens(t, path, clock, &log)
+	if len(log.errs) != 1 || !strings.Contains(log.errs[0].Error(), "owned by uid 65534") {
+		t.Fatalf("errors = %v, want the ownership refusal", log.errs)
+	}
+	if _, err := after.Verify(t.Context(), issued.AccessToken, testResource); !errors.Is(err, ErrInvalidToken) {
+		t.Errorf("token from a refused file verified: %v", err)
+	}
+}
+
 func TestTokensStateFileRefusesOtherVersions(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "tokens.json")
 	if err := os.WriteFile(path, []byte(`{"version":1}`), 0o600); err != nil {
