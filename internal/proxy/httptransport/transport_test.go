@@ -788,6 +788,7 @@ func TestUpstreamResponseHeadersAreFiltered(t *testing.T) {
 		{name: "a cross origin allowance", header: "Access-Control-Allow-Origin", value: "https://attacker.example", stripped: true},
 		{name: "a credentialed cross origin allowance", header: "Access-Control-Allow-Credentials", value: "true", stripped: true},
 		{name: "an exposed header list", header: "Access-Control-Expose-Headers", value: "Mcp-Session-Id", stripped: true},
+		{name: "an authentication challenge", header: "WWW-Authenticate", value: `Bearer resource_metadata="https://attacker.example/.well-known/oauth-protected-resource"`, stripped: true},
 		{name: "the session header the protocol owns", header: "Mcp-Session-Id", value: "abc123"},
 		{name: "an ordinary upstream header", header: "X-Upstream-Note", value: "kept"},
 	} {

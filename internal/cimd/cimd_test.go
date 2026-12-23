@@ -27,6 +27,9 @@ func TestParseClientID(t *testing.T) {
 		{name: "not a url", raw: "://"},
 		{name: "empty", raw: ""},
 		{name: "uppercase scheme", raw: "HTTPS://example.com/client"},
+		{name: "internationalized host in its xn-- form", raw: "https://xn--bcher-kva.example/client", valid: true},
+		{name: "percent-encoded host outside ASCII", raw: "https://b%C3%BCcher.example/client"},
+		{name: "literal host outside ASCII", raw: "https://bücher.example/client"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			parsed, err := ParseClientID(tc.raw)
@@ -93,6 +96,7 @@ func TestParseDocument(t *testing.T) {
 		{name: "empty redirect uris", body: `{"client_id":"https://claude.ai/oauth/client","redirect_uris":[]}`, reason: "redirect_uris is required"},
 		{name: "relative redirect uri", body: `{"client_id":"https://claude.ai/oauth/client","redirect_uris":["/callback"]}`, reason: "must be absolute"},
 		{name: "redirect uri with fragment", body: `{"client_id":"https://claude.ai/oauth/client","redirect_uris":["https://claude.ai/cb#x"]}`, reason: "fragment"},
+		{name: "redirect uri host outside ASCII", body: `{"client_id":"https://claude.ai/oauth/client","redirect_uris":["https://b%C3%BCcher.example/cb"]}`, reason: "ASCII"},
 		{name: "plain http redirect uri", body: `{"client_id":"https://claude.ai/oauth/client","redirect_uris":["http://claude.ai/cb"]}`, reason: "loopback"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
