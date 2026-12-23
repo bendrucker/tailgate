@@ -85,6 +85,7 @@ tailgate reads a [HuJSON](https://github.com/tailscale/hujson) file, the same fo
       "command": "npx",
       "args": ["-y", "@modelcontextprotocol/server-filesystem@2.5.0", "/srv/shared"],
       "max_children": 4,
+      "max_total_children": 64,
       "idle_timeout": "5m",
     },
   ],

@@ -4,6 +4,9 @@ import (
 	"bytes"
 	"errors"
 	"net/http"
+	"time"
+
+	"github.com/bendrucker/tailgate/internal/proxy"
 )
 
 // errStreamClosed reports a client that is no longer reading the stream.
@@ -14,14 +17,17 @@ var errStreamClosed = errors.New("stdiotransport: subscription stream closed")
 // Events carry no id and no retry field. This revision removed stream
 // resumption, so an id would name something no client can ask for again.
 type eventStream struct {
-	w       http.ResponseWriter
-	control *http.ResponseController
+	out *boundedResponse
 }
 
 // newEventStream commits the SSE response headers. Committing them is what
 // makes the stream visible to the client before the first event, so every
 // later failure is a closed stream rather than a status still to be chosen.
-func newEventStream(w http.ResponseWriter) *eventStream {
+//
+// Each event has timeout to reach the client, which a subscription that is
+// being read never notices and one that is not ends on. close must run when
+// the handler serving the stream returns.
+func newEventStream(w http.ResponseWriter, inflight *proxy.InFlight, timeout time.Duration) *eventStream {
 	header := w.Header()
 	header.Set("Content-Type", "text/event-stream")
 	header.Set("Cache-Control", "no-cache")
@@ -31,8 +37,10 @@ func newEventStream(w http.ResponseWriter) *eventStream {
 	header.Set("X-Accel-Buffering", "no")
 	w.WriteHeader(http.StatusOK)
 
-	return &eventStream{w: w, control: http.NewResponseController(w)}
+	return &eventStream{out: boundResponse(w, inflight, timeout)}
 }
+
+func (s *eventStream) close() { s.out.release() }
 
 // send writes one JSON-RPC message as an SSE data event.
 func (s *eventStream) send(message []byte) error {
@@ -54,11 +62,10 @@ func (s *eventStream) comment() error {
 	return s.write([]byte(":\n\n"))
 }
 
+// write reports any failure as a closed stream. That includes a writer that
+// cannot flush: an event held in a buffer is one the client never sees.
 func (s *eventStream) write(raw []byte) error {
-	if _, err := s.w.Write(raw); err != nil {
-		return errStreamClosed
-	}
-	if err := s.control.Flush(); err != nil {
+	if err := s.out.write(raw); err != nil {
 		return errStreamClosed
 	}
 	return nil

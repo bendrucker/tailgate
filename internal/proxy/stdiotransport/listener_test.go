@@ -45,8 +45,8 @@ func TestListenCapsStreamsPerChild(t *testing.T) {
 // TestBroadcastDropsOnlyTheStreamThatFellBehind covers the one place a
 // notification is lost on purpose. Broadcast runs on the child's reader, which
 // must never block: a stalled reader stops correlating every other caller's
-// responses. A stream a full buffer behind is therefore closed and dropped, and
-// its client reopens, since this revision removed stream resumption and a
+// responses. A stream a full buffer behind is therefore closed, and its client
+// reopens, since this revision removed stream resumption and a
 // silently thinned stream is worse than one that visibly ends.
 func TestBroadcastDropsOnlyTheStreamThatFellBehind(t *testing.T) {
 	notification := func(seq int) []byte {
@@ -54,7 +54,7 @@ func TestBroadcastDropsOnlyTheStreamThatFellBehind(t *testing.T) {
 	}
 
 	s := newTestSession()
-	stalled, _, err := s.listen(4)
+	stalled, releaseStalled, err := s.listen(2)
 	if err != nil {
 		t.Fatalf("open the stalled stream: %v", err)
 	}
@@ -67,7 +67,7 @@ func TestBroadcastDropsOnlyTheStreamThatFellBehind(t *testing.T) {
 
 	// Registered after the first stream filled, so it is empty when the
 	// notification that overflows the other arrives.
-	keeping, _, err := s.listen(4)
+	keeping, _, err := s.listen(2)
 	if err != nil {
 		t.Fatalf("open the second stream: %v", err)
 	}
@@ -98,8 +98,15 @@ func TestBroadcastDropsOnlyTheStreamThatFellBehind(t *testing.T) {
 		t.Error("the notification never reached the stream that was keeping up")
 	}
 
-	if count := s.listenerCount(); count != 1 {
-		t.Errorf("expected the dropped stream to be unregistered, got %d registered", count)
+	// The dropped stream keeps its slot until its handler returns. That
+	// handler may still be parked writing to the client that fell behind, and a
+	// slot freed under it would let one client hold more handlers than the cap.
+	if _, _, err := s.listen(2); !errors.Is(err, proxy.ErrCapExceeded) {
+		t.Errorf("expected the dropped stream to hold its slot, got %v", err)
+	}
+	releaseStalled()
+	if _, _, err := s.listen(2); err != nil {
+		t.Errorf("expected the slot back once the handler returned, got %v", err)
 	}
 }
 
@@ -109,12 +116,14 @@ func TestBroadcastDropsOnlyTheStreamThatFellBehind(t *testing.T) {
 func TestCloseAllListenersReleasesEveryHandler(t *testing.T) {
 	s := newTestSession()
 	var streams []*listener
+	var releases []func()
 	for range 3 {
-		l, _, err := s.listen(4)
+		l, release, err := s.listen(4)
 		if err != nil {
 			t.Fatalf("open a stream: %v", err)
 		}
 		streams = append(streams, l)
+		releases = append(releases, release)
 	}
 
 	s.closeAllListeners()
@@ -127,13 +136,17 @@ func TestCloseAllListenersReleasesEveryHandler(t *testing.T) {
 			t.Errorf("stream %d was reported as having fallen behind", i)
 		}
 	}
-	if count := s.listenerCount(); count != 0 {
-		t.Errorf("expected every stream unregistered, got %d", count)
-	}
-
 	// A broadcast arriving after the child's output ended reaches nothing,
 	// rather than sending on a closed channel.
 	s.broadcast([]byte(`{"jsonrpc":"2.0","method":"notifications/message"}`))
+
+	// Each stream leaves the registry as its handler returns.
+	for _, release := range releases {
+		release()
+	}
+	if count := s.listenerCount(); count != 0 {
+		t.Errorf("expected every stream unregistered, got %d", count)
+	}
 }
 
 func (s *session) listenerCount() int {

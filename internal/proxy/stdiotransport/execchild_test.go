@@ -2,12 +2,15 @@ package stdiotransport
 
 import (
 	"bufio"
+	"encoding/json"
 	"errors"
 	"io"
 	"log/slog"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/google/go-cmp/cmp"
 )
 
 func testLogger() *slog.Logger {
@@ -87,56 +90,95 @@ func TestScanMessages(t *testing.T) {
 	}
 }
 
-// TestLogLinesDrainsPastTheFramingLimit covers the child that floods its
-// stderr. Nothing further can be framed as a line, but the child goes on
-// writing, and a pipe no one reads stops it on its next write with the session
-// otherwise healthy. Reading the rest away costs the diagnostics and keeps the
-// child running.
-func TestLogLinesDrainsPastTheFramingLimit(t *testing.T) {
-	stderr := strings.NewReader(strings.Repeat("x", maxLineBytes+1) + "\nand more\n")
+// TestLogLinesBoundsALoggedLine covers the child that floods its stderr. What
+// it writes there is its own choice and sometimes its caller's, so a line
+// reaches the log cut to a size someone would read. The remainder is still
+// read away: a pipe no one drains stops the child on its next write with the
+// session otherwise healthy.
+func TestLogLinesBoundsALoggedLine(t *testing.T) {
+	long := strings.Repeat("x", maxLineBytes+1)
+	exact := strings.Repeat("y", maxStderrLineBytes)
+	stderr := strings.NewReader("first\r\n" + long + "\n\n" + exact + "\nand more\nunterminated")
 	logs := &syncBuffer{}
 
-	logLines(stderr, slog.New(slog.NewJSONHandler(logs, nil)))
+	logLines(stderr, slog.New(slog.NewJSONHandler(logs, &slog.HandlerOptions{Level: slog.LevelDebug})))
 
 	if stderr.Len() != 0 {
 		t.Errorf("logLines left %d bytes for the child to block on", stderr.Len())
 	}
-	if !strings.Contains(logs.String(), "stdio child stderr ended in error") {
-		t.Errorf("expected the framing failure to be logged, got %q", logs.String())
+	type record struct {
+		Line      string `json:"line"`
+		Truncated bool   `json:"truncated"`
+	}
+	var got []record
+	for line := range strings.Lines(logs.String()) {
+		var r record
+		if err := json.Unmarshal([]byte(line), &r); err != nil {
+			t.Fatalf("decode log record %q: %v", line, err)
+		}
+		got = append(got, r)
+	}
+	want := []record{
+		{Line: "first"},
+		{Line: long[:maxStderrLineBytes], Truncated: true},
+		{Line: ""},
+		{Line: exact},
+		{Line: "and more"},
+		{Line: "unterminated"},
+	}
+	if diff := cmp.Diff(want, got); diff != "" {
+		t.Errorf("logged stderr lines (-want +got):\n%s", diff)
 	}
 }
 
-// TestExecConfigEnviron covers what a child inherits. The scrub removes the one
-// long-lived transportable credential tailgate holds and nothing else, and the
-// upstream's own entries land last, which is both how an operator adds one and
-// how they override an inherited one.
+// TestExecConfigEnviron covers what a child inherits. Every name tsnet or
+// tailgate reads is scrubbed, a child under its own uid inherits an allowlist
+// instead, and the upstream's own entries land last, which is both how an
+// operator adds one and how they override an inherited one.
 func TestExecConfigEnviron(t *testing.T) {
-	t.Setenv("TS_AUTHKEY", "tskey-parent")
-	t.Setenv("TS_AUTH_KEY", "tskey-parent")
-	t.Setenv("TAILGATE_TEST_HOME", "/parent")
+	tailnetCredentials := []string{"TS_AUTHKEY", "TS_AUTH_KEY", "TS_CLIENT_SECRET", "TS_CLIENT_ID", "TS_ID_TOKEN", "TS_AUDIENCE", "TS_CONTROL_URL"}
+	for _, name := range tailnetCredentials {
+		t.Setenv(name, "parent-"+name)
+	}
+	t.Setenv("TAILGATE_TSNET_DEBUG", "1")
+	t.Setenv("STDIO_TEST_HOME", "/parent")
+	t.Setenv("STDIO_TEST_SECRET", "parent-secret")
+	t.Setenv("PATH", "/parent/bin")
+	t.Setenv("LANG", "en_US.UTF-8")
+	t.Setenv("LC_ALL", "C")
+	t.Setenv("TZ", "UTC")
+	t.Setenv("TMPDIR", "/parent/tmp")
+
+	scrubbed := append([]string{"TAILGATE_TSNET_DEBUG"}, tailnetCredentials...)
+	allowlisted := map[string]string{
+		"PATH":   "/parent/bin",
+		"LANG":   "en_US.UTF-8",
+		"LC_ALL": "C",
+		"TZ":     "UTC",
+		"TMPDIR": "/parent/tmp",
+	}
 
 	for _, tc := range []struct {
 		name     string
+		uid      int
 		env      []string
 		expected map[string]string
 		absent   []string
 	}{
 		{
-			name:     "the tailnet auth key is scrubbed under both spellings",
-			expected: map[string]string{"TAILGATE_TEST_HOME": "/parent"},
-			absent:   []string{"TS_AUTHKEY", "TS_AUTH_KEY"},
+			name:     "every tailnet and tailgate variable is scrubbed",
+			expected: map[string]string{"STDIO_TEST_HOME": "/parent", "STDIO_TEST_SECRET": "parent-secret", "PATH": "/parent/bin"},
+			absent:   scrubbed,
 		},
 		{
 			name:     "the upstream's own entries are added",
-			env:      []string{"TAILGATE_TEST_TOKEN=upstream"},
-			expected: map[string]string{"TAILGATE_TEST_TOKEN": "upstream", "TAILGATE_TEST_HOME": "/parent"},
+			env:      []string{"STDIO_TEST_TOKEN=upstream"},
+			expected: map[string]string{"STDIO_TEST_TOKEN": "upstream", "STDIO_TEST_HOME": "/parent"},
 		},
 		{
-			// A child running under its own uid names its own HOME here,
-			// since it cannot write tailgate's.
 			name:     "an upstream entry overrides the inherited one",
-			env:      []string{"TAILGATE_TEST_HOME=/child"},
-			expected: map[string]string{"TAILGATE_TEST_HOME": "/child"},
+			env:      []string{"STDIO_TEST_HOME=/child"},
+			expected: map[string]string{"STDIO_TEST_HOME": "/child"},
 		},
 		{
 			// The scrub is not a boundary: an operator naming the key is
@@ -146,9 +188,24 @@ func TestExecConfigEnviron(t *testing.T) {
 			expected: map[string]string{"TS_AUTHKEY": "tskey-upstream"},
 			absent:   []string{"TS_AUTH_KEY"},
 		},
+		{
+			name:     "a child under its own uid inherits only the allowlist",
+			uid:      1234,
+			expected: allowlisted,
+			absent:   append([]string{"STDIO_TEST_HOME", "STDIO_TEST_SECRET", "HOME"}, scrubbed...),
+		},
+		{
+			// A child under its own uid names its own HOME here, since
+			// tailgate's is neither inherited nor writable to it.
+			name:     "a child under its own uid still gets the upstream's entries",
+			uid:      1234,
+			env:      []string{"HOME=/child", "PATH=/child/bin", "TS_AUTHKEY=tskey-upstream"},
+			expected: map[string]string{"HOME": "/child", "PATH": "/child/bin", "TS_AUTHKEY": "tskey-upstream", "TZ": "UTC"},
+			absent:   []string{"STDIO_TEST_SECRET", "TS_CLIENT_SECRET"},
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			env := execConfig{Env: tc.env}.environ()
+			env := execConfig{Env: tc.env, UID: tc.uid, GID: tc.uid}.environ()
 			for name, expected := range tc.expected {
 				value, ok := lastValue(env, name)
 				if !ok {

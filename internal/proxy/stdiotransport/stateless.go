@@ -2,7 +2,6 @@ package stdiotransport
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"net/http"
 	"time"
@@ -62,25 +61,23 @@ type statelessChild struct {
 func (t *Transport) serveStateless(w http.ResponseWriter, r *http.Request, inflight *proxy.InFlight, identity auth.Identity, msg message) {
 	s, err := t.statelessSession(r.Context(), identity)
 	if err != nil {
-		if errors.Is(err, proxy.ErrCapExceeded) {
-			t.audit.Deny(r.Context(), identity, t.options.Name, ReasonSessionCap)
-		}
+		t.auditCapRefusal(r.Context(), identity, err)
 		t.writeErrorFor(w, err, msg.ID)
 		return
 	}
 	defer s.finish()
 
 	if !msg.IsRequest() {
-		// Only a notification reaches the child unmodified. This revision left
-		// no server-initiated request to answer, so a POSTed response is
-		// invalid input, and forwarding it verbatim would put a caller-chosen
-		// id into the namespace s.request mints from, where the child's answer
-		// to it would satisfy another request's pending wait.
+		// Only a notification reaches the child under no minted id. This
+		// revision left no server-initiated request to answer, so a POSTed
+		// response is invalid input, and forwarding it would put a
+		// caller-chosen id into the namespace s.request mints from, where the
+		// child's answer to it would satisfy another request's pending wait.
 		if !msg.IsNotification() {
 			t.writeError(w, errInvalidMessage)
 			return
 		}
-		if err := s.send(msg.Line, t.options.RequestTimeout); err != nil {
+		if err := s.forward(msg, t.options.RequestTimeout); err != nil {
 			t.refuse(w, s, err)
 			return
 		}
@@ -98,7 +95,7 @@ func (t *Transport) serveStateless(w http.ResponseWriter, r *http.Request, infli
 		t.refuse(w, s, err)
 		return
 	}
-	writeJSON(w, response)
+	t.writeJSON(w, inflight, response)
 }
 
 // drainNotifications writes whatever the stream has already buffered, and
@@ -124,6 +121,11 @@ func drainNotifications(stream *eventStream, l *listener) bool {
 // A child that has since died is not reused: the entry is retired and the next
 // turn of the loop starts a fresh one, so a caller whose server crashed
 // recovers on its next request rather than holding a name for a dead process.
+//
+// The start runs on a goroutine of its own rather than on the request that
+// found no child. Every concurrent request from the caller waits on that one
+// attempt, so it cannot belong to any of them: run on the first request's
+// context, a hangup there would fail the start for all the others.
 func (t *Transport) statelessSession(ctx context.Context, identity auth.Identity) (*session, error) {
 	for {
 		t.mu.Lock()
@@ -135,8 +137,7 @@ func (t *Transport) statelessSession(ctx context.Context, identity auth.Identity
 		if !ok {
 			entry = &statelessChild{ready: make(chan struct{})}
 			t.stateless[identity.Subject] = entry
-			t.mu.Unlock()
-			return t.startStateless(ctx, entry, identity)
+			go t.startStateless(entry, identity) //nolint:gosec // The start is shared by every waiting request, so it must not end with this one's context.
 		}
 		t.mu.Unlock()
 
@@ -163,10 +164,11 @@ func (t *Transport) statelessSession(ctx context.Context, identity auth.Identity
 }
 
 // startStateless spawns the caller's child and brings it to a state where it
-// answers requests, then publishes it to whoever is waiting. The returned
-// session is already claimed for the request that started it.
-func (t *Transport) startStateless(ctx context.Context, entry *statelessChild, identity auth.Identity) (*session, error) {
-	s, err := t.newSession(ctx, identity)
+// answers requests, then publishes it to whoever is waiting. It answers to no
+// request's context: the eviction wait and the handshake each carry the
+// request timeout as their own bound.
+func (t *Transport) startStateless(entry *statelessChild, identity auth.Identity) {
+	s, err := t.newSession(context.Background(), identity)
 	if err == nil {
 		if err = t.handshake(s); err != nil {
 			// A child that will not come up has no session to belong to, and
@@ -190,10 +192,12 @@ func (t *Transport) startStateless(ctx context.Context, entry *statelessChild, i
 
 	if err != nil {
 		t.logger.Warn("stateless stdio child refused", "sub", identity.Subject, "err", err)
-		return nil, err
+		return
 	}
 	t.logger.Info("stateless stdio child started", "sub", identity.Subject, "pid", s.child.Pid())
-	return s, nil
+	// The claim newSession took for the start is given up only now, so the
+	// idle sweep cannot take the child before a waiter has claimed it.
+	s.finish()
 }
 
 // handshake settles which era the child speaks and leaves it ready to serve.
@@ -254,7 +258,8 @@ func (t *Transport) initialize(ctx context.Context, s *session) error {
 // the child's notifications until the subscription ends.
 //
 // This is the one response the transport holds open, so it is the one exempt
-// from the request timeout. The acknowledgement the child sends first is a
+// from the request timeout as a whole, though each event on it still has that
+// long to reach the client. The acknowledgement the child sends first is a
 // notification and rides the stream like any other, and the JSON-RPC response
 // is what ends the subscription rather than what opens it. Waiting for that
 // response before writing any headers would hold every conforming child past
@@ -276,7 +281,8 @@ func (t *Transport) serveListen(w http.ResponseWriter, inflight *proxy.InFlight,
 	}
 	defer release()
 
-	stream := newEventStream(w)
+	stream := newEventStream(w, inflight, t.options.RequestTimeout)
+	defer stream.close()
 	keepAlive := time.NewTicker(t.options.KeepAliveInterval)
 	defer keepAlive.Stop()
 	for {

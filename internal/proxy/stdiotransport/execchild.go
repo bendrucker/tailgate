@@ -2,6 +2,7 @@ package stdiotransport
 
 import (
 	"bufio"
+	"bytes"
 	"errors"
 	"fmt"
 	"io"
@@ -25,6 +26,11 @@ const DefaultShutdownGrace = 2 * time.Second
 // tailgate's heap.
 const maxLineBytes = 4 << 20
 
+// maxStderrLineBytes bounds how much of one stderr line reaches the log. The
+// child chooses what it writes there, and at times so does whoever is calling
+// it, so a line is a diagnostic to read rather than a payload to keep.
+const maxStderrLineBytes = 4 << 10
+
 // errStdinBlocked reports a child that is alive but has stopped reading its
 // stdin, so the pipe buffer filled and the write hit its deadline. It ends the
 // session: the child cannot serve anything later either, and the framing of
@@ -34,7 +40,8 @@ var errStdinBlocked = fmt.Errorf("%w: stdio child stopped reading stdin", proxy.
 type execConfig struct {
 	Command string
 	Args    []string
-	// Env entries ("KEY=VALUE") are appended to tailgate's own environment.
+	// Env entries ("KEY=VALUE") are appended to what the child inherits of
+	// tailgate's own environment.
 	Env []string
 	Dir string
 	UID int
@@ -182,19 +189,32 @@ func scanMessages(stdout io.Reader, out chan<- []byte) error {
 	return scanner.Err()
 }
 
+// logLines logs the child's stderr a line at a time, keeping the first
+// maxStderrLineBytes of each. The rest of a longer line is read and dropped: a
+// pipe no one drains stops the child on its next write with the session
+// otherwise healthy.
 func logLines(stderr io.Reader, logger *slog.Logger) {
-	scanner := bufio.NewScanner(stderr)
-	scanner.Buffer(make([]byte, 0, 4<<10), maxLineBytes)
-	for scanner.Scan() {
-		logger.Debug("stdio child stderr", "line", scanner.Text())
-	}
-	if err := scanner.Err(); err != nil {
-		// Past maxLineBytes nothing further can be framed as a line, but the
-		// child goes on writing, and a pipe no one drains stops it on its next
-		// write with the session otherwise healthy. Reading the rest away costs
-		// the diagnostics and keeps the child running.
-		logger.Warn("stdio child stderr ended in error", "err", err)
-		_, _ = io.Copy(io.Discard, stderr)
+	reader := bufio.NewReaderSize(stderr, maxStderrLineBytes)
+	for {
+		chunk, err := reader.ReadSlice('\n')
+		// ReadSlice lends its buffer until the next read, so the line is
+		// copied out before the remainder is read away.
+		line := string(bytes.TrimRight(chunk, "\r\n"))
+		truncated := false
+		for errors.Is(err, bufio.ErrBufferFull) {
+			var rest []byte
+			rest, err = reader.ReadSlice('\n')
+			truncated = truncated || len(bytes.TrimRight(rest, "\r\n")) > 0
+		}
+		switch {
+		case truncated:
+			logger.Debug("stdio child stderr", "line", line, "truncated", true)
+		case err == nil || line != "":
+			logger.Debug("stdio child stderr", "line", line)
+		}
+		if err != nil {
+			return
+		}
 	}
 }
 
@@ -228,8 +248,18 @@ func (c *execChild) Send(line []byte, timeout time.Duration) error {
 }
 
 // Wait reaps the child once both its pipes have reached EOF.
+//
+// The process group is killed first. A leader that exits on its own, as a
+// well-behaved one does when its stdin closes, may leave behind a process that
+// pointed its descriptors elsewhere: nothing holds the pipes open for it, and
+// once the leader is collected nothing may signal the group either. Between
+// the two the leader is at most a zombie, which still reserves the group's id
+// and which the signal cannot touch, so its exit status is reported as it left
+// it. A leader still running with both pipes closed can say nothing further
+// and goes with the group.
 func (c *execChild) Wait() error {
 	c.pipes.Wait()
+	c.killGroup()
 	err := c.cmd.Wait()
 	// The pid is the OS's to hand out again the moment Wait returns, so it is
 	// retired as a signal target before anything that can block, and before
@@ -278,37 +308,66 @@ func (c *execChild) markReaped() {
 	c.reaped = true
 }
 
-// scrubbedEnv names tailgate's tailnet auth key, which tsnet reads under both
-// spellings. It is the one secret in this environment that keeps working
-// wherever it is carried: a key that can join nodes to the tailnet outlives the
-// host it leaked from.
-var scrubbedEnv = []string{"TS_AUTHKEY", "TS_AUTH_KEY"}
+// scrubbedPrefixes name the variables no child inherits. tsnet reads its
+// tailnet credentials from TS_ names: the auth key under two spellings, and the
+// OAuth client secret and identity token that mint auth keys. Those keep
+// working wherever they are carried, since a credential that can join nodes to
+// the tailnet outlives the host it leaked from. The prefix goes rather than a
+// list of names, so a variable a later tsnet reads is scrubbed before anyone
+// learns it exists, and tailgate's own TAILGATE_ names go the same way.
+var scrubbedPrefixes = []string{"TS_", "TAILGATE_"}
 
-// environ passes tailgate's environment plus the upstream's additions, so a
-// child inherits PATH and HOME without every upstream restating them.
+// containedNames and containedPrefixes are all a child under its own uid
+// inherits: enough to find its interpreter, its locale, and its clock.
+var (
+	containedNames    = []string{"PATH", "LANG", "TZ", "TMPDIR"}
+	containedPrefixes = []string{"LC_"}
+)
+
+// environ is what the child starts with: some of tailgate's environment, then
+// the upstream's additions.
 //
-// The scrub is a denylist because a child still needs the ordinary environment
-// to run at all, and it is not a boundary: an upstream left at tailgate's uid
-// reads the node state directory and the config file whatever the environment
-// says. The configured uid is what changes that.
+// A child at tailgate's uid inherits everything but the scrubbed names, so it
+// gets PATH and HOME without every upstream restating them. That scrub is a
+// denylist and no boundary: such a child reads the node state directory and
+// the config file whatever the environment says.
+//
+// A configured uid is the operator asking for containment, and there the
+// environment is the one thing of tailgate's the child would still be handed.
+// It inherits an allowlist instead, which carries no credential tailgate's
+// own environment happens to hold for some other purpose.
 //
 // An upstream's own Env is appended last, which is also how it overrides an
 // inherited value: os/exec keeps the last occurrence of each name. An upstream
-// under its own uid names its own HOME that way.
+// under its own uid names its HOME that way, and an operator who names a
+// scrubbed variable there is deliberately handing the child a value.
 func (cfg execConfig) environ() []string {
+	inherits := inheritedUncontained
+	if cfg.UID != 0 {
+		inherits = inheritedContained
+	}
 	parent := os.Environ()
 	env := make([]string, 0, len(parent)+len(cfg.Env))
 	for _, entry := range parent {
-		if !isScrubbed(entry) {
+		if name, _, ok := strings.Cut(entry, "="); ok && inherits(name) {
 			env = append(env, entry)
 		}
 	}
 	return append(env, cfg.Env...)
 }
 
-func isScrubbed(entry string) bool {
-	name, _, ok := strings.Cut(entry, "=")
-	return ok && slices.Contains(scrubbedEnv, name)
+func inheritedUncontained(name string) bool {
+	return !hasAnyPrefix(name, scrubbedPrefixes)
+}
+
+func inheritedContained(name string) bool {
+	return slices.Contains(containedNames, name) || hasAnyPrefix(name, containedPrefixes)
+}
+
+func hasAnyPrefix(name string, prefixes []string) bool {
+	return slices.ContainsFunc(prefixes, func(prefix string) bool {
+		return strings.HasPrefix(name, prefix)
+	})
 }
 
 var _ Child = (*execChild)(nil)
