@@ -91,12 +91,11 @@ Renewing the certificate under the same team leaves the requirement and the part
 
 ### Release Repository Settings
 
-The signing key is as safe as `v*` tags are hard to push. The release depends on three settings:
+The signing key is as safe as `v*` tags are hard to push. The release depends on two settings:
 
 | Setting | Requirement | Without it |
 | --- | --- | --- |
 | Tag ruleset | creating, updating, and deleting `v*` tags is restricted to the maintainer | anyone with write access, or an app token with it, tags a commit whose `release.yml` prints the key |
-| `release` environment | a required reviewer | a pushed tag signs with nobody watching |
 | Immutable releases | enabled | a published asset or its tag can be replaced |
 
 The workflow adds two checks of its own. It fails a tag whose commit is not on `main`, and it never replaces an asset a release already holds. Both live in the workflow file, which a tag on another commit carries in whatever form its author chose, so they catch a mistake. Only the settings stop an attacker.
