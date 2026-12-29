@@ -9,8 +9,6 @@ import (
 	"net/url"
 	"strings"
 	"testing"
-
-	"tailscale.com/tailcfg"
 )
 
 func TestPasskeyFailureReport(t *testing.T) {
@@ -39,9 +37,7 @@ func TestPasskeyFailureReport(t *testing.T) {
 				request = tc.request(page)
 			}
 			if tc.other {
-				other := person()
-				other.UserProfile = &tailcfg.UserProfile{ID: 67890, LoginName: "else@example.com"}
-				f.identify.who = other
+				f.identify.who = tailnetIdentity("67890", "else@example.com", "")
 			}
 			logs.Reset()
 

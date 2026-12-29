@@ -13,7 +13,6 @@ import (
 	"testing"
 
 	"github.com/google/go-cmp/cmp"
-	"tailscale.com/client/tailscale/apitype"
 
 	"github.com/bendrucker/tailgate/internal/audit"
 	"github.com/bendrucker/tailgate/internal/auth"
@@ -119,8 +118,8 @@ func testHandler(t *testing.T, respond http.HandlerFunc) (http.Handler, *fakeVer
 			return auth.Decision{Identity: id, Upstream: upstream, Allow: upstream == testUpstream}
 		},
 		Tokens: auth.NewTokens(),
-		Identify: func(context.Context, netip.AddrPort) (*apitype.WhoIsResponse, error) {
-			return nil, errors.New("no tailnet in this test")
+		Identify: func(context.Context, netip.AddrPort) (auth.Identity, error) {
+			return auth.Identity{}, errors.New("no tailnet in this test")
 		},
 		Clients: cimd.NewFetcher(http.DefaultClient),
 		Logger:  logger,

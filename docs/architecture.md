@@ -193,11 +193,11 @@ tailgate speaks every MCP revision from [2024-11-05](https://modelcontextprotoco
 
 ## Startup
 
-`main` loads the config and configures the tailnet node, then hands it to `serve` as a `tsnetserver.Node`, so the sequence runs without a control server in tests. `serve` runs in a forced order, and nothing serves until every step succeeds:
+`main` loads the config and configures the tailnet node, then hands it to `serve` twice: as the ingress tailgate listens on, and as the `Identify` function the authorization server resolves people with. Neither role names a Tailscale type, so the sequence runs without a control server in tests. `serve` runs in a forced order, and nothing serves until every step succeeds:
 
 1. Join the tailnet, bounded so an unauthenticated node fails instead of waiting forever. See [Startup Failures](deploying.md#startup-failures).
 2. Seed resource URLs from the joined FQDN.
-3. Build the token store and the authorization server over the node's `WhoIs`.
+3. Build the token store and the authorization server over the node's `Identify`, which maps `WhoIs` to a person.
 4. Assemble the router.
 5. Serve Funnel.
 

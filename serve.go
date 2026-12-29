@@ -5,7 +5,9 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net"
 	"net/http"
+	"net/netip"
 	"os"
 	"os/signal"
 	"path/filepath"
@@ -20,7 +22,6 @@ import (
 	"github.com/bendrucker/tailgate/internal/config"
 	"github.com/bendrucker/tailgate/internal/resource"
 	"github.com/bendrucker/tailgate/internal/router"
-	"github.com/bendrucker/tailgate/internal/tsnetserver"
 )
 
 const (
@@ -59,22 +60,37 @@ type options struct {
 	Level *slog.LevelVar
 }
 
-// serve runs tailgate on node until ctx is canceled or the listener fails.
-// The node is joined here rather than built here, so the whole sequence runs
-// against a tailnet or against a test's stand-in for one.
+// ingress is how tailgate is reached. Up brings it online and reports the host
+// every canonical URL is built from, Listen accepts its connections, and
+// Addresses reports where each came from. StopAccepting and Close are the two
+// shutdown steps the transport drain sits between. *tsnetserver.Server
+// implements it, and a test's stand-in lets the startup and shutdown sequence
+// run without a control server.
+type ingress interface {
+	Up(ctx context.Context) (string, error)
+	Listen() (net.Listener, error)
+	Addresses(c net.Conn) (client netip.Addr, peer netip.AddrPort, hasPeer bool)
+	StopAccepting() error
+	Close() error
+}
+
+// serve runs tailgate on in until ctx is canceled or the listener fails, with
+// identify resolving the person behind a consent page. The ingress is brought
+// up here rather than built here, so the whole sequence runs against a tailnet
+// or against a test's stand-in for one.
 //
 // The order is forced by what each step learns from the one before it: the
 // canonical resource URLs need the FQDN the join reports, the authorization
-// server needs those URLs and the node's WhoIs, and the router needs all of
-// it. Nothing serves until every one of them succeeds, so a startup failure
-// is downtime rather than an unauthenticated window.
-func serve(ctx context.Context, logger *slog.Logger, node tsnetserver.Node, cfg *config.Config, opts options) error {
-	// The node leaves the tailnet on every path out of here, including the one
-	// where the drain already closed it. Close is idempotent, so the two do not
+// server needs those URLs and identify, and the router needs all of it.
+// Nothing serves until every one of them succeeds, so a startup failure is
+// downtime rather than an unauthenticated window.
+func serve(ctx context.Context, logger *slog.Logger, in ingress, identify authserver.Identify, cfg *config.Config, opts options) error {
+	// The ingress closes on every path out of here, including the one where
+	// the drain already closed it. Close is idempotent, so the two do not
 	// conflict.
-	defer node.Close()
+	defer in.Close()
 
-	fqdn, err := joinTailnet(ctx, node, joinTimeoutFor(opts))
+	fqdn, err := joinTailnet(ctx, in, joinTimeoutFor(opts))
 	if err != nil {
 		return err
 	}
@@ -104,7 +120,7 @@ func serve(ctx context.Context, logger *slog.Logger, node tsnetserver.Node, cfg 
 		HasUpstream: routes.HasUpstream,
 		Authorize:   routes.Authorize,
 		Tokens:      tokens,
-		Identify:    node.WhoIs,
+		Identify:    identify,
 		Clients:     cimd.NewFetcher(cimd.NewClient()),
 		Logger:      logger,
 	})
@@ -130,12 +146,12 @@ func serve(ctx context.Context, logger *slog.Logger, node tsnetserver.Node, cfg 
 	defer signal.Stop(hup)
 	go reloadOnSignal(ctx, hup, routes)
 
-	listener, err := node.ListenFunnel()
+	listener, err := in.Listen()
 	if err != nil {
 		return err
 	}
 
-	server := router.Server(logRequests(logger, routes))
+	server := router.Server(logRequests(logger, routes), in.Addresses)
 	serving := make(chan error, 1)
 	go func() { serving <- server.Serve(listener) }()
 
@@ -150,7 +166,7 @@ func serve(ctx context.Context, logger *slog.Logger, node tsnetserver.Node, cfg 
 		}
 		return err
 	case <-ctx.Done():
-		return drain(logger, node, server, routes)
+		return drain(logger, in, server, routes)
 	}
 }
 
@@ -218,11 +234,11 @@ func joinTimeoutFor(opts options) time.Duration {
 //
 // The error names both remedies, since the log it lands in is all a launchd
 // deployment leaves behind.
-func joinTailnet(ctx context.Context, node tsnetserver.Node, timeout time.Duration) (string, error) {
+func joinTailnet(ctx context.Context, in ingress, timeout time.Duration) (string, error) {
 	joining, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 
-	fqdn, err := node.Up(joining)
+	fqdn, err := in.Up(joining)
 	switch {
 	case err == nil:
 		return fqdn, nil
@@ -267,12 +283,12 @@ type connections interface {
 
 // drain stops accepting, lets in-flight work finish, and only then tears
 // anything down. Transports drain ahead of the HTTP server because the server
-// waits on handlers the transports are still holding open, and the node leaves
-// the tailnet last, once nothing it carries is still in flight.
-func drain(logger *slog.Logger, node tsnetserver.Node, server connections, rt served) error {
+// waits on handlers the transports are still holding open, and the ingress
+// closes last, once nothing it carries is still in flight.
+func drain(logger *slog.Logger, in ingress, server connections, rt served) error {
 	logger.Info("draining", "timeout", drainTimeout)
 
-	stopped := node.StopAccepting()
+	stopped := in.StopAccepting()
 
 	draining, cancelDraining := context.WithTimeout(context.Background(), drainTimeout)
 	defer cancelDraining()
@@ -290,5 +306,5 @@ func drain(logger *slog.Logger, node tsnetserver.Node, server connections, rt se
 		// Close severs whatever the deadline left, so shutdown terminates.
 		drained = errors.Join(drained, server.Close())
 	}
-	return errors.Join(stopped, drained, node.Close())
+	return errors.Join(stopped, drained, in.Close())
 }

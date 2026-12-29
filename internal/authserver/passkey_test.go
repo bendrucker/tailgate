@@ -253,7 +253,7 @@ func TestPasskeyEnrollmentLoggedAsWarning(t *testing.T) {
 	if len(records) != 1 {
 		t.Fatalf("enrollment logged %d times, want once:\n%s", len(records), logs.String())
 	}
-	want := map[string]any{"level": "WARN", "sub": "12345", "email": person().UserProfile.LoginName, "peer": peer.String(), "client_id": f.clientID}
+	want := map[string]any{"level": "WARN", "sub": "12345", "email": person().Email, "peer": peer.String(), "client_id": f.clientID}
 	for key, value := range want {
 		if records[0][key] != value {
 			t.Errorf("%s = %v, want %v", key, records[0][key], value)
@@ -466,7 +466,7 @@ func TestConsentScriptPolicy(t *testing.T) {
 // returns an error or a passkey, never a panic.
 func FuzzFinishPasskey(f *testing.F) {
 	fx := newFixture(f)
-	identity, _ := identityOf(person())
+	identity := person()
 	_, page := fx.consentPage(f)
 	f.Add(fx.passkey.answer(f, page), true)
 	enrollCeremony, _, _ := fx.server.beginPasskey(identity)

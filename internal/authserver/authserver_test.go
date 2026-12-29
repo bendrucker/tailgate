@@ -21,9 +21,6 @@ import (
 	"time"
 
 	"github.com/google/go-cmp/cmp"
-	"tailscale.com/client/tailscale/apitype"
-	"tailscale.com/tailcfg"
-	"tailscale.com/tailcfg/peercap"
 
 	"github.com/bendrucker/tailgate/internal/auth"
 	"github.com/bendrucker/tailgate/internal/cimd"
@@ -50,16 +47,16 @@ func s256(verifier string) string {
 	return base64.RawURLEncoding.EncodeToString(sum[:])
 }
 
-// fakeIdentify stands in for the node's WhoIs, answering with whatever the
-// test set and counting calls.
+// fakeIdentify answers for the identity source with whatever the test set,
+// counting calls.
 type fakeIdentify struct {
 	mu    sync.Mutex
 	calls int
-	who   *apitype.WhoIsResponse
+	who   auth.Identity
 	err   error
 }
 
-func (f *fakeIdentify) identify(_ context.Context, _ netip.AddrPort) (*apitype.WhoIsResponse, error) {
+func (f *fakeIdentify) identify(_ context.Context, _ netip.AddrPort) (auth.Identity, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.calls++
@@ -72,11 +69,13 @@ func (f *fakeIdentify) count() int {
 	return f.calls
 }
 
-func person() *apitype.WhoIsResponse {
-	return &apitype.WhoIsResponse{
-		Node:        &tailcfg.Node{Name: "laptop.example.ts.net."},
-		UserProfile: &tailcfg.UserProfile{ID: 12345, LoginName: "you@example.com", DisplayName: "You"},
-	}
+func person() auth.Identity {
+	return tailnetIdentity("12345", "you@example.com", "You")
+}
+
+// tailnetIdentity is the identity a tailnet identifier reports for a user.
+func tailnetIdentity(subject, email, name string) auth.Identity {
+	return auth.Identity{Subject: subject, Email: email, Claims: map[string]any{"name": name}}
 }
 
 type testClock struct {
@@ -736,30 +735,12 @@ func TestAuthorizeRefusesUnidentifiedPeersBeforeFetching(t *testing.T) {
 			identify: &fakeIdentify{err: errors.New("peer not found")},
 		},
 		{
-			name: "tagged node",
-			identify: &fakeIdentify{who: &apitype.WhoIsResponse{
-				Node:        &tailcfg.Node{Name: "server.example.ts.net.", Tags: []string{"tag:server"}},
-				UserProfile: &tailcfg.UserProfile{ID: 1, LoginName: "tagged-devices"},
-			}},
+			name:     "tagged node",
+			identify: &fakeIdentify{err: &auth.UnidentifiedError{Reason: "a tagged node cannot authorize a client, since no person is behind it"}},
 		},
 		{
-			name: "funnel relay by capability",
-			identify: &fakeIdentify{who: &apitype.WhoIsResponse{
-				Node:        &tailcfg.Node{Name: "ingress.example.ts.net."},
-				UserProfile: &tailcfg.UserProfile{ID: 7, LoginName: "relay@example.com"},
-				CapMap:      tailcfg.PeerCapMap{peercap.Ingress: nil},
-			}},
-		},
-		{
-			name: "funnel relay by node",
-			identify: &fakeIdentify{who: &apitype.WhoIsResponse{
-				Node:        &tailcfg.Node{Name: "ingress.example.ts.net.", UnsignedPeerAPIOnly: true},
-				UserProfile: &tailcfg.UserProfile{ID: 7, LoginName: "relay@example.com"},
-			}},
-		},
-		{
-			name:     "no user behind the node",
-			identify: &fakeIdentify{who: &apitype.WhoIsResponse{Node: &tailcfg.Node{}, UserProfile: &tailcfg.UserProfile{}}},
+			name:     "funnel relay",
+			identify: &fakeIdentify{err: &auth.UnidentifiedError{Reason: "a Funnel relay cannot authorize a client, since no person is behind it"}},
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -867,10 +848,7 @@ func TestPendingRequestsAreBoundedPerPerson(t *testing.T) {
 		t.Error("the person's newest request was evicted")
 	}
 
-	f.identify.who = &apitype.WhoIsResponse{
-		Node:        &tailcfg.Node{Name: "desktop.example.ts.net."},
-		UserProfile: &tailcfg.UserProfile{ID: 999, LoginName: "them@example.com", DisplayName: "Them"},
-	}
+	f.identify.who = tailnetIdentity("999", "them@example.com", "Them")
 	if rec := f.get(AuthorizePath, f.authorizeQuery(), true); rec.Code != http.StatusOK {
 		t.Fatalf("a second person's GET /authorize = %d: %s", rec.Code, rec.Body.String())
 	}
@@ -989,10 +967,7 @@ func TestDecisionRefusals(t *testing.T) {
 			form: func(_ *fixture, request string) url.Values {
 				return url.Values{"request": {request}, "decision": {"approve"}}
 			},
-			identify: &fakeIdentify{who: &apitype.WhoIsResponse{
-				Node:        &tailcfg.Node{Name: "other.example.ts.net."},
-				UserProfile: &tailcfg.UserProfile{ID: 999, LoginName: "someone@example.com"},
-			}},
+			identify:  &fakeIdentify{who: tailnetIdentity("999", "someone@example.com", "")},
 			status:    http.StatusSeeOther,
 			wantError: "access_denied",
 		},

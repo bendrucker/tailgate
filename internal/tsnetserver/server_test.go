@@ -363,13 +363,13 @@ func TestServerUpAfterConcurrentClose(t *testing.T) {
 	}
 }
 
-func TestListenFunnelAccepts(t *testing.T) {
+func TestListenAccepts(t *testing.T) {
 	node := &fakeNode{}
 	srv := newServer(node, 8443)
 
-	ln, err := srv.ListenFunnel()
+	ln, err := srv.Listen()
 	if err != nil {
-		t.Fatalf("ListenFunnel = %v", err)
+		t.Fatalf("Listen = %v", err)
 	}
 	if diff := cmp.Diff([]string{"tcp :8443"}, node.listenCalls); diff != "" {
 		t.Errorf("funnel listen call (-want +got):\n%s", diff)
@@ -405,29 +405,29 @@ func TestListenFunnelAccepts(t *testing.T) {
 	}
 }
 
-func TestListenFunnelStartsOnce(t *testing.T) {
+func TestListenStartsOnce(t *testing.T) {
 	srv := newServer(&fakeNode{}, 443)
-	if _, err := srv.ListenFunnel(); err != nil {
-		t.Fatalf("ListenFunnel = %v", err)
+	if _, err := srv.Listen(); err != nil {
+		t.Fatalf("Listen = %v", err)
 	}
-	_, err := srv.ListenFunnel()
+	_, err := srv.Listen()
 	if err == nil || !strings.Contains(err.Error(), "already started") {
-		t.Fatalf("second ListenFunnel = %v, want an already-started error", err)
+		t.Fatalf("second Listen = %v, want an already-started error", err)
 	}
 }
 
-func TestListenFunnelError(t *testing.T) {
+func TestListenError(t *testing.T) {
 	srv := newServer(&fakeNode{listenErr: errors.New("funnel not enabled for this node")}, 443)
-	ln, err := srv.ListenFunnel()
+	ln, err := srv.Listen()
 	if err == nil {
-		t.Fatalf("ListenFunnel = %v, want an error", ln)
+		t.Fatalf("Listen = %v, want an error", ln)
 	}
 	if !strings.Contains(err.Error(), "listen funnel on :443") {
 		t.Errorf("error = %q, want it to name the funnel address", err)
 	}
 	// A failed listen leaves nothing tracked, so a retry is allowed.
 	if srv.listener != nil {
-		t.Errorf("failed ListenFunnel tracked a listener")
+		t.Errorf("failed Listen tracked a listener")
 	}
 }
 
@@ -497,8 +497,8 @@ func TestServerShutdown(t *testing.T) {
 			node := &fakeNode{}
 			srv := newServer(node, 443)
 			if tc.serve {
-				if _, err := srv.ListenFunnel(); err != nil {
-					t.Fatalf("ListenFunnel = %v", err)
+				if _, err := srv.Listen(); err != nil {
+					t.Fatalf("Listen = %v", err)
 				}
 			}
 
@@ -554,8 +554,8 @@ func TestShutdownErrors(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			srv := newServer(tc.node, 443)
-			if _, err := srv.ListenFunnel(); err != nil {
-				t.Fatalf("ListenFunnel = %v", err)
+			if _, err := srv.Listen(); err != nil {
+				t.Fatalf("Listen = %v", err)
 			}
 
 			err := srv.Close()
@@ -592,7 +592,7 @@ func TestAfterClose(t *testing.T) {
 		{
 			name: "listen funnel",
 			call: func(s *Server) error {
-				_, err := s.ListenFunnel()
+				_, err := s.Listen()
 				return err
 			},
 		},

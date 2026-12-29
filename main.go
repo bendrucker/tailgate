@@ -107,7 +107,7 @@ func main() {
 	}
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	err = serve(ctx, logger, node, cfg, options{OpenLoginURL: *openLogin, ConfigPath: *configPath, Level: level})
+	err = serve(ctx, logger, node, node.Identify, cfg, options{OpenLoginURL: *openLogin, ConfigPath: *configPath, Level: level})
 	stop()
 	// A canceled context is the signal that asked tailgate to stop, so it
 	// reports the shutdown it completed rather than a failure.
