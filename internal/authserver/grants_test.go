@@ -9,15 +9,12 @@ import (
 	"strings"
 	"testing"
 
-	"tailscale.com/client/tailscale/apitype"
-	"tailscale.com/tailcfg"
-
 	"github.com/bendrucker/tailgate/internal/auth"
 )
 
 var grantField = regexp.MustCompile(`name="grant" value="([^"]+)"`)
 
-func (f *fixture) revoke(grant, origin string, who *apitype.WhoIsResponse) *httptest.ResponseRecorder {
+func (f *fixture) revoke(grant, origin string, who auth.Identity) *httptest.ResponseRecorder {
 	f.identify.who = who
 	req := httptest.NewRequest(http.MethodPost, GrantsPath, strings.NewReader(url.Values{"grant": {grant}}.Encode()))
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
@@ -74,12 +71,11 @@ func TestGrantsListAndRevoke(t *testing.T) {
 }
 
 func TestGrantsRevokeRefusals(t *testing.T) {
-	stranger := person()
-	stranger.UserProfile = &tailcfg.UserProfile{ID: 999, LoginName: "someone@example.com"}
+	stranger := tailnetIdentity("999", "someone@example.com", "")
 	for _, tc := range []struct {
 		name   string
 		origin string
-		who    *apitype.WhoIsResponse
+		who    auth.Identity
 		grant  string
 		status int
 	}{
@@ -120,9 +116,7 @@ func TestGrantsRefusedOffTailnet(t *testing.T) {
 func TestGrantsListOnlyTheCallers(t *testing.T) {
 	f := newFixture(t)
 	f.redeem(t, f.codeForm(f.authorize(t)))
-	stranger := person()
-	stranger.UserProfile = &tailcfg.UserProfile{ID: 999, LoginName: "someone@example.com"}
-	f.identify.who = stranger
+	f.identify.who = tailnetIdentity("999", "someone@example.com", "")
 	if ids := f.listedGrants(t); len(ids) != 0 {
 		t.Errorf("another person's grants listed: %v", ids)
 	}

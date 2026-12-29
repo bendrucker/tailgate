@@ -38,7 +38,6 @@ package router
 
 import (
 	"context"
-	"crypto/tls"
 	"errors"
 	"fmt"
 	"io"
@@ -51,8 +50,6 @@ import (
 	"runtime/debug"
 	"strings"
 	"time"
-
-	"tailscale.com/ipn"
 
 	"github.com/bendrucker/tailgate/internal/audit"
 	"github.com/bendrucker/tailgate/internal/auth"
@@ -310,6 +307,12 @@ func New(opts Options) (*Router, error) {
 	return rt, nil
 }
 
+// Addresses reports where a connection came from: the client address its
+// requests are attributed to, and the tailnet peer that can identify a person,
+// when there is one. The listener's ingress supplies it, since only the
+// ingress knows where on its connections those addresses are.
+type Addresses func(c net.Conn) (client netip.Addr, peer netip.AddrPort, hasPeer bool)
+
 // Server returns an http.Server serving h with the header-phase limits every
 // internet-facing tailgate listener needs. It exists so wiring a listener
 // cannot omit them: a zero-valued http.Server reads headers with no deadline
@@ -320,10 +323,10 @@ func New(opts Options) (*Router, error) {
 // an SSE stream held open for the life of a session, so a whole-request
 // deadline would sever it. Each transport bounds its own exchange instead, and
 // the request body gets a deadline of its own that ends once it has arrived.
-func Server(h http.Handler) *http.Server {
+func Server(h http.Handler, addrs Addresses) *http.Server {
 	return &http.Server{
 		Handler:           boundBody(h, DefaultBodyTimeout),
-		ConnContext:       connContext,
+		ConnContext:       connContext(addrs),
 		ReadHeaderTimeout: DefaultReadHeaderTimeout,
 		MaxHeaderBytes:    DefaultMaxHeaderBytes,
 		IdleTimeout:       DefaultIdleTimeout,
@@ -371,76 +374,24 @@ func (b *deadlineBody) Read(p []byte) (int, error) {
 // other connection with it. One is recovered into the context the connection
 // arrived with, which carries no peer address: a connection that could not be
 // inspected identifies no one.
-func connContext(parent context.Context, c net.Conn) (ctx context.Context) {
-	defer func() {
-		if recovered := recover(); recovered != nil {
-			slog.Default().Error("panic reading a connection's addresses",
-				"panic", recovered,
-				"stack", string(debug.Stack()),
-			)
-			ctx = parent
+func connContext(addrs Addresses) func(context.Context, net.Conn) context.Context {
+	return func(parent context.Context, c net.Conn) (ctx context.Context) {
+		defer func() {
+			if recovered := recover(); recovered != nil {
+				slog.Default().Error("panic reading a connection's addresses",
+					"panic", recovered,
+					"stack", string(debug.Stack()),
+				)
+				ctx = parent
+			}
+		}()
+		client, peer, hasPeer := addrs(c)
+		ctx = auth.WithClientAddr(parent, client)
+		if hasPeer {
+			ctx = auth.WithPeerAddr(ctx, peer)
 		}
-	}()
-	ctx = auth.WithClientAddr(parent, clientAddr(c))
-	if peer, ok := peerAddr(c); ok {
-		ctx = auth.WithPeerAddr(ctx, peer)
+		return ctx
 	}
-	return ctx
-}
-
-// unwrap strips the TLS layer the Funnel listener adds so the connection
-// underneath can be inspected.
-func unwrap(c net.Conn) net.Conn {
-	if tc, ok := c.(*tls.Conn); ok {
-		return tc.NetConn()
-	}
-	return c
-}
-
-// clientAddr recovers the address the request originated from. Over Funnel the
-// connection's RemoteAddr is the relaying tailnet node, and the client's own
-// address is carried on the [ipn.FunnelConn] the TLS listener wraps. An address
-// that cannot be recovered comes back as the zero Addr.
-func clientAddr(c net.Conn) netip.Addr {
-	c = unwrap(c)
-	if fc, ok := c.(*ipn.FunnelConn); ok {
-		return fc.Src.Addr()
-	}
-	if ap, ok := remoteAddrPort(c); ok {
-		return ap.Addr()
-	}
-	return netip.Addr{}
-}
-
-// peerAddr recovers the tailnet address a direct connection came from, which
-// WhoIs can resolve to a person. A Funnel connection yields nothing: its
-// RemoteAddr is the Tailscale ingress relay, itself a tailnet peer, and
-// resolving it would name the relay as the person authorizing a client.
-func peerAddr(c net.Conn) (netip.AddrPort, bool) {
-	c = unwrap(c)
-	if _, ok := c.(*ipn.FunnelConn); ok {
-		return netip.AddrPort{}, false
-	}
-	return remoteAddrPort(c)
-}
-
-// remoteAddrPort parses the connection's remote address. A connection may
-// have none: tsnet's netstack returns a nil net.Addr once the peer has reset
-// the connection, which a tailnet peer can arrange between its handshake and
-// the accept.
-func remoteAddrPort(c net.Conn) (netip.AddrPort, bool) {
-	if c == nil {
-		return netip.AddrPort{}, false
-	}
-	remote := c.RemoteAddr()
-	if remote == nil {
-		return netip.AddrPort{}, false
-	}
-	ap, err := netip.ParseAddrPort(remote.String())
-	if err != nil || !ap.IsValid() {
-		return netip.AddrPort{}, false
-	}
-	return ap, true
 }
 
 // ServeHTTP runs the request pipeline. The panic recovery is outermost, so a

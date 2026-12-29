@@ -18,6 +18,15 @@ type Identity struct {
 	Claims  map[string]any
 }
 
+// UnidentifiedError is an identity source's refusal to put a person behind a
+// connection it did resolve, such as one from a relay or a tagged node. Its
+// reason is safe to show the person, unlike a failed lookup's error.
+type UnidentifiedError struct {
+	Reason string
+}
+
+func (u *UnidentifiedError) Error() string { return u.Reason }
+
 // Decision is the outcome of an authorization check. It is recorded verbatim in
 // the audit log.
 type Decision struct {

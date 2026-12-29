@@ -16,7 +16,6 @@ import (
 	"time"
 
 	"github.com/google/go-cmp/cmp"
-	"tailscale.com/client/tailscale/apitype"
 
 	"github.com/bendrucker/tailgate/internal/auth"
 	"github.com/bendrucker/tailgate/internal/config"
@@ -80,9 +79,9 @@ func (n *fakeNode) Up(ctx context.Context) (string, error) {
 		errors.Join(errors.New("tsnet: operation not permitted"), ctx.Err()))
 }
 
-// ListenFunnel hands back a loopback listener, so the HTTP server serving on
-// it behaves as it does over Funnel.
-func (n *fakeNode) ListenFunnel() (net.Listener, error) {
+// Listen hands back a loopback listener, so the HTTP server serving on it
+// behaves as it does over Funnel.
+func (n *fakeNode) Listen() (net.Listener, error) {
 	n.steps.record("listen")
 	if n.listenErr != nil {
 		return nil, n.listenErr
@@ -100,8 +99,12 @@ func (n *fakeNode) ListenFunnel() (net.Listener, error) {
 	return listener, nil
 }
 
-func (n *fakeNode) WhoIs(context.Context, netip.AddrPort) (*apitype.WhoIsResponse, error) {
-	return nil, errors.New("no tailnet in this test")
+func (n *fakeNode) Addresses(net.Conn) (netip.Addr, netip.AddrPort, bool) {
+	return netip.Addr{}, netip.AddrPort{}, false
+}
+
+func (n *fakeNode) Identify(context.Context, netip.AddrPort) (auth.Identity, error) {
+	return auth.Identity{}, errors.New("no tailnet in this test")
 }
 
 func (n *fakeNode) StopAccepting() error {
@@ -295,7 +298,9 @@ func TestServe(t *testing.T) {
 			ctx, cancel := context.WithCancel(t.Context())
 			defer cancel()
 			served := make(chan error, 1)
-			go func() { served <- serve(ctx, discardLogger(), tc.node, cfg, options{ConfigPath: path}) }()
+			go func() {
+				served <- serve(ctx, discardLogger(), tc.node, tc.node.Identify, cfg, options{ConfigPath: path})
+			}()
 
 			if tc.wantErr {
 				if err := <-served; err == nil {

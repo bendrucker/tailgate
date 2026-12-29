@@ -133,7 +133,7 @@ func TestRevocationEndsAnOpenStream(t *testing.T) {
 	})
 	issued := h.issue(t, tokens)
 	bystander := h.issue(t, tokens)
-	front := httptest.NewServer(Server(h.router).Handler)
+	front := httptest.NewServer(Server(h.router, remoteAddresses).Handler)
 	// Registered before any stream opens, so each stream closes first and
 	// the server is not left waiting on one.
 	t.Cleanup(front.Close)
@@ -197,7 +197,7 @@ func TestTokenExpiryEndsAnOpenStream(t *testing.T) {
 		o.Upstreams[0].Transport = httptransport.New(target, slog.New(slog.DiscardHandler))
 	})
 	old := h.issue(t, tokens)
-	front := httptest.NewServer(Server(h.router).Handler)
+	front := httptest.NewServer(Server(h.router, remoteAddresses).Handler)
 	// Registered before any stream opens, so each stream closes first and
 	// the server is not left waiting on one.
 	t.Cleanup(front.Close)

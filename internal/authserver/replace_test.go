@@ -6,12 +6,9 @@ import (
 	"net/url"
 	"regexp"
 	"slices"
-	"strconv"
 	"strings"
 	"testing"
 	"time"
-
-	"tailscale.com/tailcfg"
 
 	"github.com/bendrucker/tailgate/internal/auth"
 )
@@ -144,9 +141,7 @@ func TestConsentRefusesAGrantItDidNotOffer(t *testing.T) {
 func TestConsentOffersOnlyThePersonsGrants(t *testing.T) {
 	f := newFixture(t)
 	f.redeem(t, f.codeForm(f.authorize(t)))
-	stranger := person()
-	stranger.UserProfile = &tailcfg.UserProfile{ID: 999, LoginName: "someone@example.com"}
-	f.identify.who = stranger
+	f.identify.who = tailnetIdentity("999", "someone@example.com", "")
 	if _, choices := f.offered(t, f.authorizeQuery()); len(choices) != 0 {
 		t.Errorf("consent page offers another person's grants: %v", choices)
 	}
@@ -164,5 +159,5 @@ func TestConsentPageDescribesTheChoice(t *testing.T) {
 }
 
 func personSubject() string {
-	return strconv.FormatInt(int64(person().UserProfile.ID), 10)
+	return person().Subject
 }

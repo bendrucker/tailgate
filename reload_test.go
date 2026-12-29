@@ -15,7 +15,6 @@ import (
 	"testing"
 
 	"github.com/google/go-cmp/cmp"
-	"tailscale.com/client/tailscale/apitype"
 
 	"github.com/bendrucker/tailgate/internal/audit"
 	"github.com/bendrucker/tailgate/internal/auth"
@@ -312,8 +311,8 @@ func realReloader(t *testing.T, path string) (*reloader, *auth.Tokens, *resource
 		HasUpstream: routes.HasUpstream,
 		Authorize:   routes.Authorize,
 		Tokens:      tokens,
-		Identify: func(context.Context, netip.AddrPort) (*apitype.WhoIsResponse, error) {
-			return nil, errors.New("no tailnet in this test")
+		Identify: func(context.Context, netip.AddrPort) (auth.Identity, error) {
+			return auth.Identity{}, errors.New("no tailnet in this test")
 		},
 		Clients: cimd.NewFetcher(http.DefaultClient),
 		Logger:  logger,

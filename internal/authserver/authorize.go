@@ -6,10 +6,6 @@ import (
 	"net/netip"
 	"net/url"
 	"slices"
-	"strconv"
-
-	"tailscale.com/client/tailscale/apitype"
-	"tailscale.com/tailcfg/peercap"
 
 	"github.com/bendrucker/tailgate/internal/auth"
 	"github.com/bendrucker/tailgate/internal/cimd"
@@ -338,43 +334,16 @@ const keepGrants = "new"
 // is safe to show the client: it names the category of refusal and nothing
 // about the tailnet.
 func (s *Server) identifyPeer(r *http.Request, peer netip.AddrPort) (auth.Identity, error) {
-	who, err := s.identify(r.Context(), peer)
+	identity, err := s.identify(r.Context(), peer)
+	if refusal, ok := errors.AsType[*auth.UnidentifiedError](err); ok {
+		s.logger.Warn("refusing the authorizing peer", "peer", peer, "err", logError(err))
+		return auth.Identity{}, refusal
+	}
 	if err != nil {
 		s.logger.Warn("could not identify the authorizing person", "peer", peer, "err", logError(err))
 		return auth.Identity{}, errors.New("the person authorizing could not be identified on the tailnet")
 	}
-	identity, err := identityOf(who)
-	if err != nil {
-		s.logger.Warn("refusing the authorizing peer", "peer", peer, "err", logError(err))
-		return auth.Identity{}, err
-	}
 	return identity, nil
-}
-
-// The subject is the bare decimal tailnet user ID, so an allowlist written for
-// it needs no prefix, and the email is the tailnet login name.
-//
-// A Funnel connection never gets this far, since the router gives it no peer
-// address. Were one to, its peer would be the Tailscale ingress relay, a node
-// the tailnet admits only to reach peer APIs and which holds the ingress
-// capability, so either mark refuses the peer here without relying on the
-// router.
-func identityOf(who *apitype.WhoIsResponse) (auth.Identity, error) {
-	switch {
-	case who == nil || who.Node == nil || who.UserProfile == nil:
-		return auth.Identity{}, errors.New("the tailnet reported no person behind the connection")
-	case who.Node.UnsignedPeerAPIOnly || who.CapMap.HasCapability(peercap.Ingress):
-		return auth.Identity{}, errors.New("a Funnel relay cannot authorize a client, since no person is behind it")
-	case who.Node.IsTagged():
-		return auth.Identity{}, errors.New("a tagged node cannot authorize a client, since no person is behind it")
-	case who.UserProfile.ID == 0 || who.UserProfile.LoginName == "":
-		return auth.Identity{}, errors.New("the tailnet reported no user behind the connection")
-	}
-	return auth.Identity{
-		Subject: strconv.FormatInt(int64(who.UserProfile.ID), 10),
-		Email:   who.UserProfile.LoginName,
-		Claims:  map[string]any{"name": who.UserProfile.DisplayName},
-	}, nil
 }
 
 func displayName(id auth.Identity) string {

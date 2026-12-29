@@ -41,8 +41,6 @@ import (
 	"sync"
 	"time"
 
-	"tailscale.com/client/tailscale/apitype"
-
 	"github.com/bendrucker/tailgate/internal/auth"
 	"github.com/bendrucker/tailgate/internal/cimd"
 	"github.com/bendrucker/tailgate/internal/resource"
@@ -93,9 +91,10 @@ const (
 	maxPendingPerSubject = 8
 )
 
-// Identify resolves a tailnet peer address to the node and person behind it.
-// (*tsnetserver.Server).WhoIs implements it.
-type Identify func(ctx context.Context, peer netip.AddrPort) (*apitype.WhoIsResponse, error)
+// Identify resolves a tailnet peer address to the person behind it. A refusal
+// to name one is an [*auth.UnidentifiedError], and any other error is a failed
+// lookup. (*tsnetserver.Server).Identify implements it.
+type Identify func(ctx context.Context, peer netip.AddrPort) (auth.Identity, error)
 
 // Options configures [New].
 type Options struct {
