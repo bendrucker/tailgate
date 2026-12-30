@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net"
+	"net/http"
 	"net/netip"
 	"os"
 	"path/filepath"
@@ -254,8 +255,11 @@ func TestServe(t *testing.T) {
 		node *fakeNode
 		// tailnet pins the name the node must join under.
 		tailnet string
-		wantErr bool
-		steps   []string
+		// publicURL is ingress.public_url, which Funnel checks against the
+		// name the node joined as.
+		publicURL string
+		wantErr   bool
+		steps     []string
 	}{
 		{
 			name:  "serves until the context is canceled",
@@ -276,6 +280,19 @@ func TestServe(t *testing.T) {
 			steps:   []string{"up", "close node"},
 		},
 		{
+			name:      "a public URL the node did not join as never listens",
+			node:      &fakeNode{fqdn: testFQDN},
+			publicURL: "https://mcp.example.com",
+			wantErr:   true,
+			steps:     []string{"up", "close node"},
+		},
+		{
+			name:      "a public URL naming the joined host serves",
+			node:      &fakeNode{fqdn: testFQDN},
+			publicURL: "https://" + testFQDN,
+			steps:     []string{"up", "listen", "stop", "close node"},
+		},
+		{
 			name:    "a listener that cannot start stops the process",
 			node:    &fakeNode{fqdn: testFQDN, listenErr: listenErr},
 			wantErr: true,
@@ -290,6 +307,7 @@ func TestServe(t *testing.T) {
 				t.Fatalf("Load: %v", err)
 			}
 			cfg.Node.Tailnet = tc.tailnet
+			cfg.Ingress.PublicURL = tc.publicURL
 
 			steps := &recorder{}
 			tc.node.steps = steps
@@ -484,5 +502,69 @@ func TestTokenOptionsKeepTokensInStateDir(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(dir, tokenFileName)); err != nil {
 		t.Errorf("token file: %v", err)
+	}
+}
+
+// Under TLS ingress every canonical URL names the public host, so a request
+// naming another one is refused before it reaches a route.
+func TestServeChecksTheHostUnderTLSIngress(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "tailgate.hujson")
+	writeConfig(t, path, "tailgate", "http://127.0.0.1:9000/mcp", "1")
+	cfg, err := config.Load(path)
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	stateDir, err := os.MkdirTemp("", "tg") //nolint:usetesting // t.TempDir on macOS is longer than the admin socket address holds.
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(stateDir) })
+	cfg.Node = config.Node{StateDir: stateDir}
+	cfg.Ingress = config.Ingress{Mode: config.IngressTLS, PublicURL: "https://mcp.example.com:8443", Listen: ":8443"}
+	cfg.Consent = config.Consent{Identity: config.IdentityPasskey, People: []config.Person{{ID: "1", Email: "you@example.com"}}}
+
+	node := &fakeNode{fqdn: "mcp.example.com", steps: &recorder{}, listening: make(chan struct{})}
+	ctx, cancel := context.WithCancel(t.Context())
+	served := make(chan error, 1)
+	go func() { served <- serve(ctx, discardLogger(), node, nil, cfg, options{ConfigPath: path}) }()
+	t.Cleanup(func() {
+		cancel()
+		if err := <-served; err != nil {
+			t.Errorf("serve: %v", err)
+		}
+	})
+	select {
+	case <-node.listening:
+	case err := <-served:
+		t.Fatalf("serve returned before it listened: %v", err)
+	}
+	node.mu.Lock()
+	addr := node.listener.Addr().String()
+	node.mu.Unlock()
+
+	for _, tc := range []struct {
+		name string
+		host string
+		want int
+	}{
+		{name: "public host and port", host: "mcp.example.com:8443", want: http.StatusOK},
+		{name: "public host without its port", host: "mcp.example.com", want: http.StatusMisdirectedRequest},
+		{name: "another host", host: "tailgate.example.ts.net", want: http.StatusMisdirectedRequest},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, "http://"+addr+"/.well-known/oauth-authorization-server", nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			req.Host = tc.host
+			resp, err := http.DefaultClient.Do(req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			resp.Body.Close()
+			if resp.StatusCode != tc.want {
+				t.Fatalf("GET with Host %q = %d, want %d", tc.host, resp.StatusCode, tc.want)
+			}
+		})
 	}
 }
