@@ -7,7 +7,7 @@ require (
 	github.com/go-webauthn/webauthn v0.18.2
 	github.com/google/go-cmp v0.7.0
 	github.com/tailscale/hujson v0.0.0-20261214173757-8cf2fc3ee7af
-	hegel.dev/go/hegel v0.11.4
+	hegel.dev/go/hegel v0.11.5
 	tailscale.com v1.106.8
 )
 
