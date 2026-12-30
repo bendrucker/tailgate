@@ -202,13 +202,14 @@ tailgate speaks every MCP revision from [2024-11-05](https://modelcontextprotoco
 3. Build the token store and the authorization server over the node's `Identify`, which maps `WhoIs` to a person.
 4. Assemble the router.
 5. With `state_dir` set, bind `admin.sock` there for `tailgate enroll`.
-6. Serve Funnel.
+6. With `admin` set, serve the admin page (`internal/adminui`) on its tailnet-only listener.
+7. Serve Funnel.
 
 ## Reload
 
 The router is the one piece a configuration change rebuilds. On `SIGHUP`:
 
-1. Load the file again, refusing a changed `node` section.
+1. Load the file again, refusing a changed `node`, `consent`, or `admin` section.
 2. Run the same router assembly startup did.
 3. Swap the new router in atomically behind the listener.
 4. Drain and close the previous router in the background under the shutdown deadline.

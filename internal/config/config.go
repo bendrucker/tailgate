@@ -60,8 +60,10 @@ func OwnerOnly(name string, info fs.FileInfo, holds string) error {
 
 // Config is the parsed tailgate configuration.
 type Config struct {
-	Node      Node
-	Consent   Consent
+	Node    Node
+	Consent Consent
+	// Admin is the admin console, or nil when the file configures none.
+	Admin     *Admin
 	Upstreams []Upstream
 	Policy    []Rule
 	// Favicon is the path to an icon image served at /favicon.ico, along with
@@ -109,6 +111,7 @@ func parseLogLevel(name string) (slog.Level, error) {
 type document struct {
 	Node      Node       `json:"node"`
 	Consent   Consent    `json:"consent"`
+	Admin     *Admin     `json:"admin,omitempty"`
 	Upstreams []upstream `json:"upstreams"`
 	Policy    []Rule     `json:"policy"`
 	Favicon   string     `json:"favicon,omitempty"`
@@ -290,7 +293,10 @@ func (d *document) parse() (*Config, error) {
 	if err := d.Consent.validate(d.Node); err != nil {
 		return nil, err
 	}
-	cfg := &Config{Node: d.Node, Consent: d.Consent, Policy: d.Policy, Favicon: d.Favicon, LogLevel: level}
+	if err := d.Admin.validate(d.Node); err != nil {
+		return nil, err
+	}
+	cfg := &Config{Node: d.Node, Consent: d.Consent, Admin: d.Admin, Policy: d.Policy, Favicon: d.Favicon, LogLevel: level}
 
 	names := make(map[string]bool, len(d.Upstreams))
 	for _, u := range d.Upstreams {

@@ -211,6 +211,23 @@ anchor apple generic and identifier "dev.bendrucker.tailgate" and certificate le
 
 Get the filled-in requirement from [`codesign -d -r -`](#installing). Any release passes wherever it is installed, and a `go install` build fails. Record the requirement in a comment beside the upstream in the config.
 
+## Admin Page
+
+An `admin` section serves a read-only status page to the tailnet:
+
+```hujson
+"admin": {
+  "port": 8080,
+  "people": ["you@example.com"],
+},
+```
+
+The page listens at `https://<node fqdn>:<port>` on a tailnet-only listener under the node's own certificate. The port must differ from `node.port`, which Funnel serves to the internet. Each request is resolved with `WhoIs`, and a tagged node or a login missing from `people` gets `403`. Tailnet ACLs still decide which devices can connect to the port.
+
+The page shows uptime, the consent profile, whether tokens are kept on disk, the last reload's outcome, each upstream with a reachability check, and the people holding passkeys or live grants. An HTTP upstream is checked by opening a connection to it, and a stdio upstream by finding its command on the `PATH`. The check doesn't send a request or start an MCP session.
+
+The `admin` section is fixed for the life of the process, so a reload that changes it is refused.
+
 ## Tailnet Prerequisites
 
 Grant the `funnel` node attribute to tailgate's node in the tailnet policy. Without it, Funnel fails at the public edge.

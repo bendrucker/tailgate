@@ -11,6 +11,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	"github.com/bendrucker/tailgate/internal/auth"
 	"github.com/bendrucker/tailgate/internal/config"
@@ -51,6 +52,10 @@ type reloader struct {
 	// shutdown must not swap in a router nothing will ever drain.
 	stopped bool
 	router  atomic.Pointer[served]
+	// config is the configuration the router in service was built from.
+	config atomic.Pointer[config.Config]
+	// last is the outcome of the most recent reload, for the admin console.
+	last atomic.Pointer[ReloadOutcome]
 	// retiring counts routers draining in the background, so shutdown waits
 	// for them.
 	retiring sync.WaitGroup
@@ -84,7 +89,25 @@ func (r *reloader) start(cfg *config.Config, build func(*config.Config) (served,
 	}
 	r.build = build
 	r.router.Store(&current)
+	r.config.Store(cfg)
 	return nil
+}
+
+// ReloadOutcome is when the most recent reload ran and why it was refused, if
+// it was.
+type ReloadOutcome struct {
+	At  time.Time
+	Err error
+}
+
+// Config is the configuration in service, or nil before start.
+func (r *reloader) Config() *config.Config {
+	return r.config.Load()
+}
+
+// LastReload is the most recent reload's outcome, or nil when none has run.
+func (r *reloader) LastReload() *ReloadOutcome {
+	return r.last.Load()
 }
 
 // current is the router in service, or nil before start has put one there.
@@ -154,12 +177,17 @@ func (r *reloader) Reload() error {
 	if consentChanged(r.consent, cfg.Consent) {
 		return r.refuse(errors.New("reload: consent changed, which takes a restart to apply"))
 	}
+	if running := r.config.Load(); running != nil && !reflect.DeepEqual(running.Admin, cfg.Admin) {
+		return r.refuse(errors.New("reload: admin changed, which takes a restart to apply"))
+	}
 	next, err := r.build(cfg)
 	if err != nil {
 		return r.refuse(fmt.Errorf("reload: %w", err))
 	}
 
 	previous := r.router.Swap(&next)
+	r.config.Store(cfg)
+	r.last.Store(&ReloadOutcome{At: time.Now()})
 	// The level changes last, so a reload refused above never leaves a
 	// level from a file that is not in service.
 	if r.level != nil {
@@ -174,6 +202,7 @@ func (r *reloader) Reload() error {
 }
 
 func (r *reloader) refuse(err error) error {
+	r.last.Store(&ReloadOutcome{At: time.Now(), Err: err})
 	r.logger.Error("reload refused, the running configuration stays in service", "path", r.path, "err", err)
 	return err
 }

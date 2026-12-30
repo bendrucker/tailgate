@@ -1,0 +1,53 @@
+{{define "console"}}<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>tailgate · {{.FQDN}}</title>
+<link rel="stylesheet" href="/static/pico.classless.min.css">
+<link rel="stylesheet" href="/static/console.css">
+</head>
+<body>
+<header>
+<nav>
+<ul><li><strong>tailgate</strong></li><li><code>{{.FQDN}}</code></li></ul>
+<ul><li class="viewer"><small>{{if .Viewer.Claims.name}}{{.Viewer.Claims.name}} · {{end}}{{.Viewer.Email}}</small></li><li><a href="/">Refresh</a></li></ul>
+</nav>
+</header>
+<main>
+<section>
+<h2>Status</h2>
+<table>
+<tbody>
+<tr><th scope="row">Serving</th><td><code>https://{{.FQDN}}{{if ne .Port 443}}:{{.Port}}{{end}}</code></td></tr>
+<tr><th scope="row">Up for</th><td>{{ago .Now .Started}} <small>since {{.Started.Format "2006-01-02 15:04 MST"}}</small></td></tr>
+<tr><th scope="row">Consent</th><td><code>{{.Consent}}</code></td></tr>
+<tr><th scope="row">Token state</th><td>{{if .Persistent}}<mark class="ok">On disk</mark> Tokens and passkeys persist across restarts.{{else}}<mark class="bad">In memory</mark> A restart sends every client back through consent.{{end}}</td></tr>
+<tr><th scope="row">Last reload</th><td>{{with .Reload}}{{if .Err}}<mark class="bad">Refused</mark> {{ago $.Now .At}} ago <small>{{.Err}}</small>{{else}}<mark class="ok">Applied</mark> {{ago $.Now .At}} ago{{end}}{{else}}None since start{{end}}</td></tr>
+<tr><th scope="row">Version</th><td><code>{{.Version}}</code></td></tr>
+</tbody>
+</table>
+</section>
+<section>
+<h2>Upstreams</h2>
+{{if .Upstreams}}<table>
+<thead><tr><th scope="col">Upstream</th><th scope="col">Transport</th><th scope="col">Reachable</th></tr></thead>
+<tbody>
+{{range .Upstreams}}<tr><td><strong>/mcp/{{.Name}}</strong><small class="mono">{{.Target}}</small></td><td>{{.Transport}}</td><td>{{if .Check.OK}}<mark class="ok">Yes</mark>{{else}}<mark class="bad">No</mark>{{end}} <small>{{.Check.Detail}}</small></td></tr>
+{{end}}</tbody>
+</table>{{else}}<p>No upstreams are configured.</p>{{end}}
+</section>
+<section>
+<h2>People</h2>
+{{if .People}}<table>
+<thead><tr><th scope="col">Login</th><th scope="col">Name</th><th scope="col">Passkeys</th><th scope="col">Live grants</th></tr></thead>
+<tbody>
+{{range .People}}<tr><td>{{if .Login}}{{.Login}}{{else}}<small>subject</small> <code>{{.Subject}}</code>{{end}}</td><td>{{.Name}}</td><td>{{if .Passkeys}}{{.Passkeys}}{{else}}<mark class="bad">None</mark>{{end}}</td><td>{{.Grants}}</td></tr>
+{{end}}</tbody>
+</table>{{else}}<p>Nobody has enrolled a passkey or approved a client yet.</p>{{end}}
+</section>
+</main>
+<footer><small>Read-only. Rendered {{.Now.Format "2006-01-02 15:04:05 MST"}}.</small></footer>
+</body>
+</html>{{end}}

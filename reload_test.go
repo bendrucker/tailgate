@@ -111,8 +111,18 @@ func TestReloadSwapsAndRetires(t *testing.T) {
 		t.Error("Authorize does not reflect the first router's policy")
 	}
 
+	if routes.LastReload() != nil {
+		t.Error("LastReload reports a reload before any ran")
+	}
+	first := routes.Config()
 	if err := routes.Reload(); err != nil {
 		t.Fatalf("Reload: %v", err)
+	}
+	if last := routes.LastReload(); last == nil || last.Err != nil {
+		t.Errorf("LastReload = %+v, want an applied reload", last)
+	}
+	if routes.Config() == first {
+		t.Error("Config is still the configuration the process started with")
 	}
 	if got := servedBy(t, routes); got != "router-2" {
 		t.Errorf("served by %q after the reload, want router-2", got)
@@ -227,6 +237,21 @@ func TestReloadRefusals(t *testing.T) {
 			reason: "node.hostname changed",
 		},
 		{
+			name: "admin section changed",
+			edit: func(t *testing.T, path string) {
+				t.Helper()
+				raw := fmt.Sprintf(`{
+  "node": {"hostname": "tailgate", "port": 443},
+  "admin": {"port": 8080, "people": ["you@example.com"]},
+  "upstreams": [{"name": %q, "transport": "http", "url": "http://127.0.0.1:9000/mcp"}],
+}`, testUpstream)
+				if err := os.WriteFile(path, []byte(raw), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			},
+			reason: "admin changed",
+		},
+		{
 			name:     "router does not build",
 			edit:     func(*testing.T, string) {},
 			buildErr: buildErr,
@@ -255,6 +280,9 @@ func TestReloadRefusals(t *testing.T) {
 			}
 			if steps := steps.recorded(); len(steps) != 0 {
 				t.Errorf("a refused reload tore something down: %v", steps)
+			}
+			if last := routes.LastReload(); last == nil || !errors.Is(last.Err, err) {
+				t.Errorf("LastReload = %+v, want the refusal", last)
 			}
 		})
 	}
