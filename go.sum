@@ -261,8 +261,8 @@ google.golang.org/protobuf v1.36.12 h1:pJOKDDOyeXErUroCihFAd5LQuwXBSpVnKGrj5o/fw
 google.golang.org/protobuf v1.36.12/go.mod h1:HTf+CrKn2C3g5S8VImy6tdcUvCska2kB7j23XfzDpco=
 gvisor.dev/gvisor v0.0.0-20261117040555-0303b2605d5e h1:C8oki8tmVQV5lF7v9bLrdxu4q5Q1tpybmOtQNUmRiHQ=
 gvisor.dev/gvisor v0.0.0-20261117040555-0303b2605d5e/go.mod h1:AGCFHJ8yer01MsPbOE1JJtEOoLx79kr4ranU2wAm67k=
-hegel.dev/go/hegel v0.11.3 h1:Q/vg2P8xWvv0PngNUdwrJcf8fUxBA/UtN1Gb735PeHM=
-hegel.dev/go/hegel v0.11.3/go.mod h1:xdph8WaOn+lLsWN0niXDviWSSl2Q2Q9m7PaZTm8heE4=
+hegel.dev/go/hegel v0.11.4 h1:m6FnttSAmVvPvPEz5mAS84rCz+m2g7Rx/hYpof8HWnE=
+hegel.dev/go/hegel v0.11.4/go.mod h1:xdph8WaOn+lLsWN0niXDviWSSl2Q2Q9m7PaZTm8heE4=
 honnef.co/go/tools v0.8.2 h1:+jPbCzuYxYrcoOvCecYUFDj+XJQRmzIhJmlbpps21Zk=
 honnef.co/go/tools v0.8.2/go.mod h1:xG1Q4n+mg3bKZrO6RWFA9jFlkqplflmDRHGeuexiLDs=
 howett.net/plist v1.0.0 h1:7CrbWYbPPO/PyNy38b2EB/+gYbjCe2DXBxgtOOZbSQM=
