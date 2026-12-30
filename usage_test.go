@@ -18,7 +18,8 @@ its own node, issues and verifies the OAuth tokens its clients present, and
 proxies authorized requests to HTTP and stdio MCP upstreams at /mcp/<name>.
 
 Usage:
-  tailgate [flags]  serve the configured upstreams
+  tailgate [flags]                  serve the configured upstreams
+  tailgate enroll [flags] <login>   print a link that enrolls a passkey for <login>
 
 Flags:
   -config string
@@ -58,6 +59,12 @@ func TestDispatch(t *testing.T) {
 			args:   []string{"hlep", "-config", "x"},
 			code:   2,
 			stderr: "tailgate: unknown command \"hlep\"\nRun 'tailgate -h' for usage.\n",
+		},
+		{
+			name:   "enroll without a login is refused",
+			args:   []string{"enroll", "-config", "x"},
+			code:   2,
+			stderr: "tailgate enroll: name the person by their tailnet login, like tailgate enroll you@example.com\nRun 'tailgate -h' for usage.\n",
 		},
 		{
 			name:   "command after the flags is refused",

@@ -29,10 +29,11 @@ import (
 // tailgate's own origin, after the person unlocks it, so a signature over the
 // pending request's challenge is the person's approval.
 //
-// A person's first approval enrolls the passkey instead. Nothing exists yet to
-// prove it against, so that one ceremony is trusted on first use, and every
-// approval after it must be signed by that passkey. A second enrollment is
-// refused.
+// A passkey is enrolled with a code the operator creates on the host, which
+// names the person it is for. Without node.state_dir there is no admin socket
+// to create one, so there a person's first approval enrolls the passkey
+// instead: nothing exists yet to prove it against, so that one ceremony is
+// trusted on first use, and a second first-use enrollment is refused.
 //
 // This is the part of WebAuthn tailgate needs and no more: one algorithm,
 // ES256, which every platform authenticator supports; no attestation, since
@@ -108,22 +109,7 @@ func (s *Server) beginPasskey(identity auth.Identity) (passkeyCeremony, []byte, 
 
 	var options any
 	if len(enrolled) == 0 {
-		options = map[string]any{
-			"challenge": b64.EncodeToString(challenge),
-			"rp":        map[string]string{"id": s.rp.id, "name": "tailgate"},
-			"user": map[string]string{
-				"id":          b64.EncodeToString(userHandle(identity)),
-				"name":        identity.Email,
-				"displayName": displayName(identity),
-			},
-			"pubKeyCredParams": []map[string]any{{"type": "public-key", "alg": coseES256}},
-			"authenticatorSelection": map[string]string{
-				"residentKey":      "preferred",
-				"userVerification": "required",
-			},
-			"attestation": "none",
-			"timeout":     timeout,
-		}
+		options = s.creationOptions(identity, challenge, nil)
 	} else {
 		allow := make([]map[string]string, len(enrolled))
 		for i, p := range enrolled {
@@ -140,6 +126,38 @@ func (s *Server) beginPasskey(identity auth.Identity) (passkeyCeremony, []byte, 
 	ceremony := passkeyCeremony{challenge: challenge, enroll: len(enrolled) == 0}
 	page, err := json.Marshal(map[string]any{"enroll": ceremony.enroll, "publicKey": options})
 	return ceremony, page, err
+}
+
+// creationOptions are the options for a ceremony that creates identity's
+// passkey, excluding the passkeys in exclude so an authenticator already
+// enrolled is not enrolled twice. The passkey must be discoverable, so a
+// later sign-in can find it without tailgate naming the person first.
+func (s *Server) creationOptions(identity auth.Identity, challenge []byte, exclude []auth.Passkey) map[string]any {
+	options := map[string]any{
+		"challenge": b64.EncodeToString(challenge),
+		"rp":        map[string]string{"id": s.rp.id, "name": "tailgate"},
+		"user": map[string]string{
+			"id":          b64.EncodeToString(userHandle(identity)),
+			"name":        identity.Email,
+			"displayName": displayName(identity),
+		},
+		"pubKeyCredParams": []map[string]any{{"type": "public-key", "alg": coseES256}},
+		"authenticatorSelection": map[string]any{
+			"residentKey":        "required",
+			"requireResidentKey": true,
+			"userVerification":   "required",
+		},
+		"attestation": "none",
+		"timeout":     passkeyTimeout.Milliseconds(),
+	}
+	if len(exclude) > 0 {
+		list := make([]map[string]string, len(exclude))
+		for i, p := range exclude {
+			list[i] = map[string]string{"type": "public-key", "id": b64.EncodeToString(p.ID)}
+		}
+		options["excludeCredentials"] = list
+	}
+	return options
 }
 
 // passkeyResponse is what the consent page's script posts: the browser's

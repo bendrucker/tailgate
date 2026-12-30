@@ -22,7 +22,8 @@ its own node, issues and verifies the OAuth tokens its clients present, and
 proxies authorized requests to HTTP and stdio MCP upstreams at /mcp/<name>.
 
 Usage:
-  tailgate [flags]  serve the configured upstreams
+  tailgate [flags]                  serve the configured upstreams
+  tailgate enroll [flags] <login>   print a link that enrolls a passkey for <login>
 
 Flags:
 `
@@ -63,6 +64,9 @@ func main() {
 		case "help":
 			flag.CommandLine.SetOutput(os.Stdout)
 			usage()
+			return
+		case "enroll":
+			enroll(os.Args[2:])
 			return
 		default:
 			refusef("tailgate: unknown command %q", os.Args[1])

@@ -120,6 +120,10 @@ type Options struct {
 	Logger *slog.Logger
 	// Clock drives every lifetime. Nil uses time.Now.
 	Clock func() time.Time
+	// FirstUseEnrollment lets a person with no passkey enroll one on their
+	// first approval. Off, a passkey is enrolled only with a code from
+	// CreateEnrollment, which is how a deployment with an admin socket runs.
+	FirstUseEnrollment bool
 }
 
 // Server is the authorization server. It is safe for concurrent use.
@@ -135,9 +139,14 @@ type Server struct {
 	logger      *slog.Logger
 	now         func() time.Time
 	document    []byte
+	firstUse    bool
 
 	pending *table[pendingAuthorization]
 	codes   *table[authorizationCode]
+	// enrollments are the enrollment codes the operator created, and
+	// ceremonies the creation ceremonies an enroll page started with one.
+	enrollments *table[enrollment]
+	ceremonies  *table[enrollCeremony]
 	// redeemed maps a redeemed code to the grant it was issued under, so a
 	// replay can revoke the grant without the table holding its tokens.
 	redeemed *table[string]
@@ -217,6 +226,9 @@ func New(opts Options) (*Server, error) {
 		logger:      logger,
 		now:         now,
 		document:    document,
+		firstUse:    opts.FirstUseEnrollment,
+		enrollments: newTable[enrollment](maxEnrollments, enrollmentTTL, now),
+		ceremonies:  newTable[enrollCeremony](maxPending, pendingTTL, now),
 		pending:     newTable[pendingAuthorization](maxPending, pendingTTL, now),
 		codes:       newTable[authorizationCode](maxCodes, codeTTL, now),
 		redeemed:    newTable[string](maxRedeemed, redeemedTTL, now),
@@ -226,7 +238,7 @@ func New(opts Options) (*Server, error) {
 // Handles reports whether path is one of the authorization server's endpoints.
 func (s *Server) Handles(path string) bool {
 	switch path {
-	case AuthorizePath, PasskeyFailurePath, TokenPath, GrantsPath, MetadataPath:
+	case AuthorizePath, PasskeyFailurePath, TokenPath, GrantsPath, EnrollPath, MetadataPath:
 		return true
 	}
 	name, ok := strings.CutPrefix(path, MetadataPath+upstreamPathPrefix)
@@ -250,6 +262,8 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		s.serveToken(w, r)
 	case GrantsPath:
 		s.serveGrants(w, r)
+	case EnrollPath:
+		s.serveEnroll(w, r)
 	default:
 		if s.Handles(r.URL.Path) {
 			s.serveMetadata(w, r)

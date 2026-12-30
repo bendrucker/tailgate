@@ -87,14 +87,27 @@ The tailnet names the device, not who is at it, so any program there could post 
 
 - client data: a `webauthn.get` ceremony for this challenge, from tailgate's origin outside any frame
 - authenticator data: signed for tailgate's host, user present and verified, nothing trailing
-- the credential: the one enrolled for this person, with the sync eligibility it had at enrollment
+- the credential: one enrolled for this person, with the sync eligibility it had at enrollment
 - the ES256 signature, and a rising counter on an authenticator that counts
 
 Tests hold these checks to go-webauthn's, which tailgate does not ship.
 
-The first approval enrolls the passkey, trusted on first use: the same checks apply but attestation is not verified. A second enrollment is refused. A program that enrolls first holds the person's approvals until reset, which the person notices when their own approval asks for a passkey they lack.
+### Enrollment
 
-tailgate cannot tell a person's first enrollment from one that follows a lost record, so it says so both times. The consent page warns that no passkey is on record, that approving registers this device's as theirs, and that someone who has approved before should check with the operator first. Each enrollment is logged at warn with the person, the peer address, and the client.
+With `state_dir` set, a passkey enrolls only through a code the operator issues. `tailgate enroll <login>` asks the running process over `state_dir/admin.sock`, a `0600` socket in the owner-only directory, so issuing one takes tailgate's user on the host. The command prints `https://<origin>/enroll#<code>`:
+
+- The code is 32 random bytes, stored as its digest, bound to one login, single use, and valid for fifteen minutes. At most 64 are outstanding.
+- It is in the URL fragment, which browsers never send in a request, and the page posts it to `/enroll`.
+- `/enroll` requires a tailnet peer whom `WhoIs` names as the code's login, the same identification consent uses. Another person's code, an unknown one, or a spent one is refused before the browser creates anything. A bad link doesn't leave an orphan passkey on the device.
+- The creation options require a discoverable credential with user verification, and exclude the person's existing passkeys. The same client-data and authenticator-data checks as approval apply. Attestation is not verified.
+- Finishing spends the code whether or not the credential verifies. A code admits one attempt.
+- The new passkey joins the person's others, up to 16. With `--replace`, it replaces them, for a lost device or a stale record. Existing grants stay either way, and `/grants` revokes them.
+
+Each code issued and each passkey enrolled is logged at warn with the login.
+
+Consent for a person with no passkey on record renders a refusal that gives the command, before policy or the client's document is consulted.
+
+Without `state_dir` there is no socket, and a person's first approval enrolls their passkey, trusted on first use. A second enrollment that way is refused. A program that enrolls first holds the person's approvals until reset. tailgate cannot tell a first enrollment from one that follows a lost record, so the consent page warns that approving registers this device's passkey as theirs, and the enrollment is logged at warn with the person, the peer address, and the client.
 
 ### Code and Token Handling
 
@@ -174,13 +187,13 @@ The OAuth endpoints answer in OAuth's grammar, since no client probes them for a
 | --- | --- |
 | Revocation is per person | `/grants` revokes a person's own grant, its tokens, and the streams they have open at once. There is no RFC 7009 endpoint and no view of others' grants. To end all grants, stop tailgate, delete `state_dir/tokens.json`, and restart. |
 | A lost refresh response costs the grant | A retry presents a rotated token, which revokes the grant. A grace window would serve a thief too. |
-| The first passkey is trusted on first use | One passkey per person; a synced one covers their devices. Replacing it means deleting `tokens.json` or the keychain item, ending every grant. |
+| Passkeys enroll on the host's say-so | With `state_dir`, a code from `tailgate enroll` is the only way in, so whoever runs commands as tailgate's user can add a passkey for anyone. Without it, the first passkey is trusted on first use and every restart reopens enrollment. |
 | A client is trusted at its own origin | Whoever controls the `client_id` origin controls where its codes go. That is the draft's model, and consent shows the host. |
 | Sessions do not survive a restart or reload | Bindings are in memory, so every session answers `404`, the signal to re-initialize. Only a caller whose token verifies can re-establish one. |
 | On-disk credentials rest on file permissions | The node key, TLS key, and config file are owner-only and owned by tailgate's user or root, checked at startup, and the config file's directory is writable by no one else. A process at tailgate's uid is inside that boundary. `tsnet` cannot report state encryption on darwin, so there is none at rest there. |
 | Process-group cleanup is Unix-only | Elsewhere a stdio child's grandchildren can outlive its session. |
 | Identity is fixed at consent | A grant keeps refreshing for up to ninety days whatever happens to the person's tailnet membership, since the token endpoint is public and asks the tailnet nothing. Ending it takes a policy change and a `SIGHUP`, or a revocation at the person's own `/grants`. |
-| Passkeys can be lost with `tokens.json` | A failed write keeps the file's passkeys and drops its grants. If the keychain refuses the update that marks it stale, or the file is deleted, passkeys go with it. The next approval then enrolls on first use again, which the consent page says and the log records at warn. |
+| Passkeys can be lost with `tokens.json` | A failed write keeps the file's passkeys and drops its grants. If the keychain refuses the update that marks it stale, or the file is deleted, passkeys go with it. Consent then refuses each person until the operator issues them a new code. |
 | A relayed connection is the relaying member | `WhoIs` names the node a connection's address belongs to. Whoever reaches tailgate through a member's device, by a proxy, a port forward, a router that NATs onto the tailnet, or another account on a shared host, is that member. |
 | A shared node's users reach `/authorize` | Sharing the node admits another tailnet's users to the consent page under their own identities. Only a tagged node is refused there, so policy is what keeps them from a grant. |
 
@@ -191,7 +204,7 @@ With `state_dir` set and the keychain readable, grants and passkeys persist in `
 - Written at `0600`. A file readable beyond its owner, or owned by anyone but tailgate's user or root, is not read: tailgate logs the error, moves the file aside as `tokens.json.unreadable`, and starts with empty tables.
 - Holds each token only as its HMAC digest, beside grant metadata and public passkey records, so reading it yields no bearer.
 - A keychain item, restricted by code signature to the binary that created it, holds the HMAC key and a generation counter.
-- A MAC over tables and generation rejects any record tailgate did not write. The token tables of an older generation, such as a restored backup, are refused so it cannot revive a revoked grant. Its passkeys are still read: enrollment only adds them, and forgetting them would reopen first use for everyone.
+- A MAC over tables and generation rejects any record tailgate did not write. The token tables of an older generation, such as a restored backup, are refused so it cannot revive a revoked grant. Its passkeys are still read, so a restored backup cannot drop a passkey that a later `--replace` did not.
 - A failed write advances the generation past the file it leaves, so a restart takes that file's passkeys and none of its grants. If the keychain refuses that too, the file is removed.
 
-A process that can read that keychain item or the node key already is tailgate on the tailnet. Without `state_dir` or a readable keychain item (Linux, `go install` builds, a locked keychain), grants and passkeys live in memory, and every restart sends clients back through consent and re-enrolls passkeys.
+A process that can read that keychain item or the node key already is tailgate on the tailnet. Without `state_dir` or a readable keychain item (Linux, `go install` builds, a locked keychain), grants and passkeys live in memory, and every restart sends clients back through consent. With `state_dir` set, each person then needs a new code.

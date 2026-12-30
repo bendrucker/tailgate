@@ -94,6 +94,11 @@ func (s *Server) serveConsent(w http.ResponseWriter, r *http.Request) {
 		s.renderFailure(w, http.StatusForbidden, "Not identified", "tailgate could not tell who is asking.", err)
 		return
 	}
+	if !s.firstUse && len(s.tokens.Passkeys(identity.Subject)) == 0 {
+		s.logger.Warn("refusing consent for a person with no passkey", "sub", identity.Subject, "email", identity.Email)
+		s.renderError(w, http.StatusForbidden, "No passkey on record", "Approving a client takes your tailgate passkey, and none is enrolled for "+identity.Email+". Whoever runs tailgate can create an enrollment link by running tailgate enroll "+identity.Email+" on its host.")
+		return
+	}
 	resourceURL := query.Get("resource")
 	upstream, known := s.upstreamFor(resourceURL)
 	if known {

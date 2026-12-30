@@ -15,6 +15,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/bendrucker/tailgate/internal/admin"
 	"github.com/bendrucker/tailgate/internal/audit"
 	"github.com/bendrucker/tailgate/internal/auth"
 	"github.com/bendrucker/tailgate/internal/authserver"
@@ -123,9 +124,23 @@ func serve(ctx context.Context, logger *slog.Logger, in ingress, identify authse
 		Identify:    identify,
 		Clients:     cimd.NewFetcher(cimd.NewClient()),
 		Logger:      logger,
+		// Enrollment codes come from the admin socket in state_dir. Without
+		// one there is nowhere to create a code, so the first approval
+		// enrolls instead.
+		FirstUseEnrollment: cfg.Node.StateDir == "",
 	})
 	if err != nil {
 		return err
+	}
+
+	if cfg.Node.StateDir != "" {
+		stopAdmin, err := serveAdmin(ctx, logger, admin.SocketPath(cfg.Node.StateDir), authServer)
+		if err != nil {
+			return err
+		}
+		defer stopAdmin()
+	} else {
+		logger.Warn("no state_dir, so there is no admin socket for enrollment codes and a person's first approval enrolls their passkey")
 	}
 
 	auditor := audit.New(logger)
@@ -168,6 +183,18 @@ func serve(ctx context.Context, logger *slog.Logger, in ingress, identify authse
 	case <-ctx.Done():
 		return drain(logger, in, server, routes)
 	}
+}
+
+// serveAdmin serves the control socket at path until the returned stop runs.
+func serveAdmin(ctx context.Context, logger *slog.Logger, path string, enroller admin.Enroller) (func(), error) {
+	ln, err := admin.Listen(ctx, path)
+	if err != nil {
+		return nil, err
+	}
+	server := admin.Server(enroller, logger)
+	go func() { _ = server.Serve(ln) }()
+	logger.Info("admin socket listening", "path", path)
+	return func() { _ = server.Close() }, nil
 }
 
 // A refused reload is logged by the reloader and leaves the running

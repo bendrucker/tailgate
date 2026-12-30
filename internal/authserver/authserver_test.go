@@ -175,6 +175,9 @@ func newFixture(t testing.TB) *fixture {
 		Clients:     cimd.NewFetcher(clientOrigin.Client(), cimd.WithClock(clock.Now)),
 		Logger:      slog.New(slog.DiscardHandler),
 		Clock:       clock.Now,
+		// Most tests enroll the person's passkey on their first approval.
+		// The enrollment code tests turn it off.
+		FirstUseEnrollment: true,
 	})
 	if err != nil {
 		t.Fatalf("New: %v", err)
@@ -1370,6 +1373,7 @@ func TestHandles(t *testing.T) {
 		{path: MetadataPath, want: true},
 		{path: "/.well-known/openid-configuration"},
 		{path: GrantsPath, want: true},
+		{path: EnrollPath, want: true},
 		{path: MetadataPath + "/mcp/docs", want: true},
 		{path: MetadataPath + "/mcp/other", want: true},
 		{path: "/.well-known/openid-configuration/mcp/other"},
