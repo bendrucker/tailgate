@@ -124,6 +124,10 @@ type Options struct {
 	// first approval. Off, a passkey is enrolled only with a code from
 	// CreateEnrollment, which is how a deployment with an admin socket runs.
 	FirstUseEnrollment bool
+	// People selects the passkey profile when set: these are the only people
+	// who can sign in, a passkey sign-in identifies them in place of the
+	// tailnet, and Identify is not consulted.
+	People []auth.Identity
 }
 
 // Server is the authorization server. It is safe for concurrent use.
@@ -140,6 +144,9 @@ type Server struct {
 	now         func() time.Time
 	document    []byte
 	firstUse    bool
+	// people is the passkey profile's list of who may sign in, empty under
+	// the tailnet profile.
+	people []auth.Identity
 
 	pending *table[pendingAuthorization]
 	codes   *table[authorizationCode]
@@ -147,6 +154,10 @@ type Server struct {
 	// ceremonies the creation ceremonies an enroll page started with one.
 	enrollments *table[enrollment]
 	ceremonies  *table[enrollCeremony]
+	// signIns are the challenges sign-in pages are waiting to have signed,
+	// and sessions the people who signed in.
+	signIns  *table[[]byte]
+	sessions *table[session]
 	// redeemed maps a redeemed code to the grant it was issued under, so a
 	// replay can revoke the grant without the table holding its tokens.
 	redeemed *table[string]
@@ -175,8 +186,10 @@ func New(opts Options) (*Server, error) {
 		return nil, errors.New("authserver: nil resource URLs")
 	case opts.Tokens == nil:
 		return nil, errors.New("authserver: nil token store")
-	case opts.Identify == nil:
+	case opts.Identify == nil && len(opts.People) == 0:
 		return nil, errors.New("authserver: nil identify")
+	case len(opts.People) > 0 && opts.FirstUseEnrollment:
+		return nil, errors.New("authserver: the passkey profile enrolls only with codes")
 	case opts.Clients == nil:
 		return nil, errors.New("authserver: nil client fetcher")
 	case opts.HasUpstream == nil:
@@ -227,6 +240,9 @@ func New(opts Options) (*Server, error) {
 		now:         now,
 		document:    document,
 		firstUse:    opts.FirstUseEnrollment,
+		people:      opts.People,
+		signIns:     newTable[[]byte](maxPending, pendingTTL, now),
+		sessions:    newTable[session](maxSessions, sessionTTL, now),
 		enrollments: newTable[enrollment](maxEnrollments, enrollmentTTL, now),
 		ceremonies:  newTable[enrollCeremony](maxPending, pendingTTL, now),
 		pending:     newTable[pendingAuthorization](maxPending, pendingTTL, now),
@@ -240,6 +256,8 @@ func (s *Server) Handles(path string) bool {
 	switch path {
 	case AuthorizePath, PasskeyFailurePath, TokenPath, GrantsPath, EnrollPath, MetadataPath:
 		return true
+	case SignInPath:
+		return len(s.people) > 0
 	}
 	name, ok := strings.CutPrefix(path, MetadataPath+upstreamPathPrefix)
 	return ok && s.hasUpstream(name)
@@ -264,6 +282,8 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		s.serveGrants(w, r)
 	case EnrollPath:
 		s.serveEnroll(w, r)
+	case SignInPath:
+		s.serveSignIn(w, r)
 	default:
 		if s.Handles(r.URL.Path) {
 			s.serveMetadata(w, r)

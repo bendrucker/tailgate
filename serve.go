@@ -95,7 +95,7 @@ func serve(ctx context.Context, logger *slog.Logger, in ingress, identify authse
 	if err != nil {
 		return err
 	}
-	logger.Info("joined tailnet", "fqdn", fqdn)
+	logger.Info("joined tailnet", "fqdn", fqdn, "consent", cfg.Consent.Profile())
 
 	if err := expectedFQDN(cfg.Node, fqdn); err != nil {
 		return err
@@ -113,7 +113,7 @@ func serve(ctx context.Context, logger *slog.Logger, in ingress, identify authse
 	// reloader for its upstream check, which is why the reloader is built
 	// before the router it will serve.
 	tokens := auth.NewTokens(tokenOptions(cfg.Node, logger, openKeychainAnchor)...)
-	routes := newReloader(opts.ConfigPath, cfg.Node, opts.Level, logger)
+	routes := newReloader(opts.ConfigPath, cfg.Node, cfg.Consent, opts.Level, logger)
 	defer routes.Close()
 
 	authServer, err := authserver.New(authserver.Options{
@@ -126,8 +126,9 @@ func serve(ctx context.Context, logger *slog.Logger, in ingress, identify authse
 		Logger:      logger,
 		// Enrollment codes come from the admin socket in state_dir. Without
 		// one there is nowhere to create a code, so the first approval
-		// enrolls instead.
+		// enrolls instead. Config refuses the passkey profile without one.
 		FirstUseEnrollment: cfg.Node.StateDir == "",
+		People:             people(cfg.Consent),
 	})
 	if err != nil {
 		return err
@@ -183,6 +184,19 @@ func serve(ctx context.Context, logger *slog.Logger, in ingress, identify authse
 	case <-ctx.Done():
 		return drain(logger, in, server, routes)
 	}
+}
+
+// people are the identities the passkey profile signs in, or nil under the
+// tailnet profile.
+func people(consent config.Consent) []auth.Identity {
+	if consent.Profile() != config.IdentityPasskey {
+		return nil
+	}
+	identities := make([]auth.Identity, len(consent.People))
+	for i, p := range consent.People {
+		identities[i] = auth.Identity{Subject: p.ID, Email: p.Email, Claims: map[string]any{"name": p.Name}}
+	}
+	return identities
 }
 
 // serveAdmin serves the control socket at path until the returned stop runs.

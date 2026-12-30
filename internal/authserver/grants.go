@@ -1,6 +1,7 @@
 package authserver
 
 import (
+	"errors"
 	"net/http"
 	"net/url"
 	"slices"
@@ -39,13 +40,15 @@ func (s *Server) serveGrants(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
-	peer := auth.PeerAddrFrom(r.Context())
-	if !peer.IsValid() {
+	identity, err := s.requester(r)
+	switch {
+	case errors.Is(err, errNoPeer):
 		s.renderError(w, http.StatusForbidden, "Open this page from your tailnet", "Listing your grants requires knowing who you are, and only a connection from a device on the tailnet carries that.")
 		return
-	}
-	identity, err := s.identifyPeer(r, peer)
-	if err != nil {
+	case errors.Is(err, errSignIn):
+		s.renderSignIn(w)
+		return
+	case err != nil:
 		s.renderFailure(w, http.StatusForbidden, "Not identified", "tailgate could not tell who is asking.", err)
 		return
 	}

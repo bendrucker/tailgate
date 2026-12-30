@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"net/http"
 	"reflect"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -34,10 +35,11 @@ type served interface {
 // are built once, so a reload changes what is served and never who may be
 // served.
 type reloader struct {
-	path   string
-	node   config.Node
-	level  *slog.LevelVar
-	logger *slog.Logger
+	path    string
+	node    config.Node
+	consent config.Consent
+	level   *slog.LevelVar
+	logger  *slog.Logger
 
 	// reloading serializes Reload, so two signals in quick succession build
 	// two routers in order. It also guards stopped and build.
@@ -59,13 +61,14 @@ type reloader struct {
 // authorization server, so the reloader has to exist before either of them:
 // start closes the loop by taking the build and running it.
 //
-// node is the section of the configuration fixed for the life of the process,
-// since the tailnet node it configures is joined once.
+// node and consent are the sections of the configuration fixed for the life
+// of the process: the tailnet node is joined once, and the authorization
+// server, which holds every session and passkey, is built once.
 //
 // level is the logger's, which a reload sets from the file. Nil leaves it
 // alone.
-func newReloader(path string, node config.Node, level *slog.LevelVar, logger *slog.Logger) *reloader {
-	return &reloader{path: path, node: node, level: level, logger: logger}
+func newReloader(path string, node config.Node, consent config.Consent, level *slog.LevelVar, logger *slog.Logger) *reloader {
+	return &reloader{path: path, node: node, consent: consent, level: level, logger: logger}
 }
 
 // start puts the first router in service, built from cfg, which the caller
@@ -148,6 +151,9 @@ func (r *reloader) Reload() error {
 	if changed := nodeChanges(r.node, cfg.Node); len(changed) > 0 {
 		return r.refuse(fmt.Errorf("reload: node.%s changed, which takes a restart to apply", strings.Join(changed, " and node.")))
 	}
+	if consentChanged(r.consent, cfg.Consent) {
+		return r.refuse(errors.New("reload: consent changed, which takes a restart to apply"))
+	}
 	next, err := r.build(cfg)
 	if err != nil {
 		return r.refuse(fmt.Errorf("reload: %w", err))
@@ -188,6 +194,13 @@ func (r *reloader) retire(previous served) {
 	if err := previous.Close(); err != nil {
 		r.logger.Warn("replaced upstreams did not close", "err", err)
 	}
+}
+
+// consentChanged reports whether loaded asks consent to identify people
+// differently than running does. Spelling out the default profile is no
+// change.
+func consentChanged(running, loaded config.Consent) bool {
+	return running.Profile() != loaded.Profile() || !slices.Equal(running.People, loaded.People)
 }
 
 // Shutdown drains the current router and waits for any replaced router still

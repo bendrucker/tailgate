@@ -4,6 +4,7 @@ import (
 	"crypto/rand"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"strings"
 	"time"
@@ -45,7 +46,10 @@ type enrollCeremony struct {
 func (s *Server) CreateEnrollment(email string, replace bool) (string, error) {
 	email = strings.TrimSpace(email)
 	if email == "" {
-		return "", errors.New("authserver: an enrollment needs the person's tailnet login name")
+		return "", errors.New("authserver: an enrollment needs the person's login")
+	}
+	if _, ok := s.personByEmail(email); s.passkeyProfile() && !ok {
+		return "", fmt.Errorf("authserver: %s is not in consent.people", email)
 	}
 	code, ok := s.enrollments.put(enrollment{email: email, replace: replace})
 	if !ok {
@@ -59,30 +63,31 @@ func (s *Server) CreateEnrollment(email string, replace bool) (string, error) {
 // no credential starts the creation ceremony and answers its options as JSON,
 // and one that also carries the credential finishes it.
 func (s *Server) serveEnroll(w http.ResponseWriter, r *http.Request) {
-	peer := auth.PeerAddrFrom(r.Context())
 	switch r.Method {
 	case http.MethodGet:
-		if !peer.IsValid() {
+		// Under the passkey profile the person is the one the code was
+		// created for, and the code is in the fragment only the page reads.
+		if s.passkeyProfile() {
+			s.renderEnroll(w, enrollPage{})
+			return
+		}
+		identity, err := s.requester(r)
+		if errors.Is(err, errNoPeer) {
 			s.renderNotOnTailnet(w)
 			return
 		}
-		identity, err := s.identifyPeer(r, peer)
 		if err != nil {
 			s.renderFailure(w, http.StatusForbidden, "Not identified", "tailgate could not tell who is asking.", err)
 			return
 		}
 		s.renderEnroll(w, enrollPage{Person: identity.Email, PersonName: displayName(identity)})
 	case http.MethodPost:
-		if !peer.IsValid() {
-			enrollError(w, http.StatusForbidden, "Open this page from a device on the tailnet.")
-			return
-		}
 		r.Body = http.MaxBytesReader(w, r.Body, maxFormBytes)
 		if err := r.ParseForm(); err != nil {
 			enrollError(w, http.StatusBadRequest, "tailgate could not read the form.")
 			return
 		}
-		identity, err := s.identifyPeer(r, peer)
+		identity, err := s.enrollee(r)
 		if err != nil {
 			enrollError(w, http.StatusForbidden, err.Error())
 			return
@@ -96,6 +101,45 @@ func (s *Server) serveEnroll(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Allow", "GET, POST")
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 	}
+}
+
+// enrollee is the person an enrollment is for. Under the tailnet profile that
+// is the tailnet peer, whom the code must name. Under the passkey profile it is
+// whoever the code names, since the code is the only proof there is.
+func (s *Server) enrollee(r *http.Request) (auth.Identity, error) {
+	if !s.passkeyProfile() {
+		identity, err := s.requester(r)
+		if errors.Is(err, errNoPeer) {
+			return auth.Identity{}, refusalError("Open this page from a device on the tailnet.")
+		}
+		return identity, err
+	}
+	e, ok := s.enrollments.peek(r.PostForm.Get("code"))
+	if !ok {
+		return auth.Identity{}, errEnrollmentSpent
+	}
+	person, ok := s.personByEmail(e.email)
+	if !ok {
+		return auth.Identity{}, errEnrollmentSpent
+	}
+	return person, nil
+}
+
+// errEnrollmentSpent is an enrollment code that is unknown, expired, or used.
+const errEnrollmentSpent = refusalError("This enrollment link has expired or was already used. Ask for a new one.")
+
+// refusalError is a refusal the enroll page shows the person as it is.
+type refusalError string
+
+func (e refusalError) Error() string { return string(e) }
+
+func (s *Server) personByEmail(email string) (auth.Identity, bool) {
+	for _, p := range s.people {
+		if strings.EqualFold(p.Email, email) {
+			return p, true
+		}
+	}
+	return auth.Identity{}, false
 }
 
 // beginEnrollment checks the code before any passkey exists, so a mistyped or

@@ -3,8 +3,6 @@ package authserver
 import (
 	"net/http"
 	"strings"
-
-	"github.com/bendrucker/tailgate/internal/auth"
 )
 
 // maxReportField bounds each field of a failure report in the log. The
@@ -22,11 +20,6 @@ func (s *Server) servePasskeyFailure(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
-	peer := auth.PeerAddrFrom(r.Context())
-	if !peer.IsValid() {
-		http.Error(w, "forbidden", http.StatusForbidden)
-		return
-	}
 	r.Body = http.MaxBytesReader(w, r.Body, maxFormBytes)
 	if err := r.ParseForm(); err != nil {
 		http.Error(w, "invalid form", http.StatusBadRequest)
@@ -37,7 +30,7 @@ func (s *Server) servePasskeyFailure(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
-	identity, err := s.identifyPeer(r, peer)
+	identity, err := s.requester(r)
 	if err != nil || identity.Subject != pending.subject {
 		http.Error(w, "forbidden", http.StatusForbidden)
 		return

@@ -1,0 +1,85 @@
+package config
+
+import (
+	"errors"
+	"fmt"
+	"strings"
+)
+
+// The identity profiles consent can run under. Each one derives what an
+// approval needs, so no combination of settings leaves consent without proof
+// of who is approving.
+const (
+	// IdentityTailnet identifies the person by the tailnet connection their
+	// browser arrives on and requires their passkey beside it. Consent is
+	// refused to a connection with no tailnet peer.
+	IdentityTailnet = "tailnet+passkey"
+	// IdentityPasskey identifies the person by a passkey sign-in alone, so
+	// consent serves the public internet. People are listed in the config,
+	// and a passkey enrolls only with a code from the admin socket.
+	IdentityPasskey = "passkey"
+)
+
+// Consent configures who may approve a client and how they prove it.
+type Consent struct {
+	// Identity names the profile. Empty is IdentityTailnet.
+	Identity string `json:"identity,omitempty"`
+	// People are the people who can sign in under IdentityPasskey, where no
+	// tailnet names them.
+	People []Person `json:"people,omitempty"`
+}
+
+// Person is someone who can sign in under IdentityPasskey. ID becomes the
+// token's sub. Setting it to the person's tailnet user ID keeps their grants
+// and any policy rule keyed on that sub.
+type Person struct {
+	ID    string `json:"id"`
+	Email string `json:"email"`
+	Name  string `json:"name,omitempty"`
+}
+
+// Profile is the identity profile, with the default filled in.
+func (c Consent) Profile() string {
+	if c.Identity == "" {
+		return IdentityTailnet
+	}
+	return c.Identity
+}
+
+func (c Consent) validate(node Node) error {
+	switch c.Profile() {
+	case IdentityTailnet:
+		if len(c.People) > 0 {
+			return errors.New("config: consent.people is only read under consent.identity \"passkey\": the tailnet names each person under \"tailnet+passkey\"")
+		}
+		return nil
+	case IdentityPasskey:
+	default:
+		return fmt.Errorf("config: consent.identity %q is not one of %q, %q", c.Identity, IdentityTailnet, IdentityPasskey)
+	}
+	// A passkey enrolls only through a code from the admin socket, which
+	// lives in state_dir. Without one, nobody could ever approve a client.
+	if node.StateDir == "" {
+		return errors.New("config: consent.identity \"passkey\" needs node.state_dir, where the admin socket that creates enrollment codes lives")
+	}
+	if len(c.People) == 0 {
+		return errors.New("config: consent.identity \"passkey\" needs at least one entry in consent.people")
+	}
+	ids := make(map[string]bool, len(c.People))
+	emails := make(map[string]bool, len(c.People))
+	for i, p := range c.People {
+		switch {
+		case p.ID == "" || strings.TrimSpace(p.ID) != p.ID:
+			return fmt.Errorf("config: consent.people[%d].id must be set, with no surrounding space", i)
+		case p.Email == "" || strings.TrimSpace(p.Email) != p.Email:
+			return fmt.Errorf("config: consent.people[%d].email must be set, with no surrounding space", i)
+		case ids[p.ID]:
+			return fmt.Errorf("config: consent.people[%d].id %q is listed twice", i, p.ID)
+		case emails[strings.ToLower(p.Email)]:
+			return fmt.Errorf("config: consent.people[%d].email %q is listed twice", i, p.Email)
+		}
+		ids[p.ID] = true
+		emails[strings.ToLower(p.Email)] = true
+	}
+	return nil
+}
