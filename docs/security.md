@@ -7,7 +7,7 @@ tailgate is an internet-facing authorization boundary: a validation gap in its r
 | Party | Trusted with | Basis |
 | --- | --- | --- |
 | Internet caller | Nothing but its bearer token | TLS terminates inside tailgate, and a Funnel connection's remote address is the ingress relay, so it carries no tailnet identity. |
-| Approving person | Authorizing a client | `/authorize` answers only a tailnet peer, resolved to a user. A public browser is told to use a tailnet device. |
+| Approving person | Authorizing a client | Under the default `tailnet+passkey` profile, `/authorize` answers only a tailnet peer, resolved to a user, and a public browser is told to use a tailnet device. Under the `passkey` profile, a passkey sign-in names one of the people the config lists. Either way the approval is signed with the person's passkey. |
 | OAuth client | Codes sent to its own redirect URIs | Its `client_id` is an HTTPS URL serving a [Client ID Metadata Document](https://datatracker.ietf.org/doc/draft-ietf-oauth-client-id-metadata-document/). Those redirect URIs and PKCE bind a code to it. |
 | tailgate | Issuing and verifying every token | Tokens are opaque and verified by digest lookup, so nothing is signed. The one secret, the key protecting persisted grants, is in the macOS keychain. |
 | HTTP or stdio upstream | Request bodies, never credentials | Credentials are [stripped](#credential-stripping). stdio children are third-party code, running as tailgate's user unless given a `uid`, with every `TS_` and `TAILGATE_` variable scrubbed from their environment. |
@@ -75,9 +75,9 @@ A document registering a redirect URI with a `javascript`, `data`, `vbscript`, `
 
 ### Consent
 
-The approver is the user the tailnet puts behind the connection, recorded when the page renders.
+`consent.identity` picks how the approver is identified. Under `tailnet+passkey`, the default, the approver is the user the tailnet puts behind the connection. Under `passkey`, it is the person whose passkey signed in, as [Public Consent](#public-consent) describes. Either way the approver is recorded when the page renders.
 
-- The decision must come from that user over the tailnet within ten minutes, and each pending entry answers once.
+- The decision must come from that person within ten minutes, by the same means, and each pending entry answers once.
 - The `Origin` check guards the form, and the pending handle is unguessable.
 - The page renders only for a navigation. A `GET` whose `Sec-Fetch-Dest` or `Sec-Fetch-Mode` says otherwise, such as an image on another site, is refused before anything is identified or fetched. A request without those headers passes.
 - A tagged node has no person behind it and is refused. So is a peer that is a Funnel ingress relay by its node or its capabilities, whatever the listener made of the connection.
@@ -92,13 +92,27 @@ The tailnet names the device, not who is at it, so any program there could post 
 
 Tests hold these checks to go-webauthn's, which tailgate does not ship.
 
+### Public Consent
+
+The `passkey` profile serves consent to any connection, Funnel included, so nothing about the network names the person. The config lists everyone who can sign in under `consent.people`, each with the `id` their tokens carry as `sub`, and the profile refuses to start without `state_dir`, since codes are its only way to enroll.
+
+A request to `/authorize` or `/grants` with no session gets a sign-in page before tailgate identifies anyone or fetches anything. The sign-in is a WebAuthn assertion with an empty `allowCredentials`, so the page names nobody and offers any discoverable passkey for tailgate's origin:
+
+- The challenge is 32 random bytes, single use, and valid for ten minutes.
+- The posted assertion must come from tailgate's `Origin`. A sign-in from another site would otherwise sign the browser in with a passkey of that site's choosing.
+- The user handle picks the configured person, and the assertion is verified against that person's passkeys alone, with the same checks as approval.
+- Success sets `__Host-tailgate-session`: `Secure`, `HttpOnly`, `Path=/`, and `SameSite=Lax`, since a client sends the browser to `/authorize` with a cross-site navigation. The value is 32 random bytes, stored as its digest, valid for twelve hours. A person holds at most eight sessions, and the oldest gives way.
+
+With a session, consent checks policy, fetches the client's document, and renders the page as under the tailnet profile. The approval is still signed with a passkey over the page's own challenge, so a stolen session cookie lets its holder see a consent page and nothing more. The first approval in a session takes two passkey prompts, and later ones take one.
+
 ### Enrollment
 
 With `state_dir` set, a passkey enrolls only through a code the operator issues. `tailgate enroll <login>` asks the running process over `state_dir/admin.sock`, a `0600` socket in the owner-only directory, so issuing one takes tailgate's user on the host. The command prints `https://<origin>/enroll#<code>`:
 
 - The code is 32 random bytes, stored as its digest, bound to one login, single use, and valid for fifteen minutes. At most 64 are outstanding.
 - It is in the URL fragment, which browsers never send in a request, and the page posts it to `/enroll`.
-- `/enroll` requires a tailnet peer whom `WhoIs` names as the code's login, the same identification consent uses. Another person's code, an unknown one, or a spent one is refused before the browser creates anything. A bad link doesn't leave an orphan passkey on the device.
+- Under `tailnet+passkey`, `/enroll` requires a tailnet peer whom `WhoIs` names as the code's login, the same identification consent uses. Another person's code, an unknown one, or a spent one is refused before the browser creates anything. A bad link doesn't leave an orphan passkey on the device.
+- Under `passkey`, the code alone names the person, so `tailgate enroll` refuses a login missing from `consent.people`, and whoever opens the link first enrolls. Hand the link over a channel only that person reads.
 - The creation options require a discoverable credential with user verification, and exclude the person's existing passkeys. The same client-data and authenticator-data checks as approval apply. Attestation is not verified.
 - Finishing spends the code whether or not the credential verifies. A code admits one attempt.
 - The new passkey joins the person's others, up to 16. With `--replace`, it replaces them, for a lost device or a stale record. Existing grants stay either way, and `/grants` revokes them.

@@ -34,6 +34,13 @@ var enrollScript string
 
 var enrollScriptPolicy = scriptPolicy(enrollScript)
 
+// signInScript runs the passkey sign-in under the passkey profile.
+//
+//go:embed signin.js
+var signInScript string
+
+var signInScriptPolicy = scriptPolicy(signInScript)
+
 func scriptPolicy(script string) string {
 	sum := sha256.Sum256([]byte(script))
 	return "'sha256-" + base64.StdEncoding.EncodeToString(sum[:]) + "'"

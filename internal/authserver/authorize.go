@@ -64,8 +64,7 @@ func (s *Server) serveAuthorize(w http.ResponseWriter, r *http.Request) {
 // RFC 9700 section 4.11. Those are pages too, with a link that carries the
 // error to the client if the person follows it.
 func (s *Server) serveConsent(w http.ResponseWriter, r *http.Request) {
-	peer := auth.PeerAddrFrom(r.Context())
-	if !peer.IsValid() {
+	if !s.passkeyProfile() && !auth.PeerAddrFrom(r.Context()).IsValid() {
 		s.renderNotOnTailnet(w)
 		return
 	}
@@ -89,7 +88,11 @@ func (s *Server) serveConsent(w http.ResponseWriter, r *http.Request) {
 		s.renderError(w, http.StatusBadRequest, "Unknown client", "The client_id is not a client metadata document URL, so tailgate cannot tell which application is asking.")
 		return
 	}
-	identity, err := s.identifyPeer(r, peer)
+	identity, err := s.requester(r)
+	if errors.Is(err, errSignIn) {
+		s.renderSignIn(w)
+		return
+	}
 	if err != nil {
 		s.renderFailure(w, http.StatusForbidden, "Not identified", "tailgate could not tell who is asking.", err)
 		return
@@ -211,7 +214,7 @@ func navigation(h http.Header) bool {
 // since the form arrived on a connection of its own.
 func (s *Server) serveDecision(w http.ResponseWriter, r *http.Request) {
 	peer := auth.PeerAddrFrom(r.Context())
-	if !peer.IsValid() {
+	if !s.passkeyProfile() && !peer.IsValid() {
 		s.renderNotOnTailnet(w)
 		return
 	}
@@ -227,7 +230,7 @@ func (s *Server) serveDecision(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	identity, err := s.identifyPeer(r, peer)
+	identity, err := s.requester(r)
 	if err != nil {
 		redirectError(w, r, pending.redirectURI, pending.state, "access_denied", err.Error())
 		return
@@ -334,6 +337,31 @@ func (p pendingAuthorization) replacement(choice string) (string, bool) {
 // keepGrants is the consent form's value for adding a grant beside the
 // person's earlier ones.
 const keepGrants = "new"
+
+// errNoPeer is a request under the tailnet profile from no tailnet peer, such
+// as one over Funnel.
+var errNoPeer = errors.New("open this page from a device on the tailnet")
+
+// passkeyProfile reports whether a passkey sign-in identifies people in place
+// of the tailnet.
+func (s *Server) passkeyProfile() bool {
+	return len(s.people) > 0
+}
+
+// requester resolves the person asking: by their session under the passkey
+// profile, or by the tailnet peer the connection came from. A request that
+// needs to sign in first gets errSignIn, and one from no tailnet peer
+// errNoPeer.
+func (s *Server) requester(r *http.Request) (auth.Identity, error) {
+	if s.passkeyProfile() {
+		return s.sessionIdentity(r)
+	}
+	peer := auth.PeerAddrFrom(r.Context())
+	if !peer.IsValid() {
+		return auth.Identity{}, errNoPeer
+	}
+	return s.identifyPeer(r, peer)
+}
 
 // identifyPeer resolves the connection's tailnet peer to a person. The error
 // is safe to show the client: it names the category of refusal and nothing

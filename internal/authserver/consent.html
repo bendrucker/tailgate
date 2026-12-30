@@ -34,7 +34,7 @@ button:hover{background:#f9fafb}
 button[value=approve]{order:2;background:var(--accent);border-color:var(--accent);color:#fff}
 button[value=approve]:hover{background:#1d4ed8}
 button:focus-visible,summary:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
-#passkey-status:empty,#enroll-status:empty{display:none}
+#passkey-status:empty,#enroll-status:empty,#signin-status:empty{display:none}
 fieldset{grid-column:1/-1;margin:0;padding:0;border:0;min-width:0}
 legend{font-weight:600;padding:0;margin-bottom:.375rem}
 fieldset label{display:flex;gap:.625rem;align-items:flex-start;padding:.625rem .75rem;border:1px solid var(--line);border-radius:10px;margin-top:.375rem;cursor:pointer}
@@ -109,11 +109,31 @@ p.back a:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
 {{template "brand"}}
 <main>
 <h1>Enroll a passkey</h1>
-<p class="sub">Signed in as {{if .PersonName}}{{.PersonName}} · {{end}}{{.Person}}</p>
+{{if .Person}}<p class="sub">Signed in as {{if .PersonName}}{{.PersonName}} · {{end}}{{.Person}}</p>{{end}}
 <p class="callout key"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.6"><circle cx="5.5" cy="10.5" r="3"/><path d="M7.7 8.3 14 2m-2.5 2.5 1.5 1.5M10 6l1.2 1.2"/></svg><span>Approving a client in tailgate asks for this passkey. A synced passkey works on each of your devices.</span></p>
 <form class="decide" style="grid-template-columns:1fr"><button type="button" id="enroll" value="approve" disabled>Create passkey</button></form>
 <p class="callout key" id="enroll-status" role="status"></p>
 <noscript><p class="fine">Enrolling a passkey needs JavaScript.</p></noscript>
+</main>
+</div>
+<script>{{.Script}}</script>
+</body>
+</html>
+{{end}}
+
+{{define "signin"}}<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>tailgate · Sign in</title>{{template "style"}}</head>
+<body>
+<div class="wrap">
+{{template "brand"}}
+<main>
+<h1>Sign in to tailgate</h1>
+<p class="sub">Use the passkey you enrolled for tailgate.</p>
+<p class="callout key"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.6"><circle cx="5.5" cy="10.5" r="3"/><path d="M7.7 8.3 14 2m-2.5 2.5 1.5 1.5M10 6l1.2 1.2"/></svg><span>Signing in lets tailgate look up the client asking for access. Approving it still asks for your passkey again.</span></p>
+<form class="decide" style="grid-template-columns:1fr"><button type="button" id="signin" value="approve" data-ceremony="{{.Ceremony}}" disabled>Sign in with a passkey</button></form>
+<p class="callout key" id="signin-status" role="status"></p>
+<noscript><p class="fine">Signing in needs JavaScript.</p></noscript>
 </main>
 </div>
 <script>{{.Script}}</script>

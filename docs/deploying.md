@@ -165,6 +165,13 @@ tailgate reads a [HuJSON](https://github.com/tailscale/hujson) file, the same fo
     { "upstream": "github", "allow": [ { "email": "you@example.com" } ] },
     { "upstream": "files", "allow": [ { "sub": "12345" } ] },
   ],
+
+  // Optional. Approve clients from any browser, signed in with a passkey,
+  // instead of only from a tailnet device. See Public Consent.
+  // "consent": {
+  //   "identity": "passkey",
+  //   "people": [{ "id": "12345", "email": "you@example.com", "name": "You" }],
+  // },
 }
 ```
 
@@ -175,9 +182,17 @@ tailgate reads a [HuJSON](https://github.com/tailscale/hujson) file, the same fo
 | `upstreams[].socket` | Dials an HTTP upstream over that Unix-domain socket. `url` then supplies only the request path and `Host` header. See [Unix-Socket Upstreams](#unix-socket-upstreams) |
 | `upstreams[].forward_identity` | Sends an HTTP upstream the caller's subject, email, and client ID in `X-Tailgate-` headers. See [Credential Stripping](security.md#credential-stripping) |
 | `upstreams[].uid`, `upstreams[].gid` | Run a stdio upstream's children as that user and group. Set both, and run tailgate with the privilege to change uid. See [Auth Before Spawn](security.md#auth-before-spawn) |
+| `consent.identity` | `tailnet+passkey`, the default, or `passkey`. See [Public Consent](#public-consent) |
+| `consent.people` | Under `passkey`, who can sign in. `id` becomes the token's `sub` |
 | `policy` | Allow-only. An upstream with no rule is reachable by nobody, and every allow condition names a person by `sub` or `email`. See [Connecting Clients](#connecting-clients) |
 
 The struct in [`internal/config/config.go`](../internal/config/config.go) is the schema for everything else.
+
+## Public Consent
+
+By default only a tailnet device can approve a client, since the tailnet says who is asking. With `"identity": "passkey"` under `consent`, any browser can, Funnel included: a person signs in with their tailgate passkey, and approving asks for it again. The profile needs `node.state_dir`, and each person in `consent.people` enrolls with a [`tailgate enroll`](#passkeys) link.
+
+To keep a person's grants and any policy rule keyed on their `sub` when switching from the tailnet profile, set their `id` to their tailnet user ID, which the `sub` field of tailgate's consent log lines shows. Policy rules keyed on `email` match either way. A reload that changes `consent` is refused, so switching profile takes a restart.
 
 ## Unix-Socket Upstreams
 
@@ -335,6 +350,8 @@ tailgate enroll -config tailgate.hujson you@example.com
 Open the link within fifteen minutes from a tailnet device signed in as that login. It works once. Approvals from any device the passkey syncs to then use it. Run it again for a second passkey, such as a security key, or pass `-replace` to drop the person's existing passkeys for a lost device. Grants stay as they are.
 
 Without `state_dir`, the first approval creates the passkey instead, and a restart forgets it.
+
+Under the [`passkey` profile](#public-consent), the link enrolls whichever browser opens it first, for the person it names. Send it only to them.
 
 ### Existing Tokens
 
