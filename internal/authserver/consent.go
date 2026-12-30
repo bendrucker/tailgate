@@ -24,10 +24,20 @@ var pagesHTML string
 //go:embed consent.js
 var consentScript string
 
-var consentScriptPolicy = func() string {
-	sum := sha256.Sum256([]byte(consentScript))
+var consentScriptPolicy = scriptPolicy(consentScript)
+
+// enrollScript runs the creation ceremony on the enroll page, which allows it
+// by digest the same way.
+//
+//go:embed enroll.js
+var enrollScript string
+
+var enrollScriptPolicy = scriptPolicy(enrollScript)
+
+func scriptPolicy(script string) string {
+	sum := sha256.Sum256([]byte(script))
 	return "'sha256-" + base64.StdEncoding.EncodeToString(sum[:]) + "'"
-}()
+}
 
 const basePolicy = "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'"
 
@@ -69,6 +79,13 @@ type consentPage struct {
 	Script   template.JS
 }
 
+// enrollPage is the page an enrollment link opens.
+type enrollPage struct {
+	Person     string
+	PersonName string
+	Script     template.JS
+}
+
 // existingGrant is a grant the consent page offers to replace, told apart by
 // when it was approved and last refreshed, since every account of a hosted
 // client looks the same otherwise.
@@ -100,6 +117,11 @@ type errorPage struct {
 func (s *Server) renderConsent(w http.ResponseWriter, page consentPage) {
 	page.Script = template.JS(consentScript) //nolint:gosec // The embedded script is a build-time constant, pinned by its CSP hash.
 	s.renderPage(w, http.StatusOK, "consent", page, "script-src "+consentScriptPolicy+"; connect-src 'self'")
+}
+
+func (s *Server) renderEnroll(w http.ResponseWriter, page enrollPage) {
+	page.Script = template.JS(enrollScript) //nolint:gosec // The embedded script is a build-time constant, pinned by its CSP hash.
+	s.renderPage(w, http.StatusOK, "enroll", page, "script-src "+enrollScriptPolicy+"; connect-src 'self'")
 }
 
 func (s *Server) renderError(w http.ResponseWriter, status int, title, detail string) {

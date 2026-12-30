@@ -97,10 +97,19 @@ In Claude, go to **Customize > Connectors**, click **Add custom connector**, and
 https://tailgate.example.ts.net/mcp/files
 ```
 
-When you connect it, Claude opens Tailgate's approval page. Your phone works for this too, as long as Tailscale is on. The first approval creates your passkey. Save it somewhere that syncs, like iCloud Keychain or 1Password, so you can approve from your other devices.
+Before you approve anything, create your passkey. With Tailgate running, from the same directory:
+
+```sh
+tailgate enroll you@example.com
+```
+
+Open the link it prints on a device on your tailnet. Save the passkey somewhere that syncs, like iCloud Keychain or 1Password, so you can approve from your other devices.
+
+When you connect the server, Claude opens Tailgate's approval page. Your phone works for this too, as long as Tailscale is on.
 
 <p align="center">
-  <img src="docs/images/consent-enroll.png" width="380" alt="Tailgate's approval page the first time. It names the client, the host that published its metadata document, and the server it wants, and says approving creates a passkey.">
+  <img src="docs/images/enroll.png" width="380" align="top" alt="Tailgate's enrollment page, opened from the link tailgate enroll prints. It names the signed-in person and offers to create a passkey.">
+  <img src="docs/images/consent.png" width="380" align="top" alt="Tailgate's approval page. It names the client, the host that published its metadata document, and the server it wants, and says approving asks for the passkey.">
 </p>
 
 Repeat with `/mcp/sqlite` for the next server. `https://tailgate.example.ts.net/grants` lists what you've approved, with a button to revoke each one.

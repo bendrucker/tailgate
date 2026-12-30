@@ -12,6 +12,10 @@ import (
 // the bound only stops a runaway, never a person.
 const maxPasskeyPeople = 1024
 
+// maxPasskeysPerPerson bounds one person's passkeys. Each takes an enrollment
+// code the operator created, so the bound only stops a runaway.
+const maxPasskeysPerPerson = 16
+
 var (
 	// ErrPasskeyEnrolled refuses an enrollment for a person who already has a
 	// passkey. Only the first passkey is enrolled without proof of an
@@ -19,8 +23,12 @@ var (
 	ErrPasskeyEnrolled = errors.New("auth: a passkey is already enrolled for this person")
 	// ErrPasskeyUnknown refuses an update to a passkey that is not enrolled.
 	ErrPasskeyUnknown = errors.New("auth: no such passkey is enrolled")
-	// ErrPasskeysFull refuses an enrollment past maxPasskeyPeople.
-	ErrPasskeysFull = errors.New("auth: too many people have enrolled a passkey")
+	// ErrPasskeysFull refuses an enrollment past maxPasskeyPeople or
+	// maxPasskeysPerPerson.
+	ErrPasskeysFull = errors.New("auth: too many passkeys are enrolled")
+	// ErrPasskeyDuplicate refuses adding a credential ID already enrolled for
+	// the person.
+	ErrPasskeyDuplicate = errors.New("auth: this passkey is already enrolled")
 )
 
 // Passkey is a WebAuthn credential that approves consent. Tokens keeps it
@@ -67,6 +75,32 @@ func (t *Tokens) EnrollPasskey(subject string, p Passkey) error {
 	// As with Issue, a failed write is reported and the passkey stays
 	// enrolled in memory. A restart after one forgets this enrollment and
 	// keeps the ones the file already held.
+	_ = t.persist()
+	return nil
+}
+
+// AddPasskey enrolls p for subject beside any passkeys they hold, or in place
+// of all of them when replace is set. Only an enrollment code the operator
+// created leads here, which is what lets it skip the first-only rule
+// EnrollPasskey keeps.
+func (t *Tokens) AddPasskey(subject string, p Passkey, replace bool) error {
+	t.passkeys.mu.Lock()
+	enrolled := t.passkeys.people[subject]
+	switch {
+	case len(enrolled) == 0 && len(t.passkeys.people) >= maxPasskeyPeople:
+		t.passkeys.mu.Unlock()
+		return ErrPasskeysFull
+	case replace:
+		enrolled = nil
+	case slices.ContainsFunc(enrolled, func(e Passkey) bool { return bytes.Equal(e.ID, p.ID) }):
+		t.passkeys.mu.Unlock()
+		return ErrPasskeyDuplicate
+	case len(enrolled) >= maxPasskeysPerPerson:
+		t.passkeys.mu.Unlock()
+		return ErrPasskeysFull
+	}
+	t.passkeys.people[subject] = append(slices.Clone(enrolled), p)
+	t.passkeys.mu.Unlock()
 	_ = t.persist()
 	return nil
 }

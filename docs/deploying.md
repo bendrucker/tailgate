@@ -324,9 +324,21 @@ There is no registration or client secret: a client identifies itself with a [Cl
   <img src="images/consent-redirect-warning.png" width="380" align="top" alt="The consent page for a client whose redirect goes to localhost, warning that the code is sent to a different host than the one that published the client's metadata document.">
 </p>
 
-**Passkeys.** Approving needs JavaScript and a passkey (iCloud Keychain, a password manager, or a security key). The first approval creates one for tailgate's hostname, and later approvals, from any device it syncs to, use it. Denying needs none. To replace it, delete `tokens.json` or the [keychain item](#the-token-key), which ends every grant, and approve again.
+### Passkeys
 
-**Existing tokens.** If you already hold tokens from the same client for the same upstream, the page lists them by approval and last refresh and asks whether to replace one or keep all. A hosted client like claude.ai uses one client ID for every account, so tailgate can't tell a reconnect from a second account.
+Approving needs JavaScript and a passkey (iCloud Keychain, a password manager, or a security key) for tailgate's hostname. Denying needs none. With `state_dir` set, enroll one with a link from the running tailgate, on its host as its user:
+
+```sh
+tailgate enroll -config tailgate.hujson you@example.com
+```
+
+Open the link within fifteen minutes from a tailnet device signed in as that login. It works once. Approvals from any device the passkey syncs to then use it. Run it again for a second passkey, such as a security key, or pass `-replace` to drop the person's existing passkeys for a lost device. Grants stay as they are.
+
+Without `state_dir`, the first approval creates the passkey instead, and a restart forgets it.
+
+### Existing Tokens
+
+If you already hold tokens from the same client for the same upstream, the page lists them by approval and last refresh and asks whether to replace one or keep all. A hosted client like claude.ai uses one client ID for every account, so tailgate can't tell a reconnect from a second account.
 
 - Replace revokes the chosen token once the client redeems its new code.
 - Keep all connects a second account without disconnecting the first.
@@ -337,7 +349,9 @@ There is no registration or client secret: a client identifies itself with a [Cl
   <img src="images/grants.png" width="380" align="top" alt="The grants page, listing each connected client by upstream with a Revoke button.">
 </p>
 
-**Policy.** Policy is allow-only: an upstream with no rule is reachable by nobody, and consent tells a person no rule allows instead of offering a token. Every allow condition names a person by `sub` or `email`, and a `claim` beside it narrows when that person is allowed.
+### Policy
+
+Policy is allow-only: an upstream with no rule is reachable by nobody, and consent tells a person no rule allows instead of offering a token. Every allow condition names a person by `sub` or `email`, and a `claim` beside it narrows when that person is allowed.
 
 | Match | Value |
 | --- | --- |

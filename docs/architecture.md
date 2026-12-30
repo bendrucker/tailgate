@@ -13,7 +13,7 @@ The router dispatches in this order, after the origin check:
 | Path | Handler |
 |---|---|
 | `/.well-known/oauth-protected-resource[/mcp/<name>]` | RFC 9728 protected-resource metadata (`internal/resource`) |
-| `/.well-known/oauth-authorization-server[/mcp/<name>]`, `/authorize`, `/authorize/passkey-failure`, `/token`, `/grants` | Authorization server (`internal/authserver`) |
+| `/.well-known/oauth-authorization-server[/mcp/<name>]`, `/authorize`, `/authorize/passkey-failure`, `/token`, `/grants`, `/enroll` | Authorization server (`internal/authserver`) |
 | `/`, `/favicon.ico` | Root page and icon (`internal/site`) |
 | `/mcp/<name>` | The named upstream's transport, behind the request pipeline |
 | anything else | `404`, logged but not audited, since no authorization decision was made |
@@ -82,6 +82,7 @@ Without `state_dir`, the tables live in memory and a restart sends every client 
 | `POST /authorize/passkey-failure` | Logs a passkey ceremony the consent page saw fail in the browser, for the person the page was shown to |
 | `POST /token` | Redeems a code against its PKCE verifier, or rotates a refresh token |
 | `GET /grants`, `POST /grants` | Lists the asking person's live grants, and revokes one of them |
+| `GET /enroll`, `POST /enroll` | Renders the enrollment page for a tailnet peer, starts a passkey creation ceremony for the code's login, and adds the verified passkey |
 
 `/register` is absent: CIMD is the registration mechanism. `internal/cimd` fetches a client's document through an egress-guarded client and caches it for the lifetime its origin asks for, clamped between a minute and a day. A failed fetch is never cached.
 
@@ -199,7 +200,8 @@ tailgate speaks every MCP revision from [2024-11-05](https://modelcontextprotoco
 2. Seed resource URLs from the joined FQDN.
 3. Build the token store and the authorization server over the node's `Identify`, which maps `WhoIs` to a person.
 4. Assemble the router.
-5. Serve Funnel.
+5. With `state_dir` set, bind `admin.sock` there for `tailgate enroll`.
+6. Serve Funnel.
 
 ## Reload
 

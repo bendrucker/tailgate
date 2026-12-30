@@ -2,7 +2,9 @@ package auth
 
 import (
 	"errors"
+	"fmt"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -30,6 +32,55 @@ func TestEnrollPasskeyOnlyFirst(t *testing.T) {
 	got := tokens.Passkeys("alice")
 	if len(got) != 1 || string(got[0].ID) != "one" {
 		t.Fatalf("Passkeys(alice) = %v, want only the first", got)
+	}
+}
+
+func TestAddPasskey(t *testing.T) {
+	full := func(tokens *Tokens) {
+		for i := range maxPasskeysPerPerson {
+			if err := tokens.AddPasskey("alice", testPasskey(fmt.Sprint("held-", i), 0), false); err != nil {
+				t.Fatalf("AddPasskey: %v", err)
+			}
+		}
+	}
+	held := func(tokens *Tokens) {
+		if err := tokens.AddPasskey("alice", testPasskey("one", 1), false); err != nil {
+			t.Fatalf("AddPasskey: %v", err)
+		}
+	}
+	for _, tc := range []struct {
+		name    string
+		setup   func(*Tokens)
+		add     Passkey
+		replace bool
+		want    []string
+		err     error
+	}{
+		{name: "first passkey", add: testPasskey("one", 1), want: []string{"one"}},
+		{name: "beside a held passkey", setup: held, add: testPasskey("two", 2), want: []string{"one", "two"}},
+		{name: "in place of held passkeys", setup: held, add: testPasskey("two", 2), replace: true, want: []string{"two"}},
+		{name: "a passkey already held", setup: held, add: testPasskey("one", 5), want: []string{"one"}, err: ErrPasskeyDuplicate},
+		{name: "past the per-person bound", setup: full, add: testPasskey("extra", 0), err: ErrPasskeysFull},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tokens := NewTokens()
+			if tc.setup != nil {
+				tc.setup(tokens)
+			}
+			if err := tokens.AddPasskey("alice", tc.add, tc.replace); !errors.Is(err, tc.err) {
+				t.Fatalf("AddPasskey = %v, want %v", err, tc.err)
+			}
+			if tc.want == nil {
+				return
+			}
+			var got []string
+			for _, p := range tokens.Passkeys("alice") {
+				got = append(got, string(p.ID))
+			}
+			if !slices.Equal(got, tc.want) {
+				t.Errorf("Passkeys(alice) = %q, want %q", got, tc.want)
+			}
+		})
 	}
 }
 
