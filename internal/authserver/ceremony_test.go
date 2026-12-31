@@ -11,7 +11,7 @@ import (
 func pageOf(t testing.TB, cer ceremony, options map[string]any) pageCeremony {
 	t.Helper()
 	var page pageCeremony
-	if err := json.Unmarshal(mustJSON(map[string]any{"enroll": cer.creates(), "publicKey": options}), &page); err != nil {
+	if err := json.Unmarshal(mustJSON(map[string]any{"enroll": cer.registers(), "publicKey": options}), &page); err != nil {
 		t.Fatal(err)
 	}
 	return page

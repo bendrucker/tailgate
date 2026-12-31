@@ -26,7 +26,7 @@ var consentScript string
 
 var consentScriptPolicy = scriptPolicy(consentScript)
 
-// enrollScript runs the creation ceremony on the enroll page, which allows it
+// enrollScript runs the registration ceremony on the enroll page, which allows it
 // by digest the same way.
 //
 //go:embed enroll.js

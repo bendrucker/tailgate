@@ -120,9 +120,9 @@ func decodeResponse(posted string) (response passkeyResponse, rawID, clientData 
 	return response, rawID, clientData, nil
 }
 
-// verifyEnrollment checks the answer to a creation ceremony for challenge
+// verifyRegistration checks the answer to a registration ceremony for challenge
 // and returns the passkey it creates.
-func (rp relyingParty) verifyEnrollment(challenge []byte, posted string) (auth.Passkey, error) {
+func (rp relyingParty) verifyRegistration(challenge []byte, posted string) (auth.Passkey, error) {
 	response, rawID, clientData, err := decodeResponse(posted)
 	if err != nil {
 		return auth.Passkey{}, err
@@ -140,7 +140,7 @@ func (rp relyingParty) verifyEnrollment(challenge []byte, posted string) (auth.P
 	return passkey, nil
 }
 
-// verifyAssertion checks the answer to a get ceremony for challenge against
+// verifyAssertion checks the answer to an authentication ceremony for challenge against
 // the person's handle and enrolled passkeys, and returns the passkey that
 // signed it with its new counter.
 func (rp relyingParty) verifyAssertion(challenge []byte, posted string, handle []byte, enrolled []auth.Passkey) (auth.Passkey, error) {

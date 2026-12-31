@@ -39,7 +39,7 @@ func (s *Server) servePasskeyFailure(w http.ResponseWriter, r *http.Request) {
 		"client_id", logValue(pending.clientID),
 		"upstream", logValue(pending.upstream),
 		"sub", identity.Subject,
-		"enroll", pending.passkey.creates(),
+		"enroll", pending.passkey.registers(),
 		"error", reportField(r.PostForm.Get("name")),
 		"message", reportField(r.PostForm.Get("message")),
 		"user_agent", reportField(r.UserAgent()),

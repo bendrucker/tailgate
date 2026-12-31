@@ -148,7 +148,7 @@ type Server struct {
 	pending *table[pendingAuthorization]
 	codes   *table[authorizationCode]
 	// enrollments are the enrollment codes the operator created, and
-	// ceremonies the creation ceremonies an enroll page started with one.
+	// ceremonies the registration ceremonies an enroll page started with one.
 	enrollments *table[enrollment]
 	ceremonies  *table[enrollCeremony]
 	// signIns are the challenges sign-in pages are waiting to have signed,

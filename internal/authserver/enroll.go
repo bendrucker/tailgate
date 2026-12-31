@@ -29,7 +29,7 @@ type enrollment struct {
 	replace bool
 }
 
-// enrollCeremony is a creation ceremony an enroll page started with a code,
+// enrollCeremony is a registration ceremony an enroll page started with a code,
 // bound to the person who started it and to the code's digest.
 type enrollCeremony struct {
 	subject  string
@@ -58,7 +58,7 @@ func (s *Server) CreateEnrollment(email string, replace bool) (string, error) {
 }
 
 // serveEnroll renders the enroll page on GET. On POST, a form with a code and
-// no credential starts the creation ceremony and answers its options as JSON,
+// no credential starts the registration ceremony and answers its options as JSON,
 // and one that also carries the credential finishes it.
 func (s *Server) serveEnroll(w http.ResponseWriter, r *http.Request) {
 	switch r.Method {

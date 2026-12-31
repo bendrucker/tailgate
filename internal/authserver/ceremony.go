@@ -10,10 +10,11 @@ import (
 	"github.com/bendrucker/tailgate/internal/auth"
 )
 
-// Every passkey prompt tailgate shows is one of four ceremonies: an approval
-// signed with a passkey the person holds, the first-use enrollment that
-// replaces it when node.state_dir is unset, a sign-in under the passkey
-// profile, and an enrollment with a code the operator created. ceremonies
+// Every passkey prompt tailgate shows is a WebAuthn registration or
+// authentication ceremony, for one of four purposes: an approval signed with a
+// passkey the person holds, the first-use enrollment that replaces it when
+// node.state_dir is unset, a sign-in under the passkey profile, and an
+// enrollment with a code the operator created. ceremonies
 // starts each one with a fresh challenge and the options the page passes to
 // navigator.credentials, and finishes it by verifying the browser's answer
 // and recording the passkey it used or created.
@@ -44,8 +45,8 @@ type ceremony struct {
 	replace bool
 }
 
-// creates reports whether the ceremony makes a passkey rather than using one.
-func (c ceremony) creates() bool {
+// registers reports whether the ceremony creates a passkey.
+func (c ceremony) registers() bool {
 	return c.kind == ceremonyFirstUse || c.kind == ceremonyEnroll
 }
 
@@ -61,15 +62,15 @@ type ceremonies struct {
 func (c ceremonies) approval(person auth.Identity) (ceremony, map[string]any) {
 	enrolled := c.tokens.Passkeys(person.Subject)
 	if len(enrolled) == 0 {
-		return c.creation(ceremony{kind: ceremonyFirstUse, person: person}, nil)
+		return c.registration(ceremony{kind: ceremonyFirstUse, person: person}, nil)
 	}
-	return c.assertion(ceremony{kind: ceremonyApprove, person: person}, enrolled)
+	return c.authentication(ceremony{kind: ceremonyApprove, person: person}, enrolled)
 }
 
 // signIn starts a ceremony that any of people can answer with a discoverable
 // passkey.
 func (c ceremonies) signIn(people []auth.Identity) (ceremony, map[string]any) {
-	return c.assertion(ceremony{kind: ceremonySignIn, people: people}, nil)
+	return c.authentication(ceremony{kind: ceremonySignIn, people: people}, nil)
 }
 
 // enrollment starts the ceremony that creates a passkey for person beside their
@@ -79,7 +80,7 @@ func (c ceremonies) enrollment(person auth.Identity, replace bool) (ceremony, ma
 	if !replace {
 		exclude = c.tokens.Passkeys(person.Subject)
 	}
-	return c.creation(ceremony{kind: ceremonyEnroll, person: person, replace: replace}, exclude)
+	return c.registration(ceremony{kind: ceremonyEnroll, person: person, replace: replace}, exclude)
 }
 
 // finish verifies the browser's answer to cer and records the passkey it used
@@ -88,7 +89,7 @@ func (c ceremonies) enrollment(person auth.Identity, replace bool) (ceremony, ma
 func (c ceremonies) finish(cer ceremony, posted string) (auth.Identity, error) {
 	switch cer.kind {
 	case ceremonyFirstUse, ceremonyEnroll:
-		passkey, err := c.rp.verifyEnrollment(cer.challenge, posted)
+		passkey, err := c.rp.verifyRegistration(cer.challenge, posted)
 		if err != nil {
 			return auth.Identity{}, err
 		}
@@ -138,9 +139,9 @@ func signer(people []auth.Identity, posted string) (auth.Identity, error) {
 	return auth.Identity{}, errors.New("the passkey's user is nobody configured")
 }
 
-// assertion fills in cer's challenge and the options for a get ceremony
-// limited to allow, or open to any discoverable passkey when allow is empty.
-func (c ceremonies) assertion(cer ceremony, allow []auth.Passkey) (ceremony, map[string]any) {
+// authentication fills in cer's challenge and the options for an
+// authentication ceremony limited to allow, or open to any discoverable passkey when allow is empty.
+func (c ceremonies) authentication(cer ceremony, allow []auth.Passkey) (ceremony, map[string]any) {
 	cer.challenge = newChallenge()
 	return cer, map[string]any{
 		"challenge":        b64.EncodeToString(cer.challenge),
@@ -151,11 +152,11 @@ func (c ceremonies) assertion(cer ceremony, allow []auth.Passkey) (ceremony, map
 	}
 }
 
-// creation fills in cer's challenge and the options for a create ceremony for
-// cer.person, excluding the passkeys in exclude so an authenticator already
+// registration fills in cer's challenge and the options for a registration
+// ceremony for cer.person, excluding the passkeys in exclude so an authenticator already
 // enrolled is not enrolled twice. The passkey must be discoverable, so a
 // later sign-in can find it without tailgate naming the person first.
-func (c ceremonies) creation(cer ceremony, exclude []auth.Passkey) (ceremony, map[string]any) {
+func (c ceremonies) registration(cer ceremony, exclude []auth.Passkey) (ceremony, map[string]any) {
 	cer.challenge = newChallenge()
 	options := map[string]any{
 		"challenge": b64.EncodeToString(cer.challenge),

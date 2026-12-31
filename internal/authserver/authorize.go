@@ -144,7 +144,7 @@ func (s *Server) serveConsent(w http.ResponseWriter, r *http.Request) {
 	}
 
 	passkey, options := s.passkeys.approval(identity)
-	ceremony, err := json.Marshal(map[string]any{"enroll": passkey.creates(), "publicKey": options})
+	ceremony, err := json.Marshal(map[string]any{"enroll": passkey.registers(), "publicKey": options})
 	if err != nil {
 		s.logger.Error("starting the passkey ceremony", "sub", identity.Subject, "err", err)
 		s.renderClientError(w, http.StatusInternalServerError, redirectURI, state, "server_error", "tailgate could not start the passkey check",
@@ -170,7 +170,7 @@ func (s *Server) serveConsent(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	s.logger.Info("consent page shown", "client_id", logValue(clientID), "upstream", logValue(upstream), "sub", identity.Subject, "enroll", passkey.creates())
+	s.logger.Info("consent page shown", "client_id", logValue(clientID), "upstream", logValue(upstream), "sub", identity.Subject, "enroll", passkey.registers())
 	s.renderConsent(w, consentPage{
 		Request:      handle,
 		ClientName:   client.ClientName,
@@ -182,7 +182,7 @@ func (s *Server) serveConsent(w http.ResponseWriter, r *http.Request) {
 		Person:       identity.Email,
 		PersonName:   displayName(identity),
 		Ceremony:     string(ceremony),
-		Enroll:       passkey.creates(),
+		Enroll:       passkey.registers(),
 		Existing:     existingRows(existing),
 	})
 }
@@ -253,7 +253,7 @@ func (s *Server) serveDecision(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if _, err := s.passkeys.finish(pending.passkey, r.PostForm.Get("credential")); err != nil {
-		s.logger.Warn("refusing an approval the person's passkey did not sign", "client_id", logValue(pending.clientID), "sub", identity.Subject, "enroll", pending.passkey.creates(), "err", logError(err))
+		s.logger.Warn("refusing an approval the person's passkey did not sign", "client_id", logValue(pending.clientID), "sub", identity.Subject, "enroll", pending.passkey.registers(), "err", logError(err))
 		redirectError(w, r, pending.redirectURI, pending.state, "access_denied", "the approval was not confirmed with the person's passkey")
 		return
 	}
