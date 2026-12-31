@@ -255,6 +255,11 @@ func tokenOptions(node config.Node, logger *slog.Logger, open func(config.Node) 
 		return nil
 	}
 	path := filepath.Join(node.StateDir, tokenFileName)
+	source := "keychain"
+	if _, ok := anchor.(*credentialAnchor); ok {
+		source = "systemd credential"
+	}
+	logger.Info("token file persists", "path", path, "key", source, "generation", anchor.Generation())
 	return []auth.TokensOption{auth.WithStateFile(path, anchor, func(err error) {
 		logger.Error("token file", "path", path, "err", err)
 	})}

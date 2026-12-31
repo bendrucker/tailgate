@@ -179,13 +179,35 @@ jobs:
           persist-credentials: false
       - uses: actions/dependency-review-action@v5.0.1
 
+  # Runs the documented systemd unit on a runner VM, which boots systemd but
+  # has no TPM, so the credential is encrypted under the host key alone.
+  systemd:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      - *go-cache-paths
+      - *go-cache-restore
+      - name: build
+        run: go build -o "$RUNNER_TEMP/tailgate" .
+      - name: smoke test the unit
+        run: sudo scripts/systemd-smoke.sh "$RUNNER_TEMP/tailgate"
+      - *go-cache-save
+
   # The ruleset on main requires this check alone, so the jobs that gate a
   # merge are listed here rather than in repository settings. darwin is left
   # out: macOS runners can queue for many minutes, and the release workflow
   # builds on macOS before anything ships.
   build:
     if: always()
-    needs: [lint, test, modules, workflows]
+    needs: [lint, test, systemd, modules, workflows]
     runs-on: ubuntu-slim
     permissions: {}
     steps:
