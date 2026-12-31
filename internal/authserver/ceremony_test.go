@@ -39,6 +39,7 @@ func TestCeremonies(t *testing.T) {
 		{
 			name: "first approval enrolls the passkey",
 			run: func(t *testing.T, c ceremonies, device *authenticator) error {
+				t.Helper()
 				cer, options := c.approval(person())
 				if cer.kind != ceremonyFirstUse {
 					t.Errorf("kind = %d, want first use", cer.kind)
@@ -51,6 +52,7 @@ func TestCeremonies(t *testing.T) {
 		{
 			name: "later approval signs with the enrolled passkey",
 			run: func(t *testing.T, c ceremonies, device *authenticator) error {
+				t.Helper()
 				enroll(t, c, device)
 				cer, options := c.approval(person())
 				if cer.kind != ceremonyApprove {
@@ -67,6 +69,7 @@ func TestCeremonies(t *testing.T) {
 		{
 			name: "replayed approval is refused",
 			run: func(t *testing.T, c ceremonies, device *authenticator) error {
+				t.Helper()
 				enroll(t, c, device)
 				cer, options := c.approval(person())
 				answer := device.answer(t, pageOf(t, cer, options))
@@ -82,6 +85,7 @@ func TestCeremonies(t *testing.T) {
 		{
 			name: "sign-in names the person by user handle",
 			run: func(t *testing.T, c ceremonies, device *authenticator) error {
+				t.Helper()
 				enroll(t, c, device)
 				cer, options := c.signIn([]auth.Identity{other, person()})
 				got, err := c.finish(cer, device.answer(t, pageOf(t, cer, options)))
@@ -95,6 +99,7 @@ func TestCeremonies(t *testing.T) {
 		{
 			name: "sign-in by someone not configured is refused",
 			run: func(t *testing.T, c ceremonies, device *authenticator) error {
+				t.Helper()
 				enroll(t, c, device)
 				cer, options := c.signIn([]auth.Identity{other})
 				_, err := c.finish(cer, device.answer(t, pageOf(t, cer, options)))
@@ -106,6 +111,7 @@ func TestCeremonies(t *testing.T) {
 		{
 			name: "enrollment adds beside the passkeys held",
 			run: func(t *testing.T, c ceremonies, device *authenticator) error {
+				t.Helper()
 				enroll(t, c, device)
 				cer, options := c.enrollment(person(), false)
 				if _, ok := options["excludeCredentials"]; !ok {
@@ -119,6 +125,7 @@ func TestCeremonies(t *testing.T) {
 		{
 			name: "enrollment with replace takes the place of the passkeys held",
 			run: func(t *testing.T, c ceremonies, device *authenticator) error {
+				t.Helper()
 				enroll(t, c, device)
 				cer, options := c.enrollment(person(), true)
 				if _, ok := options["excludeCredentials"]; ok {
@@ -132,6 +139,7 @@ func TestCeremonies(t *testing.T) {
 		{
 			name: "first-use enrollment beside a passkey is refused",
 			run: func(t *testing.T, c ceremonies, device *authenticator) error {
+				t.Helper()
 				cer, options := c.approval(person())
 				enroll(t, c, device)
 				_, err := c.finish(cer, newAuthenticator(t, device.origin).answer(t, pageOf(t, cer, options)))

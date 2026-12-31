@@ -95,6 +95,8 @@ These tables live in memory, are capped, and are forgotten on restart, which cos
 | Authorization codes | 5 minutes | 4,096 |
 | Redeemed codes, holding only the grant each was issued under | 1 hour | 4,096 |
 
+A consent profile, chosen once when the server is built, identifies the person for every endpoint above: `tailnetProfile` by the peer's `WhoIs`, `passkeyProfile` by a sign-in session for one of `consent.people`. Every passkey prompt, whether approval, first-use enrollment, sign-in, or enrollment with a code, starts and finishes in `ceremony.go`, which generates the challenge, builds the options, verifies the answer, and records the passkey it used or created.
+
 Passkey verification in `passkey.go` is ES256 only, on the standard library and the CBOR decoder `tsnet` brings in. `passkey_oracle_test.go` holds it to [go-webauthn](https://github.com/go-webauthn/webauthn), a test-only dependency, on fixed cases and fuzzing. The one intended difference is the attestation statement, which only go-webauthn checks.
 
 ## `proxy.Transport`

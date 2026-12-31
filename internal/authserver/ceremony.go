@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"errors"
+	"fmt"
 
 	"github.com/bendrucker/tailgate/internal/auth"
 )
@@ -103,9 +104,10 @@ func (c ceremonies) finish(cer ceremony, posted string) (auth.Identity, error) {
 			return auth.Identity{}, err
 		}
 		return person, c.verify(cer.challenge, person, posted)
-	default:
+	case ceremonyApprove:
 		return cer.person, c.verify(cer.challenge, cer.person, posted)
 	}
+	return auth.Identity{}, fmt.Errorf("unknown passkey ceremony %d", cer.kind)
 }
 
 // verify checks an assertion against person's passkeys and records the
