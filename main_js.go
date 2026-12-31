@@ -206,7 +206,10 @@ func (c *fakeConn) RemoteAddr() net.Addr { return net.TCPAddrFromAddrPort(c.remo
 type message struct {
 	URL string `json:"url,omitempty"`
 	// Tailnet puts a request on a tailnet connection rather than Funnel's.
-	Tailnet bool        `json:"tailnet,omitempty"`
+	Tailnet bool `json:"tailnet,omitempty"`
+	// Client is the public address an internet request comes from, which the page
+	// looks up for its reader. Empty means demoInternet.
+	Client  string      `json:"client,omitempty"`
 	Method  string      `json:"method,omitempty"`
 	Path    string      `json:"path,omitempty"`
 	Status  int         `json:"status,omitempty"`
@@ -228,12 +231,19 @@ func (t *fakeTailnet) request(encoded string) (string, error) {
 	for name, values := range in.Headers {
 		req.Header[http.CanonicalHeaderKey(name)] = values
 	}
+	from := netip.MustParseAddrPort(demoInternet)
+	if in.Tailnet {
+		from = netip.MustParseAddrPort(demoPeer)
+	} else if in.Client != "" {
+		client, err := netip.ParseAddr(in.Client)
+		if err != nil {
+			return "", err
+		}
+		from = netip.AddrPortFrom(client, from.Port())
+	}
 	transport := &http.Transport{DisableKeepAlives: true, DialContext: func(context.Context, string, string) (net.Conn, error) {
 		local, remote := net.Pipe()
-		conn := &fakeConn{Conn: remote, remote: netip.MustParseAddrPort(demoInternet), tailnet: in.Tailnet}
-		if in.Tailnet {
-			conn.remote = netip.MustParseAddrPort(demoPeer)
-		}
+		conn := &fakeConn{Conn: remote, remote: from, tailnet: in.Tailnet}
 		select {
 		case t.conns <- conn:
 			return local, nil
