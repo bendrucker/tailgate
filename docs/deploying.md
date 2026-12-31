@@ -54,11 +54,13 @@ mkdir -p /etc/credstore.encrypted
 head -c 32 /dev/urandom | systemd-creds encrypt --with-key=host --name=tailgate-token-key - /etc/credstore.encrypted/tailgate-token-key
 ```
 
+On a machine with a TPM2, encrypt with `--with-key=host+tpm2 --tpm2-pcrs=` instead of `--with-key=host`. Decrypting then needs that machine's TPM as well as the host key, so a copy of the disk isn't enough. The empty `--tpm2-pcrs=` leaves out the boot state, which a firmware or Secure Boot update can change. If the TPM is cleared or replaced, create the credential again, which ends every persisted grant.
+
 `LoadCredentialEncrypted=tailgate-token-key` in the unit, shown in [Running as a Service](#running-as-a-service), has systemd decrypt it on each start into the unit's `$CREDENTIALS_DIRECTORY`, readable by tailgate's user alone. When that file is present, tailgate reads the key from it instead of the keychain. The generation is in `state_dir/tokens.generation`, since a credential is read-only to the service.
 
 Compared with the keychain:
 
-- The host key is `/var/lib/systemd/credential.secret`, on the same machine. The encrypted file alone doesn't reveal the token key, but a disk image or a backup that includes both files does.
+- The host key is `/var/lib/systemd/credential.secret`, on the same machine. The encrypted file alone doesn't reveal the token key, but a disk image or a backup that includes both files does, unless the credential is bound to a TPM2.
 - Any process running as tailgate's user, and root, can read the key. With a dedicated user, that is tailgate alone.
 - The generation file is protected by file permissions, not the keychain. Restoring `tokens.json` and `tokens.generation` together from a backup restores that backup's grants, where the keychain would refuse them. Doing that takes tailgate's user or root.
 
