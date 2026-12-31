@@ -15,7 +15,7 @@ import (
 // runs on the host as tailgate's user.
 type enrollCmd struct {
 	Replace bool   `help:"Replace every passkey the person holds, for a lost device or a lost record."`
-	Login   string `arg:"" help:"The person's tailnet login, like you@example.com."`
+	Login   string `arg:"" help:"The person's login: their tailnet login, or their email in consent.people, like you@example.com."`
 }
 
 func (e *enrollCmd) Run(root *cli, out *streams) error {
@@ -34,6 +34,15 @@ func (e *enrollCmd) Run(root *cli, out *streams) error {
 		return err
 	}
 	fmt.Fprintln(out.stdout, url)
-	fmt.Fprintln(out.stderr, "Open the link from a tailnet device signed in as "+e.Login+" within 15 minutes. It works once.")
+	fmt.Fprintln(out.stderr, enrollHint(cfg.Consent, e.Login))
 	return nil
+}
+
+// enrollHint tells the operator how the person opens the link, which under
+// the passkey profile is any browser, so only the person should get it.
+func enrollHint(consent config.Consent, login string) string {
+	if consent.Profile() == config.IdentityPasskey {
+		return "Send the link only to " + login + ": the first browser to open it within 15 minutes enrolls a passkey for them. It works once."
+	}
+	return "Open the link from a tailnet device signed in as " + login + " within 15 minutes. It works once."
 }

@@ -60,7 +60,7 @@ func newOracle(t testing.TB) *webauthn.WebAuthn {
 	return w
 }
 
-// libraryEnroll is go-webauthn's verdict on an answer to a creation ceremony.
+// libraryEnroll is go-webauthn's verdict on an answer to a registration ceremony.
 func libraryEnroll(w *webauthn.WebAuthn, posted string) (auth.Passkey, *webauthn.Credential, error) {
 	parsed, err := protocol.ParseCredentialCreationResponseBytes([]byte(withoutAttestation(posted)))
 	if err != nil {
@@ -80,7 +80,7 @@ func libraryEnroll(w *webauthn.WebAuthn, posted string) (auth.Passkey, *webauthn
 	return passkey, credential, err
 }
 
-// libraryLogin is go-webauthn's verdict on an answer to a get ceremony for
+// libraryLogin is go-webauthn's verdict on an answer to an authentication ceremony for
 // the enrolled credential. A counter that did not advance is a clone warning
 // to the library and a refusal to tailgate, so it counts as a refusal here.
 func libraryLogin(w *webauthn.WebAuthn, enrolled webauthn.Credential, posted string) (auth.Passkey, error) {
@@ -187,7 +187,7 @@ func newOracleKit(t testing.TB) *oracleKit {
 	k.assertAD = authDataFor(oracleRP.id, flagUserPresent|flagUserVerified, 0)
 
 	posted := k.creation(b64.EncodeToString(k.id), k.id, k.clientNew, noneAttestation(k.enrollAD))
-	ours, err := oracleRP.verifyEnrollment(oracleChallenge, posted)
+	ours, err := oracleRP.verifyRegistration(oracleChallenge, posted)
 	if err != nil {
 		t.Fatalf("tailgate refused the seed enrollment: %v", err)
 	}
@@ -251,7 +251,7 @@ func (k *oracleKit) sign(authData, clientData []byte) []byte {
 
 func (k *oracleKit) checkEnrollment(t *testing.T, posted string) {
 	t.Helper()
-	ours, ourErr := oracleRP.verifyEnrollment(oracleChallenge, posted)
+	ours, ourErr := oracleRP.verifyRegistration(oracleChallenge, posted)
 	theirs, _, theirErr := libraryEnroll(k.library, posted)
 	agree(t, posted, ours, ourErr, theirs, theirErr)
 }
