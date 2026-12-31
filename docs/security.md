@@ -10,7 +10,7 @@ tailgate is an internet-facing authorization boundary: a validation gap in its r
 | TCP relay under `tls` ingress | Moving encrypted bytes, and naming the client's address when listed | It never sees plaintext or a key. Only a relay listed in `ingress.proxy_protocol` can name the client, in a PROXY protocol v2 header; see [TLS Ingress](#tls-ingress). |
 | Approving person | Authorizing a client | Under the default `tailnet+passkey` profile, `/authorize` answers only a tailnet peer, resolved to a user, and a public browser is told to use a tailnet device. Under the `passkey` profile, a passkey sign-in names one of the people the config lists. Either way the approval is signed with the person's passkey. |
 | OAuth client | Codes sent to its own redirect URIs | Its `client_id` is an HTTPS URL serving a [Client ID Metadata Document](https://datatracker.ietf.org/doc/draft-ietf-oauth-client-id-metadata-document/). Those redirect URIs and PKCE bind a code to it. |
-| tailgate | Issuing and verifying every token | Tokens are opaque and verified by digest lookup, so nothing is signed. The one secret, the key protecting persisted grants, is in the macOS keychain. |
+| tailgate | Issuing and verifying every token | Tokens are opaque and verified by digest lookup, so nothing is signed. The one secret, the key protecting persisted grants, is in the macOS keychain or, on Linux, a systemd encrypted credential. |
 | HTTP or stdio upstream | Request bodies, never credentials | Credentials are [stripped](#credential-stripping). stdio children are third-party code, running as tailgate's user unless given a `uid`, with every `TS_` and `TAILGATE_` variable scrubbed from their environment. |
 | Admin page viewer | Reading status, revoking any user's grants, and registering a user's passkey, never configuration | A tailnet-only listener Funnel never routes, and a `WhoIs` login listed in `admin.people`. Registering a passkey also takes the admin's own passkey, signed at the page's origin. See [Admin Page](deploying.md#admin-page). |
 | Unix-socket upstream | Whatever listens at the path | The socket's directory must admit only the server's user, and the server can check tailgate's code signature. See [Unix-Socket Upstreams](deploying.md#unix-socket-upstreams). |
@@ -241,12 +241,13 @@ Each of these is a SHOULD or a MAY that tailgate reads differently, on purpose.
 
 ### Grants Persist Beside the Node Key
 
-With `state_dir` set and the keychain readable, grants and passkeys persist in `state_dir/tokens.json`:
+With `state_dir` set and the token key readable, grants and passkeys persist in `state_dir/tokens.json`:
 
 - Written at `0600`. A file readable beyond its owner, or owned by anyone but tailgate's user or root, is not read: tailgate logs the error, moves the file aside as `tokens.json.unreadable`, and starts with empty tables.
 - Holds each token only as its HMAC digest, beside grant metadata and public passkey records, so reading it yields no bearer.
 - A keychain item, restricted by code signature to the binary that created it, holds the HMAC key and a generation counter.
+- On Linux, a systemd credential holds the key instead, decrypted for tailgate's user alone and encrypted at rest under systemd's host key. A disk image or backup with both the credential and the host key reveals it. The generation is in `state_dir/tokens.generation`, so a restore of both files by root or tailgate's user revives that backup's grants. See [Linux](deploying.md#linux).
 - A MAC over tables and generation rejects any record tailgate did not write. The token tables of an older generation, such as a restored backup, are refused so it cannot revive a revoked grant. Its passkeys are still read, so a restored backup cannot drop a passkey that a later `--replace` did not.
 - A failed write advances the generation past the file it leaves, so a restart takes that file's passkeys and none of its grants. If the keychain refuses that too, the file is removed.
 
-A process that can read that keychain item or the node key already is tailgate on the tailnet. Without `state_dir` or a readable keychain item (Linux, `go install` builds, a locked keychain), grants and passkeys live in memory, and every restart sends clients back through consent. With `state_dir` set, each person then needs a new code.
+A process that can read that keychain item or the node key already is tailgate on the tailnet. Without `state_dir` or a readable token key (Linux without the credential, `go install` builds, a locked keychain), grants and passkeys live in memory, and every restart sends clients back through consent. With `state_dir` set, each person then needs a new code.
