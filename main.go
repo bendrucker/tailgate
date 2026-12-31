@@ -26,6 +26,8 @@ proxies authorized requests to HTTP and stdio MCP upstreams at /mcp/<name>.
 
 Usage:
   tailgate [flags]                  serve the configured upstreams
+  tailgate check [flags]            validate the config without joining the tailnet
+  tailgate reload [flags]           reload the running tailgate's config and report the outcome
   tailgate enroll [flags] <login>   print a link that enrolls a passkey for <login>
 
 Flags:
@@ -68,6 +70,10 @@ func main() {
 			flag.CommandLine.SetOutput(os.Stdout)
 			usage()
 			return
+		case "check":
+			os.Exit(check(os.Args[2:], os.Stdout, os.Stderr))
+		case "reload":
+			os.Exit(reloadCommand(os.Args[2:], os.Stdout, os.Stderr))
 		case "enroll":
 			enroll(os.Args[2:])
 			return

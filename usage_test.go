@@ -19,6 +19,8 @@ proxies authorized requests to HTTP and stdio MCP upstreams at /mcp/<name>.
 
 Usage:
   tailgate [flags]                  serve the configured upstreams
+  tailgate check [flags]            validate the config without joining the tailnet
+  tailgate reload [flags]           reload the running tailgate's config and report the outcome
   tailgate enroll [flags] <login>   print a link that enrolls a passkey for <login>
 
 Flags:

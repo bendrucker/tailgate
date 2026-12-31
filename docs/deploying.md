@@ -321,7 +321,13 @@ On `SIGINT` or `SIGTERM`, tailgate drains in-flight requests and SSE streams for
 
 ## Reloading
 
-`SIGHUP` reloads the config file without restarting the process:
+`tailgate reload` reloads the config file without restarting the process. It asks over `state_dir/admin.sock`, which only tailgate's user on the host can open. When the reload is refused, it exits nonzero with the reason:
+
+```sh
+tailgate reload -config /etc/tailgate.hujson
+```
+
+Without `state_dir` there is no socket. `SIGHUP` does the same reload and reports only to the log:
 
 ```sh
 launchctl kill SIGHUP system/com.bendrucker.tailgate
@@ -338,6 +344,8 @@ launchctl kill SIGHUP system/com.bendrucker.tailgate
 | stdio children | of the previous configuration, terminated once their in-flight requests finish |
 
 A file that fails to load or routes that fail to build also refuse the reload. Every refusal is logged with its reason, and the running configuration keeps serving.
+
+To find a refusal before reloading, run `tailgate check -config <path>`. It loads the file, builds the ingress, which checks `state_dir` and loads certificate files, and builds the routes the way a start does. It binds no port and joins no tailnet, and exits nonzero with the reason. It can't compare `node`, `ingress`, and `consent` with the running process. `-json` prints `{path, valid, error, consent, upstreams}` for a script or an agent.
 
 ## Startup Failures
 

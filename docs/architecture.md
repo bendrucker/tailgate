@@ -201,12 +201,12 @@ tailgate speaks every MCP revision from [2024-11-05](https://modelcontextprotoco
 2. Seed resource URLs from the public host: `ingress.public_url`, or the joined FQDN.
 3. Build the token store and the authorization server, over the node's `Identify` under the tailnet profile, or over `consent.people` under the passkey profile.
 4. Assemble the router.
-5. With `state_dir` set, bind `admin.sock` there for `tailgate enroll`.
+5. With `state_dir` set, bind `admin.sock` there for `tailgate enroll` and `tailgate reload`.
 6. Serve on the ingress listener. With `tls`, the `Host` check wraps the router, and a connection from a listed relay is read for its PROXY protocol header before TLS.
 
 ## Reload
 
-The router is the one piece a configuration change rebuilds. On `SIGHUP`:
+The router is the one piece a configuration change rebuilds. On `SIGHUP` or `tailgate reload`:
 
 1. Load the file again, refusing a changed `node`, `ingress`, or `consent` section.
 2. Run the same router assembly startup did.

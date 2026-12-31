@@ -85,6 +85,8 @@ tailgate -open-login
 
 Tailgate won't start if other users can read the config, since it can hold credentials for your servers.
 
+`tailgate check` runs the same checks without joining the tailnet, so you or an agent can validate an edit before starting or reloading.
+
 The first run opens your browser to add the node to your tailnet. Later runs don't need `-open-login`. The new hostname can take about ten minutes to show up in public DNS, so give it that long before you connect anything.
 
 To keep it running, see [Running as a Service](docs/deploying.md#running-as-a-service).
