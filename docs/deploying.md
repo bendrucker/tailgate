@@ -62,7 +62,7 @@ Compared with the keychain:
 - Any process running as tailgate's user, and root, can read the key. With a dedicated user, that is tailgate alone.
 - The generation file is protected by file permissions, not the keychain. Restoring `tokens.json` and `tokens.generation` together from a backup restores that backup's grants, where the keychain would refuse them. Doing that takes tailgate's user or root.
 
-A key that is missing, not 32 bytes, or readable beyond its owner is logged and grants stay in memory for that run. Removing the credential and the unit line ends every persisted grant, as deleting the keychain item does.
+A key that is missing, not 32 bytes, or readable by other users is logged and grants stay in memory for that run. Removing the credential and the unit line ends every persisted grant, as deleting the keychain item does.
 
 ### Gatekeeper
 

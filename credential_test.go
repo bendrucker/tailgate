@@ -29,7 +29,7 @@ func writeCredential(t *testing.T, key []byte, mode os.FileMode) string {
 // A restart reads back the credential's key and the newest generation.
 func TestCredentialAnchorKeepsGeneration(t *testing.T) {
 	key := bytes.Repeat([]byte{7}, auth.AnchorKeySize)
-	writeCredential(t, key, 0o400)
+	writeCredential(t, key, 0o440)
 	node := config.Node{StateDir: t.TempDir()}
 
 	first, err := openTokenAnchor(node)
@@ -69,7 +69,7 @@ func TestCredentialAnchorRefuses(t *testing.T) {
 		mode os.FileMode
 	}{
 		{name: "short key", key: []byte("short"), mode: 0o400},
-		{name: "group readable key", key: bytes.Repeat([]byte{1}, auth.AnchorKeySize), mode: 0o440},
+		{name: "world readable key", key: bytes.Repeat([]byte{1}, auth.AnchorKeySize), mode: 0o444},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

@@ -49,7 +49,7 @@ func credentialKeyPath() (string, bool) {
 // stateDir. The key is never created here: only root can encrypt a credential,
 // so a missing or short one is the operator's to fix.
 func openCredentialAnchor(keyPath, stateDir string) (*credentialAnchor, error) {
-	key, err := readOwnerOnly(keyPath, "the token key")
+	key, err := readCredential(keyPath)
 	if err != nil {
 		return nil, err
 	}
@@ -71,6 +71,20 @@ func openCredentialAnchor(keyPath, stateDir string) (*credentialAnchor, error) {
 	return a, nil
 }
 
+// readCredential reads the key systemd placed for this unit. systemd makes it
+// 0440, owned by root and readable by the unit's group, inside a directory
+// only the unit can enter, so only a file other users can read is refused.
+func readCredential(path string) ([]byte, error) {
+	info, err := os.Stat(path)
+	if err != nil {
+		return nil, err
+	}
+	if perm := info.Mode().Perm(); perm&0o007 != 0 {
+		return nil, fmt.Errorf("%s is mode %#o, readable by other users, and it holds the token key", path, perm)
+	}
+	return os.ReadFile(path) //nolint:gosec // path is in systemd's credentials directory.
+}
+
 func readOwnerOnly(path, holds string) ([]byte, error) {
 	info, err := os.Stat(path)
 	if err != nil {
@@ -79,7 +93,7 @@ func readOwnerOnly(path, holds string) ([]byte, error) {
 	if err := config.OwnerOnly(path, info, holds); err != nil {
 		return nil, err
 	}
-	return os.ReadFile(path) //nolint:gosec // path is under state_dir or systemd's credentials directory.
+	return os.ReadFile(path) //nolint:gosec // path is under state_dir.
 }
 
 func (a *credentialAnchor) Key() []byte { return a.key }
