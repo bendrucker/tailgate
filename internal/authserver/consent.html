@@ -41,6 +41,14 @@ fieldset label{display:flex;gap:.625rem;align-items:flex-start;padding:.625rem .
 fieldset label:has(input:checked){border-color:var(--accent);background:#eff6ff}
 fieldset input{margin:.2rem 0 0;accent-color:var(--accent);flex:none}
 fieldset label small{display:block;font-size:.8125rem;color:var(--muted)}
+label.name{grid-column:1/-1;display:block;font-weight:600}
+label.name small{display:block;font-weight:400;font-size:.8125rem;color:var(--muted);margin-top:.25rem}
+input[type=text]{font:inherit;width:100%;min-height:40px;padding:0 .75rem;margin-top:.375rem;border:1px solid #d1d5db;border-radius:9px;background:#fff;color:var(--ink)}
+input[type=text]:focus-visible{outline:2px solid var(--accent);outline-offset:1px;border-color:var(--accent)}
+time[title]{text-decoration:underline dotted;text-underline-offset:2px;text-decoration-color:#c4c8cf}
+form.rename{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:.5rem;align-items:end;margin-top:.5rem}
+form.rename input{margin-top:0;min-height:36px}
+form.rename button{min-height:36px;padding:0 .875rem;font-size:.8125rem}
 .fine{font-size:.75rem;color:var(--muted);margin:1rem .25rem 0;line-height:1.5}
 .fine a{color:inherit}
 .grant{padding:.875rem 0;border-top:1px solid var(--line)}
@@ -60,6 +68,8 @@ p.back a{display:block;font-weight:600;padding:.625rem 1rem;border-radius:9px;bo
 p.back a:hover{background:#f9fafb}
 p.back a:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
 </style>{{end}}
+
+{{define "stamp"}}<time title="{{.Exact}}">{{.Relative}}</time>{{end}}
 
 {{define "brand"}}<p class="brand"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.6"><rect x="2" y="3" width="12" height="11" rx="2"/><path d="M5 14V8h6v6M2 6h12"/></svg>tailgate</p>{{end}}
 
@@ -85,9 +95,10 @@ p.back a:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
 <input type="hidden" name="request" value="{{.Request}}">
 <input type="hidden" name="credential" value="">
 {{if .Existing}}<fieldset><legend>{{.ClientName}} already has {{if eq (len .Existing) 1}}a token{{else}}{{len .Existing}} tokens{{end}} for {{.Upstream}}</legend>
-{{range .Existing}}<label><input type="radio" name="replace" value="{{.ID}}" required><span>Replace the one approved {{.Approved}}<small>Last refreshed {{.Refreshed}}</small></span></label>
+{{range .Existing}}<label><input type="radio" name="replace" value="{{.ID}}" required>{{if .Name}}<span>Replace <b>{{.Name}}</b><small>Approved {{template "stamp" .Approved}} · refreshed {{template "stamp" .Refreshed}}</small></span>{{else}}<span>Replace the one approved {{template "stamp" .Approved}}<small>Refreshed {{template "stamp" .Refreshed}}</small></span>{{end}}</label>
 {{end}}<label><input type="radio" name="replace" value="new" required><span>Keep {{if eq (len .Existing) 1}}both{{else}}them all{{end}}<small>For another account, or a client that still uses its token</small></span></label>
 </fieldset>{{end}}
+<label class="name">Name this connection<input type="text" name="name" maxlength="{{maxName}}" autocomplete="off" placeholder="Work, Personal"><small>Optional. Tells it apart from other {{.ClientName}} connections when you replace or revoke one.{{if .Existing}} A replacement keeps the name of the one it replaces unless you give it another.{{end}}</small></label>
 <button type="submit" name="decision" value="approve">Approve</button>
 <button type="submit" name="decision" value="deny" formnovalidate>Deny</button>
 </form>
@@ -169,10 +180,13 @@ p.back a:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
 <h1>Connected clients</h1>
 <p class="sub">Clients holding a token in your name · {{if .PersonName}}{{.PersonName}}, {{end}}{{.Person}}</p>
 {{range .Grants}}<section class="grant">
-<div class="gh"><div><b>{{.Upstream}}</b><span>{{.ClientHost}}</span></div>
+<div class="gh"><div><b>{{if .Name}}{{.Name}}{{else}}{{.ClientHost}}{{end}}</b><span>{{if .Name}}{{.ClientHost}} · {{end}}{{.Upstream}} · approved {{template "stamp" .Approved}}</span></div>
 <form method="post" action="/grants"><input type="hidden" name="grant" value="{{.ID}}"><button type="submit" class="revoke">Revoke</button></form></div>
-<details><summary>Refreshed {{.Refreshed}}</summary><dl>
-<div><dt>Approved</dt><dd>{{.Approved}}</dd></div>
+<details><summary>{{if .Name}}Rename{{else}}Name it{{end}} · details</summary>
+<form class="rename" method="post" action="/grants"><input type="hidden" name="action" value="rename"><input type="hidden" name="grant" value="{{.ID}}"><input type="text" name="name" value="{{.Name}}" maxlength="{{maxName}}" autocomplete="off" placeholder="Work, Personal" aria-label="Name"><button type="submit">Save</button></form>
+<dl>
+<div><dt>Approved</dt><dd>{{.Approved.Exact}}</dd></div>
+<div><dt>Refreshed</dt><dd>{{.Refreshed.Exact}}</dd></div>
 <div><dt>Expires</dt><dd>{{.Expires}}</dd></div>
 </dl></details>
 </section>

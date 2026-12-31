@@ -28,6 +28,8 @@ var (
 	// other than its owner holds it, and Redeem has revoked every token
 	// descended from its grant. It wraps ErrInvalidToken.
 	ErrRefreshTokenLeaked = fmt.Errorf("%w: refresh token leaked", ErrInvalidToken)
+	// ErrGrantNotFound means no live grant of the person's has the id given.
+	ErrGrantNotFound = errors.New("auth: grant not found")
 )
 
 const (
@@ -79,6 +81,9 @@ type Grant struct {
 	// Resource is the audience, minted by resource.URLs, and the only resource
 	// the access token verifies against.
 	Resource string
+	// Name is the person's label for a new grant, which Issue records when it
+	// mints the grant. It is display only, and RenameGrant changes it later.
+	Name string
 	// family names every token pair descended from one authorization code,
 	// through any number of refreshes. Issue mints it for a grant that has
 	// none, and a redeemed grant carries it forward, so revoking a family
@@ -115,6 +120,8 @@ type GrantInfo struct {
 	ID       string
 	ClientID string
 	Resource string
+	// Name is the person's label for the grant, or empty.
+	Name string
 	// Approved is when the authorization code was redeemed.
 	Approved time.Time
 	// Refreshed is when the grant's newest pair was issued.
@@ -158,6 +165,7 @@ type Tokens struct {
 	// passkeys approve consent. They live here so the state file's
 	// integrity covers them along with the grants they approve.
 	passkeys passkeys
+	names    grantNames
 	// store is nil when the tables live in memory only. saving serializes
 	// snapshots, so the file never moves back to an older state than one
 	// already written.
@@ -263,6 +271,7 @@ func NewTokens(opts ...TokensOption) *Tokens {
 		consumed:       newConsumedTokens(o.consumedRefreshTokens, o.consumedPerGrant),
 		revoked:        newTokenCache[struct{}](defaultRevokedGrants),
 		passkeys:       passkeys{people: map[string][]Passkey{}},
+		names:          grantNames{names: map[string]string{}},
 	}
 	if f := o.stateFile; f != nil {
 		t.store = newStateStore(f.path, f.anchor, f.onError)
@@ -311,6 +320,9 @@ func (t *Tokens) restore() {
 	for _, record := range state.Revoked {
 		t.revoked.add(record.Grant, struct{}{}, record.Expires, now)
 	}
+	for _, record := range state.Names {
+		t.names.set(record.Grant, record.Name)
+	}
 	for _, record := range state.Passkeys {
 		if len(t.passkeys.people) >= maxPasskeyPeople {
 			break
@@ -331,12 +343,19 @@ func (t *Tokens) persist() error {
 	defer t.saving.Unlock()
 	now := t.now()
 	var state stateFile
+	live := map[string]bool{}
 	t.access.each(now, func(digest string, e grantEntry, _ time.Time) {
 		state.Access = append(state.Access, grantRecordOf(digest, e))
+		live[e.grant.family] = true
 	})
 	t.refresh.each(now, func(digest string, e grantEntry, _ time.Time) {
 		state.Refresh = append(state.Refresh, grantRecordOf(digest, e))
+		live[e.grant.family] = true
 	})
+	for family, name := range t.names.keep(live) {
+		state.Names = append(state.Names, nameRecord{Grant: family, Name: name})
+	}
+	slices.SortFunc(state.Names, func(a, b nameRecord) int { return strings.Compare(a.Grant, b.Grant) })
 	t.consumed.each(now, func(digest, grant string, expires time.Time) {
 		state.Consumed = append(state.Consumed, consumedRecord{Digest: encodeDigest(digest), Grant: grant, Expires: expires})
 	})
@@ -375,7 +394,9 @@ func (t *Tokens) Issue(g Grant) (Issued, error) {
 	if g.family == "" {
 		g.family = newToken()
 		g.familyStart = now
+		t.names.set(g.family, g.Name)
 	}
+	g.Name = ""
 	entry := grantEntry{grant: cloneGrant(g), issued: now, expires: now.Add(DefaultAccessTokenTTL)}
 	access := newToken()
 	t.access.put(t.tokenDigest(access), entry, entry.expires, now)
@@ -484,6 +505,23 @@ func (t *Tokens) deleteFamily(family string) {
 	t.access.deleteWhere(sameFamily)
 	t.refresh.deleteWhere(sameFamily)
 	t.inflight.revoke(family)
+	t.names.set(family, "")
+}
+
+// RenameGrant sets the name of subject's grant id, or clears it when name is
+// empty. It returns ErrGrantNotFound when id is not a live grant of
+// subject's, and ErrInvalidGrantName for a name ParseGrantName refuses. The
+// error otherwise is a failed write, and the name holds in memory.
+func (t *Tokens) RenameGrant(subject, id, name string) error {
+	name, err := ParseGrantName(name)
+	if err != nil {
+		return err
+	}
+	if !slices.ContainsFunc(t.Grants(subject), func(g GrantInfo) bool { return g.ID == id }) {
+		return ErrGrantNotFound
+	}
+	t.names.set(id, name)
+	return t.persist()
 }
 
 // Grants lists the live grants issued to subject, newest approval first.
@@ -500,6 +538,7 @@ func (t *Tokens) Grants(subject string) []GrantInfo {
 				ID:       e.grant.family,
 				ClientID: e.grant.ClientID,
 				Resource: e.grant.Resource,
+				Name:     t.names.get(e.grant.family),
 				Approved: e.grant.familyStart,
 			}
 			byID[e.grant.family] = info

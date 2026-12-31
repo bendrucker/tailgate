@@ -81,7 +81,7 @@ Without `state_dir`, the tables live in memory and a restart sends every client 
 | `POST /authorize` | Identifies the peer again, asks policy again, verifies the passkey response, and mints a code |
 | `POST /authorize/passkey-failure` | Logs a passkey ceremony the consent page saw fail in the browser, for the person the page was shown to |
 | `POST /token` | Redeems a code against its PKCE verifier, or rotates a refresh token |
-| `GET /grants`, `POST /grants` | Lists the asking person's live grants, and revokes one of them |
+| `GET /grants`, `POST /grants` | Lists the asking person's live grants, and renames or revokes one of them |
 | `POST /signin` | Under the `passkey` profile, verifies a discoverable passkey assertion and sets the session cookie consent and `/grants` identify the person by |
 | `GET /enroll`, `POST /enroll` | Renders the enrollment page for a tailnet peer, starts a passkey creation ceremony for the code's login, and adds the verified passkey |
 

@@ -8,6 +8,7 @@ import (
 	"html/template"
 	"net/http"
 	"strconv"
+	"time"
 	"unicode/utf8"
 
 	"github.com/bendrucker/tailgate/internal/auth"
@@ -50,7 +51,7 @@ const basePolicy = "default-src 'none'; style-src 'unsafe-inline'; frame-ancesto
 
 // pages holds the consent, grants and error pages. All are rendered with
 // html/template, so every value the request supplied is escaped.
-var pages = template.Must(template.New("pages").Funcs(template.FuncMap{"initial": initial}).Parse(pagesHTML))
+var pages = template.Must(template.New("pages").Funcs(template.FuncMap{"initial": initial, "maxName": func() int { return auth.MaxGrantNameLength }}).Parse(pagesHTML))
 
 // initial is the first character of s, for the client's monogram. Slicing
 // the string by byte would cut a multibyte character in half.
@@ -93,19 +94,20 @@ type enrollPage struct {
 	Script     template.JS
 }
 
-// existingGrant is a grant the consent page offers to replace, told apart by
-// when it was approved and last refreshed, since every account of a hosted
-// client looks the same otherwise.
+// existingGrant is a grant the consent page offers to replace. Every account
+// of a hosted client looks the same to tailgate. The person tells them apart
+// by the name they gave each, and by when each was approved and refreshed.
 type existingGrant struct {
 	ID        string
-	Approved  string
-	Refreshed string
+	Name      string
+	Approved  stamp
+	Refreshed stamp
 }
 
-func existingRows(grants []auth.GrantInfo) []existingGrant {
+func existingRows(grants []auth.GrantInfo, now time.Time) []existingGrant {
 	rows := make([]existingGrant, 0, len(grants))
 	for _, g := range grants {
-		rows = append(rows, existingGrant{ID: g.ID, Approved: formatTime(g.Approved), Refreshed: formatTime(g.Refreshed)})
+		rows = append(rows, existingGrant{ID: g.ID, Name: g.Name, Approved: stampOf(g.Approved, now), Refreshed: stampOf(g.Refreshed, now)})
 	}
 	return rows
 }

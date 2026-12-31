@@ -12,7 +12,8 @@ import (
 	"github.com/bendrucker/tailgate/internal/auth"
 )
 
-var grantField = regexp.MustCompile(`name="grant" value="([^"]+)"`)
+// grantField matches each grant's revoke form, whose grant field comes first.
+var grantField = regexp.MustCompile(`action="/grants"><input type="hidden" name="grant" value="([^"]+)"`)
 
 func (f *fixture) revoke(grant, origin string, who auth.Identity) *httptest.ResponseRecorder {
 	f.identify.who = who
@@ -48,7 +49,7 @@ func TestGrantsListAndRevoke(t *testing.T) {
 		t.Fatalf("listed grants = %v, want one", ids)
 	}
 	page := f.get(GrantsPath, nil, true).Body.String()
-	for _, want := range []string{"Connected clients", "127.0.0.1", ">docs<", "You, you@example.com"} {
+	for _, want := range []string{"Connected clients", "127.0.0.1", "<span>docs · approved", "You, you@example.com"} {
 		if !strings.Contains(page, want) {
 			t.Errorf("grants page lacks %q:\n%s", want, page)
 		}
