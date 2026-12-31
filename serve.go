@@ -117,7 +117,8 @@ func serve(ctx context.Context, logger *slog.Logger, in ingress, identify authse
 	// and the authorization server reaches the current one through the
 	// reloader for its upstream check, which is why the reloader is built
 	// before the router it will serve.
-	tokens := auth.NewTokens(tokenOptions(cfg.Node, logger, openKeychainAnchor)...)
+	stateFile := tokenOptions(cfg.Node, logger, openKeychainAnchor)
+	tokens := auth.NewTokens(stateFile...)
 	routes := newReloader(opts.ConfigPath, cfg, opts.Level, logger)
 	defer routes.Close()
 
@@ -166,6 +167,18 @@ func serve(ctx context.Context, logger *slog.Logger, in ingress, identify authse
 	signal.Notify(hup, syscall.SIGHUP)
 	defer signal.Stop(hup)
 	go reloadOnSignal(ctx, hup, routes)
+
+	status := consoleStatus{
+		fqdn: strings.TrimSuffix(fqdn, "."), started: time.Now(), persistent: len(stateFile) > 0,
+		routes: routes, tokens: tokens, tailnet: tailnetDirectory(in),
+	}
+	if cfg.Admin != nil {
+		stopConsole, err := serveConsole(logger, in, cfg.Admin, status, urls, authServer, identify)
+		if err != nil {
+			return err
+		}
+		defer stopConsole()
+	}
 
 	listener, err := in.Listen()
 	if err != nil {
