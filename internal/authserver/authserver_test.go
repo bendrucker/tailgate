@@ -1254,6 +1254,43 @@ func TestRefreshRefusedForItsParametersKeepsTheToken(t *testing.T) {
 	}
 }
 
+// A code passes through the browser, so someone may hold one without its
+// verifier. Presenting it must not end the grant, and must not spend the
+// record that catches a replay by someone who holds both.
+func TestCodeReplayThatCouldNotRedeemRevokesNothing(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		edit func(form url.Values)
+	}{
+		{name: "no verifier", edit: func(form url.Values) { form.Del("code_verifier") }},
+		{name: "wrong verifier", edit: func(form url.Values) { form.Set("code_verifier", strings.Repeat("b", 43)) }},
+		{name: "another client", edit: func(form url.Values) { form.Set("client_id", "https://other.example.com/client") }},
+		{name: "another redirect uri", edit: func(form url.Values) { form.Set("redirect_uri", loopbackCB) }},
+		{name: "another resource", edit: func(form url.Values) { form.Set("resource", origin+"/mcp/other") }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFixture(t)
+			code := f.authorize(t)
+			issued := f.redeem(t, f.codeForm(code))
+
+			replay := f.codeForm(code)
+			tc.edit(replay)
+			rec := f.post(TokenPath, replay, false)
+			if errCode := oauthError(t, rec); rec.Code != http.StatusBadRequest || errCode != "invalid_grant" {
+				t.Fatalf("replay = %d %s, want 400 invalid_grant", rec.Code, errCode)
+			}
+			if _, err := f.tokens.Verify(t.Context(), issued.AccessToken, testResource); err != nil {
+				t.Errorf("a replay that could not redeem the code revoked its tokens: %v", err)
+			}
+
+			f.post(TokenPath, f.codeForm(code), false)
+			if _, err := f.tokens.Verify(t.Context(), issued.AccessToken, testResource); !errors.Is(err, auth.ErrInvalidToken) {
+				t.Errorf("access token survived a complete replay after a partial one: %v", err)
+			}
+		})
+	}
+}
+
 // A code replay after the client has refreshed still revokes every token the
 // grant produced, including the rotated pair.
 func TestCodeReplayRevokesRotatedTokens(t *testing.T) {

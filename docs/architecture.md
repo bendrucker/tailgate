@@ -93,7 +93,7 @@ These tables live in memory, are capped, and are forgotten on restart, which cos
 |---|---|---|
 | Pending consent | 10 minutes | 1,024 |
 | Authorization codes | 5 minutes | 4,096 |
-| Redeemed codes, holding only the grant each was issued under | 1 hour | 4,096 |
+| Redeemed codes, holding what each was bound to and its grant, never its tokens | 1 hour | 4,096 |
 
 A consent profile, chosen once when the server is built, identifies the person for every endpoint above: `tailnetProfile` by the peer's `WhoIs`, `passkeyProfile` by a sign-in session for one of `consent.people`. Every passkey prompt, whether approval, first-use enrollment, sign-in, or enrollment with a code, starts and finishes in `ceremony.go`, which generates the challenge, builds the options, verifies the answer, and records the passkey it used or created.
 

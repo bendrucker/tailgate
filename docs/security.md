@@ -142,7 +142,8 @@ Every authorization response, errors included, carries tailgate's issuer as `iss
 
 | Event | Result |
 | --- | --- |
-| Code redeemed twice | The tokens from the first redemption are revoked ([RFC 6749](https://www.rfc-editor.org/rfc/rfc6749#section-4.1.2)) |
+| Code redeemed twice, the second time with its client and PKCE verifier | The tokens from the first redemption are revoked ([RFC 6749](https://www.rfc-editor.org/rfc/rfc6749#section-4.1.2)) |
+| Redeemed code presented without them | Refused and logged. The tokens stay, so a code read from a browser's history cannot end a grant ([OAuth 2.1](https://datatracker.ietf.org/doc/html/draft-ietf-oauth-v2-1-13#section-7.5.3)) |
 | Redemption refused for any reason | The code is consumed |
 | Refresh token used | It rotates; the old one is remembered until it would have expired, up to 1,024 per grant |
 | Rotated refresh token presented again, or by another client | Refused, and the whole grant lineage is revoked ([Security BCP](https://www.rfc-editor.org/rfc/rfc9700#section-4.14.2)) |
