@@ -222,7 +222,7 @@ func newIngress(cfg *config.Config, logger *slog.Logger, openLogin bool) (ingres
 	if err != nil {
 		return nil, nil, err
 	}
-	in := funnel{endpoint: node, node: cfg.Node, public: cfg.Ingress, timeout: joinTimeoutFor(options{OpenLoginURL: openLogin})}
+	in := funnel{endpoint: node, tailnet: node, node: cfg.Node, public: cfg.Ingress, timeout: joinTimeoutFor(options{OpenLoginURL: openLogin})}
 	return in, node.Identify, nil
 }
 
