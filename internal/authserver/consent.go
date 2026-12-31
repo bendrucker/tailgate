@@ -7,11 +7,13 @@ import (
 	"encoding/base64"
 	"html/template"
 	"net/http"
+	"net/url"
 	"strconv"
 	"time"
 	"unicode/utf8"
 
 	"github.com/bendrucker/tailgate/internal/auth"
+	"github.com/bendrucker/tailgate/internal/cimd"
 )
 
 //go:embed consent.html
@@ -68,15 +70,15 @@ func initial(s string) string {
 // since the name is the client's own assertion and the host is what the
 // draft has the server display.
 type consentPage struct {
-	Request      string
-	ClientName   string
-	ClientHost   string
-	ClientURI    string
-	RedirectHost string
-	Upstream     string
-	Resource     string
-	Person       string
-	PersonName   string
+	Request    string
+	ClientName string
+	ClientHost string
+	ClientURI  string
+	Redirect   redirectTarget
+	Upstream   string
+	Resource   string
+	Person     string
+	PersonName string
 	// Ceremony is the passkey options as JSON, and Enroll whether they create
 	// the person's first passkey.
 	Ceremony string
@@ -85,6 +87,32 @@ type consentPage struct {
 	// one of which the approval may replace.
 	Existing []existingGrant
 	Script   template.JS
+}
+
+// redirectTarget is where approving sends the code, as the consent page shows
+// it. The page always names Host or App outside the folded details, since the
+// spec has the redirect's host clearly displayed.
+type redirectTarget struct {
+	URI string
+	// Host is the host the code goes to, or empty for an app's own scheme.
+	Host string
+	// App is the scheme of a redirect that opens an app, or empty.
+	App string
+	// Loopback is a redirect to a program on the browser's own machine. Any
+	// program there can listen on the port, so the client's document proves
+	// nothing about which one gets the code.
+	Loopback bool
+}
+
+func redirectTargetOf(u *url.URL) redirectTarget {
+	target := redirectTarget{URI: u.String()}
+	if u.Scheme != "https" && u.Scheme != "http" {
+		target.App = u.Scheme
+		return target
+	}
+	target.Host = u.Host
+	target.Loopback = cimd.IsLoopbackHost(u.Hostname())
+	return target
 }
 
 // enrollPage is the page an enrollment link opens.

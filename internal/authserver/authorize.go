@@ -172,18 +172,18 @@ func (s *Server) serveConsent(w http.ResponseWriter, r *http.Request) {
 
 	s.logger.Info("consent page shown", "client_id", logValue(clientID), "upstream", logValue(upstream), "sub", identity.Subject, "enroll", passkey.registers())
 	s.renderConsent(w, consentPage{
-		Request:      handle,
-		ClientName:   client.ClientName,
-		ClientHost:   clientURL.Host,
-		ClientURI:    client.ClientURI,
-		RedirectHost: redirectURL.Host,
-		Upstream:     upstream,
-		Resource:     resourceURL,
-		Person:       identity.Email,
-		PersonName:   displayName(identity),
-		Ceremony:     string(ceremony),
-		Enroll:       passkey.registers(),
-		Existing:     existingRows(existing, s.now()),
+		Request:    handle,
+		ClientName: client.ClientName,
+		ClientHost: clientURL.Host,
+		ClientURI:  client.ClientURI,
+		Redirect:   redirectTargetOf(redirectURL),
+		Upstream:   upstream,
+		Resource:   resourceURL,
+		Person:     identity.Email,
+		PersonName: displayName(identity),
+		Ceremony:   string(ceremony),
+		Enroll:     passkey.registers(),
+		Existing:   existingRows(existing, s.now()),
 	})
 }
 
