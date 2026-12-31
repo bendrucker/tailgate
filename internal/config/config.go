@@ -61,6 +61,7 @@ func OwnerOnly(name string, info fs.FileInfo, holds string) error {
 // Config is the parsed tailgate configuration.
 type Config struct {
 	Node      Node
+	Ingress   Ingress
 	Consent   Consent
 	Upstreams []Upstream
 	Policy    []Rule
@@ -108,6 +109,7 @@ func parseLogLevel(name string) (slog.Level, error) {
 // are and keep the tags naming their keys, which a refused reload reports.
 type document struct {
 	Node      Node       `json:"node"`
+	Ingress   Ingress    `json:"ingress"`
 	Consent   Consent    `json:"consent"`
 	Upstreams []upstream `json:"upstreams"`
 	Policy    []Rule     `json:"policy"`
@@ -144,7 +146,9 @@ func (n Node) FQDN() string {
 	return n.Hostname + "." + n.Tailnet
 }
 
-func (n Node) validate() error {
+// validateTailnet checks the fields that configure the tailnet node, which
+// only Funnel ingress joins.
+func (n Node) validateTailnet() error {
 	if n.Hostname == "" {
 		return errors.New("config: node.hostname is required")
 	}
@@ -280,7 +284,7 @@ func LoadReader(r io.Reader) (*Config, error) {
 // parse turns the decoded file into the configuration tailgate serves,
 // rejecting anything a consumer could not act on.
 func (d *document) parse() (*Config, error) {
-	if err := d.Node.validate(); err != nil {
+	if err := d.Ingress.validate(d.Node, d.Consent); err != nil {
 		return nil, err
 	}
 	level, err := parseLogLevel(d.LogLevel)
@@ -290,7 +294,7 @@ func (d *document) parse() (*Config, error) {
 	if err := d.Consent.validate(d.Node); err != nil {
 		return nil, err
 	}
-	cfg := &Config{Node: d.Node, Consent: d.Consent, Policy: d.Policy, Favicon: d.Favicon, LogLevel: level}
+	cfg := &Config{Node: d.Node, Ingress: d.Ingress, Consent: d.Consent, Policy: d.Policy, Favicon: d.Favicon, LogLevel: level}
 
 	names := make(map[string]bool, len(d.Upstreams))
 	for _, u := range d.Upstreams {

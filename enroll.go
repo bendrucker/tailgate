@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"os"
 	"time"
 
 	"github.com/bendrucker/tailgate/internal/admin"
@@ -19,7 +18,7 @@ type enrollCmd struct {
 	Login   string `arg:"" help:"The person's tailnet login, like you@example.com."`
 }
 
-func (e *enrollCmd) Run(root *cli) error {
+func (e *enrollCmd) Run(root *cli, out *streams) error {
 	cfg, err := config.Load(root.Config)
 	if err != nil {
 		return fmt.Errorf("load config %s: %w", root.Config, err)
@@ -34,7 +33,7 @@ func (e *enrollCmd) Run(root *cli) error {
 	if err != nil {
 		return err
 	}
-	fmt.Println(url)
-	fmt.Fprintln(os.Stderr, "Open the link from a tailnet device signed in as "+e.Login+" within 15 minutes. It works once.")
+	fmt.Fprintln(out.stdout, url)
+	fmt.Fprintln(out.stderr, "Open the link from a tailnet device signed in as "+e.Login+" within 15 minutes. It works once.")
 	return nil
 }

@@ -37,6 +37,7 @@ type served interface {
 type reloader struct {
 	path    string
 	node    config.Node
+	ingress config.Ingress
 	consent config.Consent
 	level   *slog.LevelVar
 	logger  *slog.Logger
@@ -61,14 +62,15 @@ type reloader struct {
 // authorization server, so the reloader has to exist before either of them:
 // start closes the loop by taking the build and running it.
 //
-// node and consent are the sections of the configuration fixed for the life
-// of the process: the tailnet node is joined once, and the authorization
-// server, which holds every session and passkey, is built once.
+// running is the configuration the process started with. Its node, ingress,
+// and consent sections are fixed for the life of the process: the tailnet
+// node is joined and the listener bound once, and the authorization server,
+// which holds every session and passkey, is built once.
 //
 // level is the logger's, which a reload sets from the file. Nil leaves it
 // alone.
-func newReloader(path string, node config.Node, consent config.Consent, level *slog.LevelVar, logger *slog.Logger) *reloader {
-	return &reloader{path: path, node: node, consent: consent, level: level, logger: logger}
+func newReloader(path string, running *config.Config, level *slog.LevelVar, logger *slog.Logger) *reloader {
+	return &reloader{path: path, node: running.Node, ingress: running.Ingress, consent: running.Consent, level: level, logger: logger}
 }
 
 // start puts the first router in service, built from cfg, which the caller
@@ -150,6 +152,9 @@ func (r *reloader) Reload() error {
 	}
 	if changed := nodeChanges(r.node, cfg.Node); len(changed) > 0 {
 		return r.refuse(fmt.Errorf("reload: node.%s changed, which takes a restart to apply", strings.Join(changed, " and node.")))
+	}
+	if !reflect.DeepEqual(r.ingress, cfg.Ingress) {
+		return r.refuse(errors.New("reload: ingress changed, which takes a restart to apply"))
 	}
 	if consentChanged(r.consent, cfg.Consent) {
 		return r.refuse(errors.New("reload: consent changed, which takes a restart to apply"))

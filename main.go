@@ -10,12 +10,15 @@ import (
 	"log/slog"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"strings"
 	"syscall"
 
 	"github.com/alecthomas/kong"
 
+	"github.com/bendrucker/tailgate/internal/authserver"
 	"github.com/bendrucker/tailgate/internal/config"
+	"github.com/bendrucker/tailgate/internal/tlsingress"
 	"github.com/bendrucker/tailgate/internal/tsnetserver"
 )
 
@@ -29,6 +32,8 @@ type cli struct {
 	Config string `short:"c" default:"tailgate.hujson" placeholder:"PATH" help:"Path to the tailgate config file."`
 
 	Serve  serveCmd  `cmd:"" default:"withargs" help:"Serve the configured upstreams (the default)."`
+	Check  checkCmd  `cmd:"" help:"Validate the config without joining the tailnet."`
+	Reload reloadCmd `cmd:"" help:"Reload the running tailgate's config and report the outcome."`
 	Enroll enrollCmd `cmd:"" help:"Print a link that enrolls a passkey for <login>."`
 }
 
@@ -73,13 +78,18 @@ func run(args []string, stdout, stderr io.Writer) int {
 		}
 		return refuse(stderr, err, "tailgate")
 	}
-	if err := kctx.Run(&c); err != nil {
+	if err := kctx.Run(&c, &streams{stdout: stdout, stderr: stderr}); err != nil {
 		if !errors.Is(err, errReported) {
 			fmt.Fprintf(stderr, "%s: %v\n", commandName(kctx), err)
 		}
 		return 1
 	}
 	return 0
+}
+
+// streams are the writers a command prints to, which tests replace.
+type streams struct {
+	stdout, stderr io.Writer
 }
 
 // errReported is returned by a command that has already logged its failure.
@@ -138,11 +148,11 @@ type serveCmd struct {
 	OpenLogin bool `help:"Open the interactive login URL in the default browser when the node has no auth key."`
 }
 
-func (s *serveCmd) Run(root *cli) error {
+func (s *serveCmd) Run(root *cli, out *streams) error {
 	// The level starts at info for the load and then follows the file, which
 	// a reload can change on the running process.
 	level := new(slog.LevelVar)
-	logger := slog.New(slog.NewJSONHandler(os.Stderr, &slog.HandlerOptions{Level: level, ReplaceAttr: levelNames}))
+	logger := slog.New(slog.NewJSONHandler(out.stderr, &slog.HandlerOptions{Level: level, ReplaceAttr: levelNames}))
 	slog.SetDefault(logger)
 
 	cfg, err := config.Load(root.Config)
@@ -152,23 +162,16 @@ func (s *serveCmd) Run(root *cli) error {
 	}
 	level.Set(cfg.LogLevel)
 
-	// The node is built here and handed to serve, which owns its lifecycle
-	// from the join through the shutdown that closes it.
-	node, err := tsnetserver.New(tsnetserver.Config{
-		Hostname:     cfg.Node.Hostname,
-		StateDir:     cfg.Node.StateDir,
-		Port:         cfg.Node.Port,
-		Tags:         cfg.Node.Tags,
-		Logger:       logger,
-		OpenLoginURL: s.OpenLogin,
-	})
+	// The ingress is built here and handed to serve, which owns its
+	// lifecycle from bringing it up through the shutdown that closes it.
+	in, identify, err := newIngress(cfg, logger, s.OpenLogin)
 	if err != nil {
-		logger.Error("configure tailnet node", "err", err)
+		logger.Error("configure ingress", "mode", cfg.Ingress.ModeName(), "err", err)
 		return errReported
 	}
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	err = serve(ctx, logger, node, node.Identify, cfg, options{OpenLoginURL: s.OpenLogin, ConfigPath: root.Config, Level: level})
+	err = serve(ctx, logger, in, identify, cfg, options{OpenLoginURL: s.OpenLogin, ConfigPath: root.Config, Level: level})
 	stop()
 	// A canceled context is the signal that asked tailgate to stop, so it
 	// reports the shutdown it completed rather than a failure.
@@ -178,6 +181,39 @@ func (s *serveCmd) Run(root *cli) error {
 	}
 	logger.Info("tailgate stopped")
 	return nil
+}
+
+// newIngress builds the configured ingress, and the tailnet identity source
+// when there is a tailnet: TLS ingress has none, and its config requires the
+// passkey profile, which needs none.
+func newIngress(cfg *config.Config, logger *slog.Logger, openLogin bool) (ingress, authserver.Identify, error) {
+	if cfg.Ingress.ModeName() == config.IngressTLS {
+		host, port, _ := cfg.Ingress.Public()
+		srv, err := tlsingress.New(tlsingress.Config{
+			Listen:    cfg.Ingress.Listen,
+			Host:      host,
+			Port:      port,
+			CertFile:  cfg.Ingress.CertFile,
+			KeyFile:   cfg.Ingress.KeyFile,
+			CacheDir:  filepath.Join(cfg.Node.StateDir, "acme"),
+			ACMEEmail: cfg.Ingress.ACMEEmail,
+			Relays:    cfg.Ingress.Relays(),
+			Logger:    logger,
+		})
+		return srv, nil, err
+	}
+	node, err := tsnetserver.New(tsnetserver.Config{
+		Hostname:     cfg.Node.Hostname,
+		StateDir:     cfg.Node.StateDir,
+		Port:         cfg.Node.Port,
+		Tags:         cfg.Node.Tags,
+		Logger:       logger,
+		OpenLoginURL: openLogin,
+	})
+	if err != nil {
+		return nil, nil, err
+	}
+	return node, node.Identify, nil
 }
 
 // levelNames writes config.LevelTrace as TRACE, which slog would otherwise

@@ -166,6 +166,16 @@ tailgate reads a [HuJSON](https://github.com/tailscale/hujson) file, the same fo
     { "upstream": "files", "allow": [ { "sub": "12345" } ] },
   ],
 
+  // Optional. Serve on tailgate's own TLS listener instead of Funnel, with
+  // no tailnet node. Needs the passkey consent profile below, and node then
+  // holds only state_dir. See TLS Ingress.
+  // "ingress": {
+  //   "mode": "tls",
+  //   "public_url": "https://mcp.example.com",
+  //   "listen": ":8443",
+  //   "proxy_protocol": ["203.0.113.4"],
+  // },
+
   // Optional. Approve clients from any browser, signed in with a passkey,
   // instead of only from a tailnet device. See Public Consent.
   // "consent": {
@@ -178,6 +188,12 @@ tailgate reads a [HuJSON](https://github.com/tailscale/hujson) file, the same fo
 | Field | Meaning |
 | --- | --- |
 | `node.port` | A port Funnel supports: 443, 8443, or 10000 |
+| `ingress.mode` | `funnel`, the default, or `tls`. See [TLS Ingress](#tls-ingress) |
+| `ingress.public_url` | The `https` origin clients reach tailgate at. Required under `tls`; under `funnel` it must be the joined node's name and port |
+| `ingress.listen` | Under `tls`, the `host:port` tailgate binds |
+| `ingress.cert_file`, `ingress.key_file` | Under `tls`, a certificate and owner-only key. Without them tailgate uses ACME |
+| `ingress.acme_email` | Under `tls` with ACME, the contact address for the account |
+| `ingress.proxy_protocol` | Under `tls`, relay addresses or prefixes that send a PROXY protocol v2 header |
 | `upstreams[].name` | The path segment and the OAuth audience, so a token minted for `/mcp/github` can't be replayed against `/mcp/files` |
 | `upstreams[].socket` | Dials an HTTP upstream over that Unix-domain socket. `url` then supplies only the request path and `Host` header. See [Unix-Socket Upstreams](#unix-socket-upstreams) |
 | `upstreams[].forward_identity` | Sends an HTTP upstream the caller's subject, email, and client ID in `X-Tailgate-` headers. See [Credential Stripping](security.md#credential-stripping) |
@@ -193,6 +209,18 @@ The struct in [`internal/config/config.go`](../internal/config/config.go) is the
 By default only a tailnet device can approve a client, since the tailnet says who is asking. With `"identity": "passkey"` under `consent`, any browser can, Funnel included: a person signs in with their tailgate passkey, and approving asks for it again. The profile needs `node.state_dir`, and each person in `consent.people` enrolls with a [`tailgate enroll`](#passkeys) link.
 
 To keep a person's grants and any policy rule keyed on their `sub` when switching from the tailnet profile, set their `id` to their tailnet user ID, which the `sub` field of tailgate's consent log lines shows. Policy rules keyed on `email` match either way. A reload that changes `consent` is refused, so switching profile takes a restart.
+
+## TLS Ingress
+
+With `"mode": "tls"` under `ingress`, tailgate joins no tailnet and terminates TLS on `ingress.listen` itself. Put something in front that forwards TCP to that address without terminating TLS: a router port forward, or a TCP relay on a public host, such as an nginx `stream` block or HAProxy in `mode tcp`. `public_url` names the origin clients use, and a request for any other host is refused with `421`.
+
+`tls` needs the `passkey` consent profile, because no connection arrives from the tailnet, and `node` then holds only `state_dir`. Leave `node.hostname`, `node.tailnet`, `node.port`, and `node.tags` unset.
+
+Without `cert_file` and `key_file`, tailgate obtains a certificate from Let's Encrypt through TLS-ALPN-01, which accepts its subscriber agreement. The CA connects to port 443 of the `public_url` host, so that port must reach the listener. With your own files, tailgate picks up a renewed certificate within a minute of it changing.
+
+A relay hides the client's address unless it sends one. List its address in `proxy_protocol` and turn on PROXY protocol version 2 there (`send-proxy-v2` in HAProxy, `proxy_protocol on` in an nginx `stream` server). A listed relay that sends no header within five seconds has the connection closed, so list only relays that send one.
+
+Moving an existing install from Funnel to `tls` changes the passkey relying party, since passkeys are bound to the host. Each person re-enrolls once with a [`tailgate enroll`](#passkeys) code. Their grants are kept when their `consent.people` `id` matches their tailnet user ID, as [Public Consent](#public-consent) describes, but clients reauthorize, since every token's audience names the old host.
 
 ## Unix-Socket Upstreams
 
@@ -293,7 +321,13 @@ On `SIGINT` or `SIGTERM`, tailgate drains in-flight requests and SSE streams for
 
 ## Reloading
 
-`SIGHUP` reloads the config file without restarting the process:
+`tailgate reload` reloads the config file without restarting the process. It asks over `state_dir/admin.sock`, which only tailgate's user on the host can open. When the reload is refused, it exits nonzero with the reason:
+
+```sh
+tailgate reload --config /etc/tailgate.hujson
+```
+
+Without `state_dir` there is no socket. `SIGHUP` does the same reload and reports only to the log:
 
 ```sh
 launchctl kill SIGHUP system/com.bendrucker.tailgate
@@ -304,12 +338,14 @@ launchctl kill SIGHUP system/com.bendrucker.tailgate
 | Upstreams | rebuilt: added ones appear, removed ones answer `404` |
 | Transports | replaced; old ones drain in the background for up to 30 seconds |
 | `policy`, `favicon`, `log_level` | take effect on the next request |
-| `node` | fixed for the life of the process; a changed section refuses the reload |
+| `node`, `ingress`, `consent` | fixed for the life of the process; a changed section refuses the reload |
 | Tokens | survive |
 | Sessions | end: a stateful client's next request answers `404`, the MCP signal to re-initialize |
 | stdio children | of the previous configuration, terminated once their in-flight requests finish |
 
 A file that fails to load or routes that fail to build also refuse the reload. Every refusal is logged with its reason, and the running configuration keeps serving.
+
+To find a refusal before reloading, run `tailgate check --config <path>`. It loads the file, builds the ingress, which checks `state_dir` and loads certificate files, and builds the routes the way a start does. It binds no port and joins no tailnet, and exits nonzero with the reason. It can't compare `node`, `ingress`, and `consent` with the running process. `--json` prints `{path, valid, error, consent, upstreams}` for a script or an agent.
 
 ## Startup Failures
 
