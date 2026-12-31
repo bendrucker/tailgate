@@ -416,15 +416,17 @@ Under the [`passkey` profile](#public-consent), the link enrolls whichever brows
 
 ### Existing Tokens
 
-If you already hold tokens from the same client for the same upstream, the page lists them by approval and last refresh and asks whether to replace one or keep all. A hosted client like claude.ai uses one client ID for every account, so tailgate can't tell a reconnect from a second account.
+If you already hold tokens from the same client for the same upstream, the page lists them and asks whether to replace one or keep all. A hosted client like claude.ai uses one client ID for every account, so tailgate can't tell a reconnect from a second account. Name each connection when you approve it, such as Work or Personal, and the page lists it by that name. An unnamed one is listed by when it was approved and last refreshed.
 
-- Replace revokes the chosen token once the client redeems its new code.
+- Replace revokes the chosen token once the client redeems its new code. The new token keeps the replaced one's name unless you give it another.
 - Keep all connects a second account without disconnecting the first.
-- `/grants` lists the tokens issued in your name and revokes one you no longer use.
+- `/grants` lists the tokens issued in your name, names or renames one, and revokes one you no longer use.
+
+A name is a label for you. Policy never reads it, and renaming a token leaves the upstreams it works for unchanged.
 
 <p align="center">
-  <img src="images/consent-replace.png" width="380" align="top" alt="The consent page when the client already holds a token for the upstream. It offers to replace that token or keep both.">
-  <img src="images/grants.png" width="380" align="top" alt="The grants page, listing each connected client by upstream with a Revoke button.">
+  <img src="images/consent-replace.png" width="380" align="top" alt="The consent page when the client already holds two tokens for the upstream, named Work and Personal. It offers to replace either or keep them all.">
+  <img src="images/grants.png" width="380" align="top" alt="The grants page, listing each connected client by its name, or by its host when it has none, with a Revoke button.">
 </p>
 
 ### Policy

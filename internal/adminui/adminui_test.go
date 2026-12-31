@@ -42,7 +42,7 @@ func (f *fakeGrants) Grants(subject string) []auth.GrantInfo {
 	if subject != "42" || slices.Contains(f.revoked, grantID) {
 		return nil
 	}
-	return []auth.GrantInfo{{ID: grantID, ClientID: "https://claude.ai/oauth/mcp-oauth-client-metadata", Resource: "https://tailgate.example.ts.net/mcp/sqlite", Approved: started, Refreshed: started, Expires: started.Add(time.Hour)}}
+	return []auth.GrantInfo{{ID: grantID, ClientID: "https://claude.ai/oauth/mcp-oauth-client-metadata", Resource: "https://tailgate.example.ts.net/mcp/sqlite", Name: "Work", Approved: started, Refreshed: started, Expires: started.Add(time.Hour)}}
 }
 
 func (f *fakeGrants) RevokeGrant(id string) error {
@@ -79,6 +79,7 @@ func TestAdmit(t *testing.T) {
 	}{
 		{name: "a listed login sees the page", remote: "100.64.0.1:1234", identity: you, path: "/", want: http.StatusOK, body: `href="/users/42"`},
 		{name: "a listed login sees a user's grants", remote: "100.64.0.1:1234", identity: you, path: "/users/42", want: http.StatusOK, body: `value="grant-1"`},
+		{name: "a grant's name leads its client", remote: "100.64.0.1:1234", identity: you, path: "/users/42", want: http.StatusOK, body: `<strong>Work</strong><small>claude.ai</small>`},
 		{name: "an unknown user is not found", remote: "100.64.0.1:1234", identity: you, path: "/users/7", want: http.StatusNotFound},
 		{name: "a listed login gets the stylesheet", remote: "100.64.0.1:1234", identity: you, path: "/static/console.css", want: http.StatusOK, body: "mark.ok"},
 		{name: "an unlisted login is refused", remote: "100.64.0.1:1234", identity: auth.Identity{Subject: "7", Email: "other@example.com"}, path: "/", want: http.StatusForbidden, body: "not in admin.people"},
