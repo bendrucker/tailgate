@@ -155,9 +155,10 @@ type Server struct {
 	// and sessions the people who signed in.
 	signIns  *table[ceremony]
 	sessions *table[session]
-	// redeemed maps a redeemed code to the grant it was issued under, so a
-	// replay can revoke the grant without the table holding its tokens.
-	redeemed *table[string]
+	// redeemed maps a redeemed code to what it was bound to and the grant it
+	// was redeemed for, so a replay can be checked and can revoke the grant
+	// without the table holding its tokens.
+	redeemed *table[redeemedCode]
 	// redeeming makes taking a code and recording its redemption one step.
 	redeeming sync.Mutex
 }
@@ -242,7 +243,7 @@ func New(opts Options) (*Server, error) {
 		ceremonies:  newTable[enrollCeremony](maxPending, pendingTTL, now),
 		pending:     newTable[pendingAuthorization](maxPending, pendingTTL, now),
 		codes:       newTable[authorizationCode](maxCodes, codeTTL, now),
-		redeemed:    newTable[string](maxRedeemed, redeemedTTL, now),
+		redeemed:    newTable[redeemedCode](maxRedeemed, redeemedTTL, now),
 	}
 	if len(opts.People) > 0 {
 		s.profile = passkeyProfile{configured: opts.People, sessions: s.sessions, enrollments: s.enrollments}

@@ -38,6 +38,13 @@ type authorizationCode struct {
 	replaces string
 }
 
+// redeemedCode is a code that was redeemed and the grant it was redeemed for.
+type redeemedCode struct {
+	authorizationCode
+
+	grantID string
+}
+
 func (s *Server) serveAuthorize(w http.ResponseWriter, r *http.Request) {
 	switch r.Method {
 	case http.MethodGet:
