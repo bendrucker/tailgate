@@ -311,6 +311,8 @@ launchctl kill SIGHUP system/com.bendrucker.tailgate
 
 A file that fails to load or routes that fail to build also refuse the reload. Every refusal is logged with its reason, and the running configuration keeps serving.
 
+To find a refusal before sending the signal, run `tailgate check -config <path>`. It loads the file and builds the routes the way a reload does, without joining the tailnet, and exits nonzero with the reason. It can't compare `node` and `consent` with the running process. `-json` prints `{path, valid, error, consent, upstreams}` for a script or an agent.
+
 ## Startup Failures
 
 Nothing serves until every startup step succeeds, so a failure is downtime, never an unauthenticated window.
