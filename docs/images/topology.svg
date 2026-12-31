@@ -103,7 +103,7 @@
 
   <!-- Upstreams -->
   <rect class="box" x="604" y="280" width="164" height="52" rx="6"/>
-  <text class="mono" x="686" y="302" text-anchor="middle">/mcp/github</text>
+  <text class="mono" x="686" y="302" text-anchor="middle">/mcp/rex</text>
   <text class="small muted" x="686" y="320" text-anchor="middle">HTTP MCP server</text>
 
   <rect class="box" x="604" y="347" width="164" height="52" rx="6"/>

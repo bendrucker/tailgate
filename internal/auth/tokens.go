@@ -25,9 +25,11 @@ var (
 	ErrUnavailable = errors.New("auth: verification unavailable")
 	// ErrRefreshTokenLeaked means a refresh token was presented after it had
 	// been rotated, or by a client it was not issued to. Either way someone
-	// other than its owner holds it, and Redeem has revoked every token
+	// other than its owner holds it, and Refresh has revoked every token
 	// descended from its grant. It wraps ErrInvalidToken.
 	ErrRefreshTokenLeaked = fmt.Errorf("%w: refresh token leaked", ErrInvalidToken)
+	// ErrGrantNotFound means no live grant of the person's has the id given.
+	ErrGrantNotFound = errors.New("auth: grant not found")
 )
 
 const (
@@ -79,6 +81,9 @@ type Grant struct {
 	// Resource is the audience, minted by resource.URLs, and the only resource
 	// the access token verifies against.
 	Resource string
+	// Name is the person's label for a new grant, which Issue records when it
+	// mints the grant. It is display only, and RenameGrant changes it later.
+	Name string
 	// family names every token pair descended from one authorization code,
 	// through any number of refreshes. Issue mints it for a grant that has
 	// none, and a redeemed grant carries it forward, so revoking a family
@@ -89,8 +94,11 @@ type Grant struct {
 	familyStart time.Time
 }
 
-// Redemption is a consumed refresh token's grant, ready to Issue again.
-type Redemption struct {
+// Refreshed is a rotated refresh token: the grant it carried and the pair
+// issued in its place.
+type Refreshed struct {
+	Issued
+
 	Grant Grant
 	// Untracked means the record of consumed refresh tokens had no room for
 	// this one, because the record or the grant's share of it was full, so a
@@ -115,6 +123,8 @@ type GrantInfo struct {
 	ID       string
 	ClientID string
 	Resource string
+	// Name is the person's label for the grant, or empty.
+	Name string
 	// Approved is when the authorization code was redeemed.
 	Approved time.Time
 	// Refreshed is when the grant's newest pair was issued.
@@ -158,6 +168,7 @@ type Tokens struct {
 	// passkeys approve consent. They live here so the state file's
 	// integrity covers them along with the grants they approve.
 	passkeys passkeys
+	names    grantNames
 	// store is nil when the tables live in memory only. saving serializes
 	// snapshots, so the file never moves back to an older state than one
 	// already written.
@@ -263,6 +274,7 @@ func NewTokens(opts ...TokensOption) *Tokens {
 		consumed:       newConsumedTokens(o.consumedRefreshTokens, o.consumedPerGrant),
 		revoked:        newTokenCache[struct{}](defaultRevokedGrants),
 		passkeys:       passkeys{people: map[string][]Passkey{}},
+		names:          grantNames{names: map[string]string{}},
 	}
 	if f := o.stateFile; f != nil {
 		t.store = newStateStore(f.path, f.anchor, f.onError)
@@ -311,6 +323,9 @@ func (t *Tokens) restore() {
 	for _, record := range state.Revoked {
 		t.revoked.add(record.Grant, struct{}{}, record.Expires, now)
 	}
+	for _, record := range state.Names {
+		t.names.set(record.Grant, record.Name)
+	}
 	for _, record := range state.Passkeys {
 		if len(t.passkeys.people) >= maxPasskeyPeople {
 			break
@@ -331,12 +346,19 @@ func (t *Tokens) persist() error {
 	defer t.saving.Unlock()
 	now := t.now()
 	var state stateFile
+	live := map[string]bool{}
 	t.access.each(now, func(digest string, e grantEntry, _ time.Time) {
 		state.Access = append(state.Access, grantRecordOf(digest, e))
+		live[e.grant.family] = true
 	})
 	t.refresh.each(now, func(digest string, e grantEntry, _ time.Time) {
 		state.Refresh = append(state.Refresh, grantRecordOf(digest, e))
+		live[e.grant.family] = true
 	})
+	for family, name := range t.names.keep(live) {
+		state.Names = append(state.Names, nameRecord{Grant: family, Name: name})
+	}
+	slices.SortFunc(state.Names, func(a, b nameRecord) int { return strings.Compare(a.Grant, b.Grant) })
 	t.consumed.each(now, func(digest, grant string, expires time.Time) {
 		state.Consumed = append(state.Consumed, consumedRecord{Digest: encodeDigest(digest), Grant: grant, Expires: expires})
 	})
@@ -375,7 +397,9 @@ func (t *Tokens) Issue(g Grant) (Issued, error) {
 	if g.family == "" {
 		g.family = newToken()
 		g.familyStart = now
+		t.names.set(g.family, g.Name)
 	}
+	g.Name = ""
 	entry := grantEntry{grant: cloneGrant(g), issued: now, expires: now.Add(DefaultAccessTokenTTL)}
 	access := newToken()
 	t.access.put(t.tokenDigest(access), entry, entry.expires, now)
@@ -389,33 +413,45 @@ func (t *Tokens) Issue(g Grant) (Issued, error) {
 
 	if _, revoked := t.revoked.get(g.family, now); revoked {
 		t.deleteFamily(g.family)
-		return Issued{}, fmt.Errorf("%w: the grant was revoked", ErrInvalidToken)
+		return Issued{}, fmt.Errorf("%w: %w", ErrInvalidToken, ErrGrantRevoked)
 	}
 	_ = t.persist()
 	return Issued{AccessToken: access, RefreshToken: refresh, ExpiresIn: DefaultAccessTokenTTL, family: g.family}, nil
 }
 
-// Redeem consumes a refresh token and returns the grant it carried, so the
-// caller can Issue a fresh pair. The token is single use, and a consumed one
-// is remembered until it would have expired. Presenting it again means two
-// parties hold it, and the Security BCP (RFC 9700 section 4.14.2) answers by
+// Refresh rotates a refresh token, consuming it and issuing a fresh pair under
+// its grant. The token is single use, and a consumed one is remembered until
+// it would have expired. Presenting it again means two parties hold it, and the Security BCP (RFC 9700 section 4.14.2) answers by
 // revoking the whole family, since tailgate cannot tell which of them is the
 // owner. A token presented by a client other than the one it was issued to is
 // consumed and its family revoked the same way, since RFC 6749 section 10.4
 // treats that as a leaked token. Both refusals wrap ErrRefreshTokenLeaked.
 //
-// A successful redemption is not written: the Issue that follows writes the
-// consumed token with the new pair. Were it written alone, a crash before that
-// Issue would leave the client holding only the old token and find it reused
-// after the restart.
+// The consumed token is written with the new pair, not before it. Were it
+// written alone, a crash in between would leave the client holding only the
+// old token and find it reused after the restart. A grant revoked between the
+// two is refused with an error wrapping ErrGrantRevoked.
 //
 // accept, when not nil, sees the grant before the token is consumed. An error
 // from it is returned as is and leaves the token in place, so a request the
 // caller refuses for its own parameters can be corrected and retried. Every
 // other refusal wraps ErrInvalidToken.
-func (t *Tokens) Redeem(refreshToken, clientID string, accept func(Grant) error) (Redemption, error) {
+func (t *Tokens) Refresh(refreshToken, clientID string, accept func(Grant) error) (Refreshed, error) {
+	redeemed, err := t.redeem(refreshToken, clientID, accept)
+	if err != nil {
+		return Refreshed{}, err
+	}
+	redeemed.Issued, err = t.Issue(redeemed.Grant)
+	if err != nil {
+		return Refreshed{}, err
+	}
+	return redeemed, nil
+}
+
+// redeem is the half of Refresh that consumes the token.
+func (t *Tokens) redeem(refreshToken, clientID string, accept func(Grant) error) (Refreshed, error) {
 	if err := validateTokenSyntax(refreshToken); err != nil {
-		return Redemption{}, err
+		return Refreshed{}, err
 	}
 	key := t.tokenDigest(refreshToken)
 	now := t.now()
@@ -434,18 +470,18 @@ func (t *Tokens) Redeem(refreshToken, clientID string, accept func(Grant) error)
 	})
 	switch {
 	case refused != nil:
-		return Redemption{}, refused
+		return Refreshed{}, refused
 	case ok && entry.grant.ClientID != clientID:
 		_ = t.revokeFamily(entry.grant.family)
-		return Redemption{}, fmt.Errorf("%w: presented by a client it was not issued to", ErrRefreshTokenLeaked)
+		return Refreshed{}, fmt.Errorf("%w: presented by a client it was not issued to", ErrRefreshTokenLeaked)
 	case ok:
-		return Redemption{Grant: entry.grant, Untracked: !tracked}, nil
+		return Refreshed{Grant: entry.grant, Untracked: !tracked}, nil
 	}
 	if family, reused := t.consumed.family(key, now); reused {
 		_ = t.revokeFamily(family)
-		return Redemption{}, fmt.Errorf("%w: presented again after it was rotated", ErrRefreshTokenLeaked)
+		return Refreshed{}, fmt.Errorf("%w: presented again after it was rotated", ErrRefreshTokenLeaked)
 	}
-	return Redemption{}, fmt.Errorf("%w: unknown, expired, or already used", ErrInvalidToken)
+	return Refreshed{}, fmt.Errorf("%w: unknown, expired, or already used", ErrInvalidToken)
 }
 
 // RevokeGrant forgets every token issued under the grant id names, including
@@ -484,6 +520,45 @@ func (t *Tokens) deleteFamily(family string) {
 	t.access.deleteWhere(sameFamily)
 	t.refresh.deleteWhere(sameFamily)
 	t.inflight.revoke(family)
+	t.names.set(family, "")
+}
+
+// RenameGrant sets the name of subject's grant id, or clears it when name is
+// empty. It returns ErrGrantNotFound when id is not a live grant of
+// subject's, and ErrInvalidGrantName for a name ParseGrantName refuses. The
+// error otherwise is a failed write, and the name holds in memory.
+func (t *Tokens) RenameGrant(subject, id, name string) error {
+	name, err := ParseGrantName(name)
+	if err != nil {
+		return err
+	}
+	if _, ok := t.owned(subject, id); !ok {
+		return ErrGrantNotFound
+	}
+	t.names.set(id, name)
+	return t.persist()
+}
+
+// RevokeOwned revokes the grant id names if it is one of subject's live
+// grants, and returns it. Any other id is ErrGrantNotFound, so a person can
+// revoke only their own grants. An error from saving the revocation comes back
+// with the grant, as from RevokeGrant.
+func (t *Tokens) RevokeOwned(subject, id string) (GrantInfo, error) {
+	grant, ok := t.owned(subject, id)
+	if !ok {
+		return GrantInfo{}, ErrGrantNotFound
+	}
+	return grant, t.revokeFamily(id)
+}
+
+// owned finds id among subject's live grants.
+func (t *Tokens) owned(subject, id string) (GrantInfo, bool) {
+	grants := t.Grants(subject)
+	i := slices.IndexFunc(grants, func(g GrantInfo) bool { return g.ID == id })
+	if id == "" || i < 0 {
+		return GrantInfo{}, false
+	}
+	return grants[i], true
 }
 
 // Grants lists the live grants issued to subject, newest approval first.
@@ -500,6 +575,7 @@ func (t *Tokens) Grants(subject string) []GrantInfo {
 				ID:       e.grant.family,
 				ClientID: e.grant.ClientID,
 				Resource: e.grant.Resource,
+				Name:     t.names.get(e.grant.family),
 				Approved: e.grant.familyStart,
 			}
 			byID[e.grant.family] = info
@@ -692,4 +768,66 @@ func isTokenByte(c byte) bool {
 		return true
 	}
 	return strings.IndexByte("-._~+/=", c) >= 0
+}
+
+// Holder is a person the tables hold passkeys or live grants for.
+type Holder struct {
+	Subject string
+	// Email and Name come from the person's newest grant, and are empty when
+	// they hold only passkeys.
+	Email    string
+	Name     string
+	Passkeys int
+	Grants   int
+}
+
+// Holders lists everyone holding a passkey or a live grant, ordered by
+// subject.
+func (t *Tokens) Holders() []Holder {
+	bySubject := map[string]*Holder{}
+	holder := func(subject string) *Holder {
+		h, ok := bySubject[subject]
+		if !ok {
+			h = &Holder{Subject: subject}
+			bySubject[subject] = h
+		}
+		return h
+	}
+
+	t.passkeys.mu.Lock()
+	for subject, keys := range t.passkeys.people {
+		if len(keys) > 0 {
+			holder(subject).Passkeys = len(keys)
+		}
+	}
+	t.passkeys.mu.Unlock()
+
+	families := map[string]bool{}
+	newest := map[string]time.Time{}
+	visit := func(_ string, e grantEntry, _ time.Time) {
+		id := e.grant.Identity
+		if e.grant.family == "" {
+			return
+		}
+		h := holder(id.Subject)
+		if !families[e.grant.family] {
+			families[e.grant.family] = true
+			h.Grants++
+		}
+		if e.issued.After(newest[id.Subject]) {
+			newest[id.Subject] = e.issued
+			h.Email = id.Email
+			h.Name, _ = id.Claims["name"].(string)
+		}
+	}
+	now := t.now()
+	t.access.each(now, visit)
+	t.refresh.each(now, visit)
+
+	holders := make([]Holder, 0, len(bySubject))
+	for _, h := range bySubject {
+		holders = append(holders, *h)
+	}
+	slices.SortFunc(holders, func(a, b Holder) int { return strings.Compare(a.Subject, b.Subject) })
+	return holders
 }

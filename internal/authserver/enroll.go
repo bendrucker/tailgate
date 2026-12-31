@@ -1,10 +1,8 @@
 package authserver
 
 import (
-	"crypto/rand"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"net/http"
 	"strings"
 	"time"
@@ -31,12 +29,12 @@ type enrollment struct {
 	replace bool
 }
 
-// enrollCeremony is a creation ceremony an enroll page started with a code,
+// enrollCeremony is a registration ceremony an enroll page started with a code,
 // bound to the person who started it and to the code's digest.
 type enrollCeremony struct {
-	subject   string
-	code      string
-	challenge []byte
+	subject  string
+	code     string
+	ceremony ceremony
 }
 
 // CreateEnrollment creates a single-use enrollment code for the person whose
@@ -48,8 +46,8 @@ func (s *Server) CreateEnrollment(email string, replace bool) (string, error) {
 	if email == "" {
 		return "", errors.New("authserver: an enrollment needs the person's login")
 	}
-	if _, ok := s.personByEmail(email); s.passkeyProfile() && !ok {
-		return "", fmt.Errorf("authserver: %s is not in consent.people", email)
+	if err := s.profile.enrollable(email); err != nil {
+		return "", err
 	}
 	code, ok := s.enrollments.put(enrollment{email: email, replace: replace})
 	if !ok {
@@ -60,24 +58,14 @@ func (s *Server) CreateEnrollment(email string, replace bool) (string, error) {
 }
 
 // serveEnroll renders the enroll page on GET. On POST, a form with a code and
-// no credential starts the creation ceremony and answers its options as JSON,
+// no credential starts the registration ceremony and answers its options as JSON,
 // and one that also carries the credential finishes it.
 func (s *Server) serveEnroll(w http.ResponseWriter, r *http.Request) {
 	switch r.Method {
 	case http.MethodGet:
-		// Under the passkey profile the person is the one the code was
-		// created for, and the code is in the fragment only the page reads.
-		if s.passkeyProfile() {
-			s.renderEnroll(w, enrollPage{})
-			return
-		}
-		identity, err := s.requester(r)
-		if errors.Is(err, errNoPeer) {
-			s.renderNotOnTailnet(w)
-			return
-		}
+		identity, err := s.profile.viewer(r)
 		if err != nil {
-			s.renderFailure(w, http.StatusForbidden, "Not identified", "tailgate could not tell who is asking.", err)
+			s.refuse(w, err)
 			return
 		}
 		s.renderEnroll(w, enrollPage{Person: identity.Email, PersonName: displayName(identity)})
@@ -87,7 +75,7 @@ func (s *Server) serveEnroll(w http.ResponseWriter, r *http.Request) {
 			enrollError(w, http.StatusBadRequest, "tailgate could not read the form.")
 			return
 		}
-		identity, err := s.enrollee(r)
+		identity, err := s.profile.enrollee(r, r.PostForm.Get("code"))
 		if err != nil {
 			enrollError(w, http.StatusForbidden, err.Error())
 			return
@@ -103,28 +91,6 @@ func (s *Server) serveEnroll(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// enrollee is the person an enrollment is for. Under the tailnet profile that
-// is the tailnet peer, whom the code must name. Under the passkey profile it is
-// whoever the code names, since the code is the only proof there is.
-func (s *Server) enrollee(r *http.Request) (auth.Identity, error) {
-	if !s.passkeyProfile() {
-		identity, err := s.requester(r)
-		if errors.Is(err, errNoPeer) {
-			return auth.Identity{}, refusalError("Open this page from a device on the tailnet.")
-		}
-		return identity, err
-	}
-	e, ok := s.enrollments.peek(r.PostForm.Get("code"))
-	if !ok {
-		return auth.Identity{}, errEnrollmentSpent
-	}
-	person, ok := s.personByEmail(e.email)
-	if !ok {
-		return auth.Identity{}, errEnrollmentSpent
-	}
-	return person, nil
-}
-
 // errEnrollmentSpent is an enrollment code that is unknown, expired, or used.
 const errEnrollmentSpent = refusalError("This enrollment link has expired or was already used. Ask for a new one.")
 
@@ -132,15 +98,6 @@ const errEnrollmentSpent = refusalError("This enrollment link has expired or was
 type refusalError string
 
 func (e refusalError) Error() string { return string(e) }
-
-func (s *Server) personByEmail(email string) (auth.Identity, bool) {
-	for _, p := range s.people {
-		if strings.EqualFold(p.Email, email) {
-			return p, true
-		}
-	}
-	return auth.Identity{}, false
-}
 
 // beginEnrollment checks the code before any passkey exists, so a mistyped or
 // expired one never leaves a passkey on the person's device that tailgate
@@ -156,18 +113,13 @@ func (s *Server) beginEnrollment(w http.ResponseWriter, identity auth.Identity, 
 		enrollError(w, http.StatusForbidden, "This enrollment link is for another person. Open it signed in to the tailnet as them.")
 		return
 	}
-	challenge := make([]byte, 32)
-	rand.Read(challenge)
-	var exclude []auth.Passkey
-	if !e.replace {
-		exclude = s.tokens.Passkeys(identity.Subject)
-	}
-	request, ok := s.ceremonies.put(enrollCeremony{subject: identity.Subject, code: digest(code), challenge: challenge})
+	cer, options := s.passkeys.enrollment(identity, e.replace)
+	request, ok := s.ceremonies.put(enrollCeremony{subject: identity.Subject, code: digest(code), ceremony: cer})
 	if !ok {
 		enrollError(w, http.StatusServiceUnavailable, "Too many enrollments are in progress. Try again in a few minutes.")
 		return
 	}
-	writeEnrollJSON(w, http.StatusOK, map[string]any{"request": request, "replace": e.replace, "publicKey": s.creationOptions(identity, challenge, exclude)})
+	writeEnrollJSON(w, http.StatusOK, map[string]any{"request": request, "replace": e.replace, "publicKey": options})
 }
 
 // finishEnrollment redeems the code with the credential the ceremony created.
@@ -183,11 +135,7 @@ func (s *Server) finishEnrollment(w http.ResponseWriter, identity auth.Identity,
 		enrollError(w, http.StatusBadRequest, "This enrollment link has expired or was already used. Ask for a new one.")
 		return
 	}
-	passkey, err := s.rp.verifyEnrollment(ceremony.challenge, credential)
-	if err == nil {
-		err = s.tokens.AddPasskey(identity.Subject, passkey, e.replace)
-	}
-	if err != nil {
+	if _, err := s.passkeys.finish(ceremony.ceremony, credential); err != nil {
 		s.logger.Warn("refusing a passkey enrollment", "sub", identity.Subject, "email", identity.Email, "err", logError(err))
 		enrollError(w, http.StatusBadRequest, "tailgate could not enroll this passkey, and the link is now used. Ask for a new one.")
 		return

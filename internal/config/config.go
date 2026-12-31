@@ -58,11 +58,34 @@ func OwnerOnly(name string, info fs.FileInfo, holds string) error {
 	return nil
 }
 
+// OwnerOnlyDir refuses an existing state directory, holding holds, that is
+// readable beyond its owner. Creating a directory never narrows the mode of
+// one an installer, a package, or a shell without a umask already made, so
+// only a missing or unset path is left for its creator to make 0700.
+func OwnerOnlyDir(dir, holds string) error {
+	if dir == "" {
+		return nil
+	}
+	info, err := os.Stat(dir)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("stat state dir %s: %w", dir, err)
+	}
+	if !info.IsDir() {
+		return fmt.Errorf("state dir %s is not a directory", dir)
+	}
+	return OwnerOnly("state dir "+dir, info, holds)
+}
+
 // Config is the parsed tailgate configuration.
 type Config struct {
-	Node      Node
-	Ingress   Ingress
-	Consent   Consent
+	Node    Node
+	Ingress Ingress
+	Consent Consent
+	// Admin is the admin console, or nil when the file configures none.
+	Admin     *Admin
 	Upstreams []Upstream
 	Policy    []Rule
 	// Favicon is the path to an icon image served at /favicon.ico, along with
@@ -111,6 +134,7 @@ type document struct {
 	Node      Node       `json:"node"`
 	Ingress   Ingress    `json:"ingress"`
 	Consent   Consent    `json:"consent"`
+	Admin     *Admin     `json:"admin,omitempty"`
 	Upstreams []upstream `json:"upstreams"`
 	Policy    []Rule     `json:"policy"`
 	Favicon   string     `json:"favicon,omitempty"`
@@ -233,7 +257,7 @@ func (m *Match) unevaluable() (string, bool) {
 
 // Load reads, parses, and validates the config file at path.
 func Load(path string) (*Config, error) {
-	file, err := os.Open(path) //nolint:gosec // path is the operator's -config flag.
+	file, err := os.Open(path) //nolint:gosec // path is the operator's --config flag.
 	if err != nil {
 		return nil, err
 	}
@@ -294,7 +318,10 @@ func (d *document) parse() (*Config, error) {
 	if err := d.Consent.validate(d.Node); err != nil {
 		return nil, err
 	}
-	cfg := &Config{Node: d.Node, Ingress: d.Ingress, Consent: d.Consent, Policy: d.Policy, Favicon: d.Favicon, LogLevel: level}
+	if err := d.Admin.validate(d.Node); err != nil {
+		return nil, err
+	}
+	cfg := &Config{Node: d.Node, Ingress: d.Ingress, Consent: d.Consent, Admin: d.Admin, Policy: d.Policy, Favicon: d.Favicon, LogLevel: level}
 
 	names := make(map[string]bool, len(d.Upstreams))
 	for _, u := range d.Upstreams {

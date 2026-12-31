@@ -29,6 +29,9 @@ var (
 	// ErrPasskeyDuplicate refuses adding a credential ID already enrolled for
 	// the person.
 	ErrPasskeyDuplicate = errors.New("auth: this passkey is already enrolled")
+	// ErrPasskeyCounter refuses a signature counter that did not advance past
+	// the one recorded, as when two answers race or one is replayed.
+	ErrPasskeyCounter = errors.New("auth: the passkey's signature counter did not advance")
 )
 
 // Passkey is a WebAuthn credential that approves consent. Tokens keeps it
@@ -81,8 +84,8 @@ func (t *Tokens) EnrollPasskey(subject string, p Passkey) error {
 
 // AddPasskey enrolls p for subject beside any passkeys they hold, or in place
 // of all of them when replace is set. Only an enrollment code the operator
-// created leads here, which is what lets it skip the first-only rule
-// EnrollPasskey keeps.
+// created, or an admin who signed with their own passkey, leads here, which
+// is what lets it skip the first-only rule EnrollPasskey keeps.
 func (t *Tokens) AddPasskey(subject string, p Passkey, replace bool) error {
 	t.passkeys.mu.Lock()
 	enrolled := t.passkeys.people[subject]
@@ -106,7 +109,10 @@ func (t *Tokens) AddPasskey(subject string, p Passkey, replace bool) error {
 }
 
 // UpdatePasskey records the signature counter of the passkey with p's ID. The
-// key itself never changes once enrolled.
+// key itself never changes once enrolled. A counter at or below the recorded
+// one is refused, checked against the record rather than the copy the
+// signature was verified against. Synced passkeys report zero every time,
+// which says nothing either way.
 func (t *Tokens) UpdatePasskey(subject string, p Passkey) error {
 	t.passkeys.mu.Lock()
 	enrolled := t.passkeys.people[subject]
@@ -114,6 +120,10 @@ func (t *Tokens) UpdatePasskey(subject string, p Passkey) error {
 	if i < 0 {
 		t.passkeys.mu.Unlock()
 		return ErrPasskeyUnknown
+	}
+	if recorded := enrolled[i].SignCount; (p.SignCount != 0 || recorded != 0) && p.SignCount <= recorded {
+		t.passkeys.mu.Unlock()
+		return ErrPasskeyCounter
 	}
 	enrolled[i].SignCount = p.SignCount
 	t.passkeys.mu.Unlock()

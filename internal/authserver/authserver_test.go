@@ -63,6 +63,13 @@ func (f *fakeIdentify) identify(_ context.Context, _ netip.AddrPort) (auth.Ident
 	return f.who, f.err
 }
 
+// set changes who the fake names from now on, or the error it refuses with.
+func (f *fakeIdentify) set(who auth.Identity, err error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.who, f.err = who, err
+}
+
 func (f *fakeIdentify) count() int {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -138,7 +145,7 @@ type fixture struct {
 	fetches    *atomic.Int64
 }
 
-func newFixture(t testing.TB) *fixture {
+func newFixture(t testing.TB, edits ...func(*Options)) *fixture {
 	t.Helper()
 	clock := &testClock{now: time.Unix(1_800_000_000, 0)}
 
@@ -166,7 +173,7 @@ func newFixture(t testing.TB) *fixture {
 	tokens := auth.NewTokens(auth.WithClock(clock.Now))
 	identify := &fakeIdentify{who: person()}
 	policy := &fakePolicy{}
-	server, err := New(Options{
+	opts := Options{
 		Resources:   urls,
 		HasUpstream: func(name string) bool { return name == testUpstream || name == "other" },
 		Authorize:   policy.authorize,
@@ -178,7 +185,11 @@ func newFixture(t testing.TB) *fixture {
 		// Most tests enroll the person's passkey on their first approval.
 		// The enrollment code tests turn it off.
 		FirstUseEnrollment: true,
-	})
+	}
+	for _, edit := range edits {
+		edit(&opts)
+	}
+	server, err := New(opts)
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}
@@ -316,7 +327,8 @@ func (f *fixture) redeem(t *testing.T, form url.Values) tokenBody {
 	return body
 }
 
-// redirectQuery checks the redirect went to redirectURI and returns its query.
+// redirectQuery checks the redirect went to redirectURI, naming the issuer, and
+// returns its query.
 func redirectQuery(t *testing.T, rec *httptest.ResponseRecorder, redirectURI string) url.Values {
 	t.Helper()
 	location, err := url.Parse(rec.Header().Get("Location"))
@@ -331,13 +343,23 @@ func redirectQuery(t *testing.T, rec *httptest.ResponseRecorder, redirectURI str
 	if got := rec.Header().Get("Cache-Control"); got != "no-store" {
 		t.Errorf("Cache-Control = %q, want no-store", got)
 	}
+	checkIssuer(t, location.Query())
 	return location.Query()
+}
+
+// checkIssuer holds every authorization response to RFC 9207: it names the
+// issuer once, spelled as the metadata spells it.
+func checkIssuer(t *testing.T, response url.Values) {
+	t.Helper()
+	if got := response["iss"]; len(got) != 1 || got[0] != origin {
+		t.Errorf("iss = %q, want %q once", got, origin)
+	}
 }
 
 var backLink = regexp.MustCompile(`<p class="back"><a href="([^"]+)"`)
 
-// returnLink checks an error page links to redirectURI and returns the
-// link's query.
+// returnLink checks an error page links to redirectURI, naming the issuer, and
+// returns the link's query.
 func returnLink(t *testing.T, rec *httptest.ResponseRecorder, redirectURI string) url.Values {
 	t.Helper()
 	match := backLink.FindStringSubmatch(rec.Body.String())
@@ -353,6 +375,7 @@ func returnLink(t *testing.T, rec *httptest.ResponseRecorder, redirectURI string
 	if base.String() != redirectURI {
 		t.Fatalf("link goes to %s, want %s", base.String(), redirectURI)
 	}
+	checkIssuer(t, location.Query())
 	return location.Query()
 }
 
@@ -704,10 +727,11 @@ func TestErrorLink(t *testing.T) {
 		want        string
 		to          string
 	}{
-		{name: "https", redirectURI: callback, want: callback + "?error=invalid_request&state=xyz", to: "client.example.com"},
-		{name: "registered query is kept", redirectURI: callback + "?app=1", want: callback + "?app=1&error=invalid_request&state=xyz", to: "client.example.com"},
-		{name: "loopback", redirectURI: "http://127.0.0.1:5000/cb", want: "http://127.0.0.1:5000/cb?error=invalid_request&state=xyz", to: "127.0.0.1:5000"},
-		{name: "custom app scheme", redirectURI: "com.example.app:/callback", want: "com.example.app:/callback?error=invalid_request&state=xyz", to: "the client"},
+		{name: "https", redirectURI: callback, want: callback + "?error=invalid_request&iss=https%3A%2F%2Ftailgate.example.ts.net&state=xyz", to: "client.example.com"},
+		{name: "registered query is kept", redirectURI: callback + "?app=1", want: callback + "?app=1&error=invalid_request&iss=https%3A%2F%2Ftailgate.example.ts.net&state=xyz", to: "client.example.com"},
+		{name: "registered iss is replaced", redirectURI: callback + "?iss=https%3A%2F%2Fevil.example", want: callback + "?error=invalid_request&iss=https%3A%2F%2Ftailgate.example.ts.net&state=xyz", to: "client.example.com"},
+		{name: "loopback", redirectURI: "http://127.0.0.1:5000/cb", want: "http://127.0.0.1:5000/cb?error=invalid_request&iss=https%3A%2F%2Ftailgate.example.ts.net&state=xyz", to: "127.0.0.1:5000"},
+		{name: "custom app scheme", redirectURI: "com.example.app:/callback", want: "com.example.app:/callback?error=invalid_request&iss=https%3A%2F%2Ftailgate.example.ts.net&state=xyz", to: "the client"},
 		{name: "javascript", redirectURI: "javascript:alert(1)//"},
 		{name: "javascript in another case", redirectURI: "JavaScript:alert(1)//"},
 		{name: "data", redirectURI: "data:text/html,<script>alert(1)</script>"},
@@ -717,7 +741,7 @@ func TestErrorLink(t *testing.T) {
 		{name: "unparseable", redirectURI: "https://client.example.com/%zz"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			link, to, ok := errorLink(tc.redirectURI, "xyz", "invalid_request", "")
+			link, to, ok := (&Server{origin: origin}).errorLink(tc.redirectURI, "xyz", "invalid_request", "")
 			if string(link) != tc.want || to != tc.to || ok != (tc.want != "") {
 				t.Errorf("errorLink(%q) = %q, %q, %v, want %q, %q", tc.redirectURI, link, to, ok, tc.want, tc.to)
 			}
@@ -748,7 +772,7 @@ func TestAuthorizeRefusesUnidentifiedPeersBeforeFetching(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newFixture(t)
-			f.server.identify = tc.identify.identify
+			f.identify.set(tc.identify.who, tc.identify.err)
 			rec := f.get(AuthorizePath, f.authorizeQuery(), true)
 			if rec.Code != http.StatusForbidden {
 				t.Fatalf("status = %d, want 403: %s", rec.Code, rec.Body.String())
@@ -997,7 +1021,7 @@ func TestDecisionRefusals(t *testing.T) {
 			f := newFixture(t)
 			request := f.consent(t, f.authorizeQuery())
 			if tc.identify != nil {
-				f.server.identify = tc.identify.identify
+				f.identify.set(tc.identify.who, tc.identify.err)
 			}
 			f.clock.Advance(tc.advance)
 			if tc.revoke {
@@ -1036,6 +1060,7 @@ func TestTokenRefusals(t *testing.T) {
 		form    func(f *fixture, code string) url.Values
 		headers map[string]string
 		advance time.Duration
+		status  int
 		want    string
 	}{
 		{
@@ -1051,6 +1076,7 @@ func TestTokenRefusals(t *testing.T) {
 			name:    "basic auth offered",
 			form:    func(f *fixture, code string) url.Values { return f.codeForm(code) },
 			headers: map[string]string{"Authorization": "Basic " + base64.StdEncoding.EncodeToString([]byte("id:secret"))},
+			status:  http.StatusUnauthorized,
 			want:    "invalid_client",
 		},
 		{
@@ -1096,13 +1122,22 @@ func TestTokenRefusals(t *testing.T) {
 			want: "invalid_grant",
 		},
 		{
-			name: "redirect uri omitted",
+			name: "client id repeated",
 			form: func(f *fixture, code string) url.Values {
 				form := f.codeForm(code)
-				form.Del("redirect_uri")
+				form.Add("client_id", "https://other.example.com/client")
 				return form
 			},
-			want: "invalid_grant",
+			want: "invalid_request",
+		},
+		{
+			name: "resource repeated",
+			form: func(f *fixture, code string) url.Values {
+				form := f.codeForm(code)
+				form["resource"] = []string{testResource, origin + "/mcp/other"}
+				return form
+			},
+			want: "invalid_request",
 		},
 		{
 			name: "wrong verifier",
@@ -1152,8 +1187,15 @@ func TestTokenRefusals(t *testing.T) {
 			rec := httptest.NewRecorder()
 			f.server.ServeHTTP(rec, req)
 
-			if rec.Code != http.StatusBadRequest {
-				t.Fatalf("status = %d, want 400: %s", rec.Code, rec.Body.String())
+			want := tc.status
+			if want == 0 {
+				want = http.StatusBadRequest
+			}
+			if rec.Code != want {
+				t.Fatalf("status = %d, want %d: %s", rec.Code, want, rec.Body.String())
+			}
+			if got := rec.Header().Get("WWW-Authenticate"); (got != "") != (rec.Code == http.StatusUnauthorized) {
+				t.Errorf("WWW-Authenticate = %q on a %d", got, rec.Code)
 			}
 			if got := oauthError(t, rec); got != tc.want {
 				t.Errorf("error = %q, want %q: %s", got, tc.want, rec.Body.String())
@@ -1227,6 +1269,67 @@ func TestRefreshRefusedForItsParametersKeepsTheToken(t *testing.T) {
 	form.Set("resource", testResource)
 	if refreshed := f.redeem(t, form); refreshed.RefreshToken == issued.RefreshToken {
 		t.Error("the retried refresh did not rotate the token")
+	}
+}
+
+// An OAuth 2.1 client sends no redirect_uri with its code, and a parameter with
+// no value counts as one that was not sent.
+func TestTokenRequestOmissions(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		edit func(form url.Values)
+	}{
+		{name: "no redirect uri", edit: func(form url.Values) { form.Del("redirect_uri") }},
+		{name: "empty redirect uri", edit: func(form url.Values) { form.Set("redirect_uri", "") }},
+		{name: "empty resource", edit: func(form url.Values) { form.Set("resource", "") }},
+		{name: "empty client secret", edit: func(form url.Values) { form.Set("client_secret", "") }},
+		{name: "unread parameter repeated", edit: func(form url.Values) { form["audience"] = []string{"a", "b"} }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFixture(t)
+			form := f.codeForm(f.authorize(t))
+			tc.edit(form)
+			if issued := f.redeem(t, form); issued.AccessToken == "" {
+				t.Error("token response carries no access token")
+			}
+		})
+	}
+}
+
+// A code passes through the browser, so someone may hold one without its
+// verifier. Presenting it must not end the grant, and must not spend the
+// record that catches a replay by someone who holds both.
+func TestCodeReplayThatCouldNotRedeemRevokesNothing(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		edit func(form url.Values)
+	}{
+		{name: "no verifier", edit: func(form url.Values) { form.Del("code_verifier") }},
+		{name: "wrong verifier", edit: func(form url.Values) { form.Set("code_verifier", strings.Repeat("b", 43)) }},
+		{name: "another client", edit: func(form url.Values) { form.Set("client_id", "https://other.example.com/client") }},
+		{name: "another redirect uri", edit: func(form url.Values) { form.Set("redirect_uri", loopbackCB) }},
+		{name: "another resource", edit: func(form url.Values) { form.Set("resource", origin+"/mcp/other") }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFixture(t)
+			code := f.authorize(t)
+			issued := f.redeem(t, f.codeForm(code))
+
+			replay := f.codeForm(code)
+			tc.edit(replay)
+			rec := f.post(TokenPath, replay, false)
+			if errCode := oauthError(t, rec); rec.Code != http.StatusBadRequest || errCode != "invalid_grant" {
+				t.Fatalf("replay = %d %s, want 400 invalid_grant", rec.Code, errCode)
+			}
+			if _, err := f.tokens.Verify(t.Context(), issued.AccessToken, testResource); err != nil {
+				t.Errorf("a replay that could not redeem the code revoked its tokens: %v", err)
+			}
+
+			f.post(TokenPath, f.codeForm(code), false)
+			if _, err := f.tokens.Verify(t.Context(), issued.AccessToken, testResource); !errors.Is(err, auth.ErrInvalidToken) {
+				t.Errorf("access token survived a complete replay after a partial one: %v", err)
+			}
+		})
 	}
 }
 
@@ -1344,15 +1447,16 @@ func TestMetadata(t *testing.T) {
 				t.Fatalf("decode: %v", err)
 			}
 			want := map[string]any{
-				"issuer":                                origin,
-				"authorization_endpoint":                origin + AuthorizePath,
-				"token_endpoint":                        origin + TokenPath,
-				"response_types_supported":              []any{"code"},
-				"grant_types_supported":                 []any{"authorization_code", "refresh_token"},
-				"token_endpoint_auth_methods_supported": []any{"none"},
-				"code_challenge_methods_supported":      []any{"S256"},
-				"resource_indicators_supported":         true,
-				"client_id_metadata_document_supported": true,
+				"issuer":                                         origin,
+				"authorization_endpoint":                         origin + AuthorizePath,
+				"token_endpoint":                                 origin + TokenPath,
+				"response_types_supported":                       []any{"code"},
+				"grant_types_supported":                          []any{"authorization_code", "refresh_token"},
+				"token_endpoint_auth_methods_supported":          []any{"none"},
+				"code_challenge_methods_supported":               []any{"S256"},
+				"resource_indicators_supported":                  true,
+				"client_id_metadata_document_supported":          true,
+				"authorization_response_iss_parameter_supported": true,
 			}
 			if diff := cmp.Diff(want, got); diff != "" {
 				t.Errorf("metadata mismatch (-want +got):\n%s", diff)

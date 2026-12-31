@@ -2,6 +2,7 @@ package authserver
 
 import (
 	"bytes"
+	"net/url"
 	"strings"
 	"testing"
 )
@@ -49,25 +50,47 @@ func TestErrorPageTechnical(t *testing.T) {
 	}
 }
 
-// A redirect to a host other than the client's own is called out above the
-// buttons, not left to the folded request details.
-func TestConsentRedirectWarning(t *testing.T) {
+// The page names where the code goes ahead of the folded request details,
+// whatever the redirect is, and warns when that is not the client's own host.
+func TestConsentShowsTheRedirect(t *testing.T) {
 	for _, tc := range []struct {
 		name     string
 		redirect string
-		warn     bool
+		shows    string
+		warns    string
 	}{
-		{"same host", "client.example.com", false},
-		{"other host", "127.0.0.1", true},
+		{"client's own host", "https://client.example.com/cb", "Returns to client.example.com", ""},
+		{"other host", "https://other.example.com/cb", "Returns to other.example.com", "Sends you back to <b>other.example.com</b>, not client.example.com."},
+		{"localhost", "http://localhost:4100/cb", "Returns to localhost:4100", "Sends the code to <b>localhost:4100</b>, a program on the computer"},
+		{"loopback address", "http://[::1]:4100/cb", "Returns to [::1]:4100", "Sends the code to <b>[::1]:4100</b>, a program on the computer"},
+		{"app scheme", "com.example.app:/cb", "through com.example.app: links", "whichever app on this device opens <b>com.example.app:</b> links"},
+		{"app scheme with an authority", "example://client.example.com/cb", "through example: links", "whichever app on this device opens <b>example:</b> links"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			redirect, err := url.Parse(tc.redirect)
+			if err != nil {
+				t.Fatal(err)
+			}
 			var body bytes.Buffer
-			page := consentPage{ClientName: "Claude", ClientHost: "client.example.com", RedirectHost: tc.redirect, Upstream: "docs"}
+			page := consentPage{ClientName: "Claude", ClientHost: "client.example.com", Redirect: redirectTargetOf(redirect), Upstream: "docs"}
 			if err := pages.ExecuteTemplate(&body, "consent", page); err != nil {
 				t.Fatal(err)
 			}
-			if got := strings.Contains(body.String(), `class="callout warn"`); got != tc.warn {
-				t.Errorf("redirect warning shown = %v, want %v", got, tc.warn)
+			visible, folded, ok := strings.Cut(body.String(), "<details>")
+			if !ok {
+				t.Fatal("the page has no folded details")
+			}
+			if !strings.Contains(visible, tc.shows) {
+				t.Errorf("page does not show %q ahead of the details:\n%s", tc.shows, visible)
+			}
+			if got := strings.Contains(visible, `class="callout warn"`); got != (tc.warns != "") {
+				t.Errorf("redirect warning shown = %v, want %v", got, !got)
+			}
+			if !strings.Contains(visible, tc.warns) {
+				t.Errorf("page does not warn %q:\n%s", tc.warns, visible)
+			}
+			if !strings.Contains(folded, "<code>"+tc.redirect+"</code>") {
+				t.Errorf("details do not give the whole redirect URI %s", tc.redirect)
 			}
 		})
 	}
@@ -86,7 +109,7 @@ func TestConsentEnrollmentNotice(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var body bytes.Buffer
-			page := consentPage{ClientName: "Claude", ClientHost: "client.example.com", RedirectHost: "client.example.com", Upstream: "docs", Enroll: tc.enroll}
+			page := consentPage{ClientName: "Claude", ClientHost: "client.example.com", Redirect: redirectTarget{Host: "client.example.com"}, Upstream: "docs", Enroll: tc.enroll}
 			if err := pages.ExecuteTemplate(&body, "consent", page); err != nil {
 				t.Fatal(err)
 			}

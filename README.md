@@ -80,12 +80,14 @@ From the same directory:
 
 ```sh
 chmod 600 tailgate.hujson
-tailgate -open-login
+tailgate --open-login
 ```
 
 Tailgate won't start if other users can read the config, since it can hold credentials for your servers.
 
-The first run opens your browser to add the node to your tailnet. Later runs don't need `-open-login`. The new hostname can take about ten minutes to show up in public DNS, so give it that long before you connect anything.
+`tailgate check` runs the same checks without joining the tailnet, so you or an agent can validate an edit before starting or reloading.
+
+The first run opens your browser to add the node to your tailnet. Later runs don't need `--open-login`. The new hostname can take about ten minutes to show up in public DNS, so give it that long before you connect anything.
 
 To keep it running, see [Running as a Service](docs/deploying.md#running-as-a-service).
 
@@ -109,7 +111,7 @@ When you connect the server, Claude opens Tailgate's approval page. Your phone w
 
 <p align="center">
   <img src="docs/images/enroll.png" width="380" align="top" alt="Tailgate's enrollment page, opened from the link tailgate enroll prints. It names the signed-in person and offers to create a passkey.">
-  <img src="docs/images/consent.png" width="380" align="top" alt="Tailgate's approval page. It names the client, the host that published its metadata document, and the server it wants, and says approving asks for the passkey.">
+  <img src="docs/images/consent.png" width="380" align="top" alt="Tailgate's approval page. It names the client, the host that published its metadata document, where approving returns to, and the server the client wants, and says approving asks for the passkey.">
 </p>
 
 Repeat with `/mcp/sqlite` for the next server. `https://tailgate.example.ts.net/grants` lists what you've approved, with a button to revoke each one.

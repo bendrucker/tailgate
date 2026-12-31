@@ -3,6 +3,7 @@ package authserver
 import (
 	"encoding/json"
 	"errors"
+	"maps"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -34,8 +35,19 @@ func (s *Server) serveToken(w http.ResponseWriter, r *http.Request) {
 		s.writeOAuthError(w, "invalid_request", "the request body is not a form")
 		return
 	}
-	form := r.PostForm
-	if _, _, ok := r.BasicAuth(); ok || form.Has("client_secret") {
+	form, repeated := tokenParams(r.PostForm)
+	if repeated != "" {
+		s.writeOAuthError(w, "invalid_request", "the request repeats the "+repeated+" parameter")
+		return
+	}
+	if _, _, ok := r.BasicAuth(); ok {
+		// OAuth 2.1 section 3.2.4 has a client that authenticated in the
+		// Authorization header told so with a 401 naming the same scheme.
+		w.Header().Set("WWW-Authenticate", `Basic realm="tailgate"`)
+		s.writeOAuthStatus(w, http.StatusUnauthorized, "invalid_client", "clients are public and no client authentication is accepted")
+		return
+	}
+	if form.Has("client_secret") {
 		s.writeOAuthError(w, "invalid_client", "clients are public and no client authentication is accepted")
 		return
 	}
@@ -55,10 +67,61 @@ func (s *Server) serveToken(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// redeemCode exchanges a code for tokens. A code that was already redeemed
-// revokes what its first redemption issued, per RFC 6749 section 4.1.2: a
-// replay means the code leaked, and the tokens went to whoever redeemed it
-// first.
+// tokenParameters are the parameters the token endpoint reads.
+var tokenParameters = []string{"grant_type", "client_id", "client_secret", "code", "code_verifier", "redirect_uri", "refresh_token", "resource"}
+
+// tokenParams is form as OAuth 2.1 section 3.2 has the token endpoint read it.
+// A parameter sent without a value is omitted, and one sent twice is named in
+// repeated for the caller to refuse, since the two halves of a request that
+// disagree have no right reading. A parameter tailgate does not read is left
+// alone.
+func tokenParams(form url.Values) (params url.Values, repeated string) {
+	params = maps.Clone(form)
+	for _, name := range tokenParameters {
+		switch values := params[name]; {
+		case len(values) > 1:
+			return nil, name
+		case len(values) == 1 && values[0] == "":
+			params.Del(name)
+		}
+	}
+	return params, ""
+}
+
+// refusal is an OAuth error the token endpoint raises for a request's own
+// parameters.
+type refusal struct {
+	code        string
+	description string
+}
+
+func (r *refusal) Error() string { return r.code + ": " + r.description }
+
+// check reports why a token request may not redeem the code, or nil when it is
+// from the client the code was issued to and proves it with the verifier.
+//
+// An OAuth 2.1 client sends no redirect_uri here, since the verifier already
+// does what repeating it was for (section 10.2). One that is sent must match.
+func (c authorizationCode) check(form url.Values, clientID string) *refusal {
+	switch {
+	case c.grant.ClientID != clientID:
+		return &refusal{"invalid_grant", "the authorization code was issued to another client"}
+	case form.Has("redirect_uri") && form.Get("redirect_uri") != c.redirectURI:
+		return &refusal{"invalid_grant", "redirect_uri does not match the authorization request"}
+	case !verifyPKCE(c.challenge, form.Get("code_verifier")):
+		return &refusal{"invalid_grant", "code_verifier does not match the code_challenge"}
+	case form.Has("resource") && form.Get("resource") != c.grant.Resource:
+		return &refusal{"invalid_target", "resource does not match the authorization request"}
+	}
+	return nil
+}
+
+// redeemCode exchanges a code for tokens. A second request that could have
+// redeemed the code revokes what the first redemption issued, per OAuth 2.1
+// section 7.5.3: two parties hold the code and its verifier, and the tokens
+// went to whichever came first. A replay without the verifier revokes nothing.
+// A code travels through the browser, and anyone who read one there could
+// otherwise end the grant.
 func (s *Server) redeemCode(w http.ResponseWriter, form url.Values, clientID string) {
 	code := form.Get("code")
 	// A replay has to find either the code or the record of its redemption,
@@ -68,27 +131,14 @@ func (s *Server) redeemCode(w http.ResponseWriter, form url.Values, clientID str
 	defer s.redeeming.Unlock()
 	entry, ok := s.codes.take(code)
 	if !ok {
-		if grant, replayed := s.redeemed.take(code); replayed {
-			s.logger.Warn("authorization code replayed, revoking the tokens it issued", "client_id", logValue(clientID))
-			if err := s.tokens.RevokeGrant(grant); err != nil {
-				s.logger.Error("revocation of a replayed code's tokens was not saved", "client_id", logValue(clientID), "err", err)
-			}
+		if prior, replayed := s.redeemed.peek(code); replayed {
+			s.replayed(code, prior, form, clientID)
 		}
 		s.writeOAuthError(w, "invalid_grant", "the authorization code is unknown, expired, or already redeemed")
 		return
 	}
-	switch {
-	case entry.grant.ClientID != clientID:
-		s.writeOAuthError(w, "invalid_grant", "the authorization code was issued to another client")
-		return
-	case form.Get("redirect_uri") != entry.redirectURI:
-		s.writeOAuthError(w, "invalid_grant", "redirect_uri does not match the authorization request")
-		return
-	case !verifyPKCE(entry.challenge, form.Get("code_verifier")):
-		s.writeOAuthError(w, "invalid_grant", "code_verifier does not match the code_challenge")
-		return
-	case form.Has("resource") && form.Get("resource") != entry.grant.Resource:
-		s.writeOAuthError(w, "invalid_target", "resource does not match the authorization request")
+	if refused := entry.check(form, clientID); refused != nil {
+		s.writeOAuthError(w, refused.code, refused.description)
 		return
 	}
 
@@ -97,7 +147,7 @@ func (s *Server) redeemCode(w http.ResponseWriter, form url.Values, clientID str
 		s.writeOAuthError(w, "invalid_grant", "the authorization code is unknown, expired, or already redeemed")
 		return
 	}
-	if !s.redeemed.set(code, issued.GrantID()) {
+	if !s.redeemed.set(code, redeemedCode{authorizationCode: entry, grantID: issued.GrantID()}) {
 		s.logger.Warn("redeemed code table is full, so a replay of this code cannot revoke its tokens", "client_id", logValue(clientID))
 	}
 	s.logger.Info("issued tokens", "client_id", logValue(clientID), "sub", entry.grant.Identity.Subject, "resource", logValue(entry.grant.Resource))
@@ -105,6 +155,19 @@ func (s *Server) redeemCode(w http.ResponseWriter, form url.Values, clientID str
 		s.replaceGrant(entry)
 	}
 	s.writeTokens(w, issued)
+}
+
+// replayed answers a second presentation of a redeemed code.
+func (s *Server) replayed(code string, prior redeemedCode, form url.Values, clientID string) {
+	if refused := prior.check(form, clientID); refused != nil {
+		s.logger.Warn("authorization code replayed by a request that could not redeem it, keeping its tokens", "client_id", logValue(clientID), "err", refused.description)
+		return
+	}
+	s.redeemed.take(code)
+	s.logger.Warn("authorization code replayed, revoking the tokens it issued", "client_id", logValue(clientID))
+	if err := s.tokens.RevokeGrant(prior.grantID); err != nil {
+		s.logger.Error("revocation of a replayed code's tokens was not saved", "client_id", logValue(clientID), "err", err)
+	}
 }
 
 // replaceGrant revokes the grant the person chose to replace on the consent
@@ -121,15 +184,6 @@ func (s *Server) replaceGrant(entry authorizationCode) {
 	s.logger.Info("replaced grant revoked", attrs...)
 }
 
-// refusal is an OAuth error the token endpoint raises for a refresh request's
-// own parameters, before the refresh token is consumed.
-type refusal struct {
-	code        string
-	description string
-}
-
-func (r *refusal) Error() string { return r.code + ": " + r.description }
-
 // refresh rotates a refresh token. The token is single use, and it is consumed
 // only once the request's resource is accepted, so a client that mistyped it
 // keeps its token and can retry. tailgate has no scopes, so a scope parameter
@@ -137,7 +191,7 @@ func (r *refusal) Error() string { return r.code + ": " + r.description }
 // rotation, or by another client, has leaked, and redeeming it revokes every
 // token its grant produced.
 func (s *Server) refresh(w http.ResponseWriter, form url.Values, clientID string) {
-	redemption, err := s.tokens.Redeem(form.Get("refresh_token"), clientID, func(grant auth.Grant) error {
+	refreshed, err := s.tokens.Refresh(form.Get("refresh_token"), clientID, func(grant auth.Grant) error {
 		if form.Has("resource") && form.Get("resource") != grant.Resource {
 			return &refusal{code: "invalid_target", description: "resource does not match the grant"}
 		}
@@ -148,26 +202,21 @@ func (s *Server) refresh(w http.ResponseWriter, form url.Values, clientID string
 	case errors.As(err, &refused):
 		s.writeOAuthError(w, refused.code, refused.description)
 		return
-	case err != nil:
-		if errors.Is(err, auth.ErrRefreshTokenLeaked) {
-			s.logger.Warn("refresh token leaked, revoking the tokens its grant issued", "client_id", logValue(clientID), "err", logError(err))
-		}
+	case errors.Is(err, auth.ErrRefreshTokenLeaked):
+		s.logger.Warn("refresh token leaked, revoking the tokens its grant issued", "client_id", logValue(clientID), "err", logError(err))
+	case errors.Is(err, auth.ErrGrantRevoked):
+		s.logger.Warn("refusing a refresh that raced its grant's revocation", "client_id", logValue(clientID), "err", logError(err))
+	}
+	if err != nil {
 		s.writeOAuthError(w, "invalid_grant", "the refresh token is unknown, expired, already used, or belongs to another client")
 		return
 	}
-	if redemption.Untracked {
+	if refreshed.Untracked {
 		s.logger.Warn("consumed refresh token record has no room for this grant, so a reuse of this token cannot revoke it", "client_id", logValue(clientID))
 	}
-	grant := redemption.Grant
-
-	issued, err := s.tokens.Issue(grant)
-	if err != nil {
-		s.logger.Warn("refusing a refresh that raced its grant's revocation", "client_id", logValue(clientID), "err", logError(err))
-		s.writeOAuthError(w, "invalid_grant", "the refresh token is unknown, expired, already used, or belongs to another client")
-		return
-	}
+	grant := refreshed.Grant
 	s.logger.Info("refreshed tokens", "client_id", logValue(clientID), "sub", grant.Identity.Subject, "resource", logValue(grant.Resource))
-	s.writeTokens(w, issued)
+	s.writeTokens(w, refreshed.Issued)
 }
 
 func (s *Server) writeTokens(w http.ResponseWriter, issued auth.Issued) {

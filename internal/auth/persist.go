@@ -62,6 +62,13 @@ type stateFile struct {
 	Consumed []consumedRecord `json:"consumed"`
 	Revoked  []revokedRecord  `json:"revoked"`
 	Passkeys []passkeyRecord  `json:"passkeys,omitempty"`
+	Names    []nameRecord     `json:"names,omitempty"`
+}
+
+// nameRecord is the name a person gave a live grant.
+type nameRecord struct {
+	Grant string `json:"grant"`
+	Name  string `json:"name"`
 }
 
 // passkeyRecord is one enrolled passkey. It holds a public key, so the

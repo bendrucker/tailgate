@@ -42,6 +42,7 @@ var ErrClosed = errors.New("tsnetserver: server closed")
 type tsnetServer interface {
 	Up(ctx context.Context) (*ipnstate.Status, error)
 	ListenFunnel(network, addr string, opts ...tsnet.FunnelOption) (net.Listener, error)
+	ListenTLS(network, addr string) (net.Listener, error)
 	LocalClient() (*local.Client, error)
 	Close() error
 }
@@ -91,8 +92,11 @@ func New(cfg Config) (*Server, error) {
 	if err := config.FunnelPort(cfg.Port); err != nil {
 		return nil, fmt.Errorf("tsnetserver: %w", err)
 	}
-	if err := ownerOnlyStateDir(cfg.StateDir); err != nil {
-		return nil, err
+	// tsnet creates the directory with MkdirAll, which leaves an existing
+	// one at whatever mode it had. It holds tailscaled.state, whose node key
+	// lets anything holding it be tailgate on the tailnet.
+	if err := config.OwnerOnlyDir(cfg.StateDir, "the node key"); err != nil {
+		return nil, fmt.Errorf("tsnetserver: %w", err)
 	}
 
 	srv := &tsnet.Server{
@@ -117,39 +121,6 @@ func New(cfg Config) (*Server, error) {
 		}
 	}
 	return newServer(srv, cfg.Port), nil
-}
-
-// ownerOnlyStateDir refuses a state directory readable beyond its owner. It
-// holds tailscaled.state, which carries the node key that replaces the auth key
-// after the first join and is what lets anything holding it be tailgate on the
-// tailnet for as long as the node lives.
-//
-// tsnet creates the directory 0700, but the create is MkdirAll, which leaves an
-// existing directory at whatever mode it already had. A path pre-created by an
-// installer, a package, or a shell without a umask is therefore never narrowed,
-// and nothing downstream looks again.
-//
-// A path that does not exist yet is left alone, since that is the case tsnet's
-// own 0700 create covers. An unset path is tsnet's to choose, and it chooses a
-// fresh subdirectory of the user config directory, created the same way.
-func ownerOnlyStateDir(dir string) error {
-	if dir == "" {
-		return nil
-	}
-	info, err := os.Stat(dir)
-	if errors.Is(err, os.ErrNotExist) {
-		return nil
-	}
-	if err != nil {
-		return fmt.Errorf("tsnetserver: stat state dir %s: %w", dir, err)
-	}
-	if !info.IsDir() {
-		return fmt.Errorf("tsnetserver: state dir %s is not a directory", dir)
-	}
-	if err := config.OwnerOnly("state dir "+dir, info, "the node key"); err != nil {
-		return fmt.Errorf("tsnetserver: %w", err)
-	}
-	return nil
 }
 
 func newServer(n tsnetServer, port int) *Server {
@@ -240,6 +211,26 @@ func (s *Server) Listen() (net.Listener, error) {
 		return nil, fmt.Errorf("tsnetserver: listen funnel on %s: %w", s.addr, err)
 	}
 	s.listener = ln
+	return ln, nil
+}
+
+// ListenTailnet serves HTTPS on port to tailnet peers alone, under the node's
+// own certificate. Funnel never routes this listener: every connection it
+// accepts comes from a tailnet peer that WhoIs can resolve. The caller closes it.
+func (s *Server) ListenTailnet(port int) (net.Listener, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed {
+		return nil, ErrClosed
+	}
+	addr := net.JoinHostPort("", strconv.Itoa(port))
+	if addr == s.addr {
+		return nil, fmt.Errorf("tsnetserver: port %d is the Funnel listener's", port)
+	}
+	ln, err := s.node.ListenTLS("tcp", addr)
+	if err != nil {
+		return nil, fmt.Errorf("tsnetserver: listen tailnet on %s: %w", addr, err)
+	}
 	return ln, nil
 }
 

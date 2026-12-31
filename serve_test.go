@@ -317,7 +317,8 @@ func TestServe(t *testing.T) {
 			defer cancel()
 			served := make(chan error, 1)
 			go func() {
-				served <- serve(ctx, discardLogger(), tc.node, tc.node.Identify, cfg, options{ConfigPath: path})
+				in := funnel{endpoint: tc.node, node: cfg.Node, public: cfg.Ingress, timeout: joinTimeout}
+				served <- serve(ctx, discardLogger(), in, tc.node.Identify, cfg, options{ConfigPath: path})
 			}()
 
 			if tc.wantErr {
@@ -526,7 +527,8 @@ func TestServeChecksTheHostUnderTLSIngress(t *testing.T) {
 	node := &fakeNode{fqdn: "mcp.example.com", steps: &recorder{}, listening: make(chan struct{})}
 	ctx, cancel := context.WithCancel(t.Context())
 	served := make(chan error, 1)
-	go func() { served <- serve(ctx, discardLogger(), node, nil, cfg, options{ConfigPath: path}) }()
+	in := tlsIngress{endpoint: node, host: "mcp.example.com", port: 8443}
+	go func() { served <- serve(ctx, discardLogger(), in, nil, cfg, options{ConfigPath: path}) }()
 	t.Cleanup(func() {
 		cancel()
 		if err := <-served; err != nil {

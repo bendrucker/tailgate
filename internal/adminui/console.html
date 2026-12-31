@@ -1,0 +1,94 @@
+{{define "head"}}<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>tailgate · {{.FQDN}}</title>
+<link rel="stylesheet" href="/static/pico.classless.min.css">
+<link rel="stylesheet" href="/static/console.css">
+</head>
+<body>
+<header>
+<nav>
+<ul><li><a href="/" class="brand"><strong>tailgate</strong></a></li><li><code>{{.FQDN}}</code></li></ul>
+<ul><li class="viewer"><small>{{if .Viewer.Claims.name}}{{.Viewer.Claims.name}} · {{end}}{{.Viewer.Email}}</small></li></ul>
+</nav>
+</header>
+<main>
+{{end}}
+
+{{define "foot"}}</main>
+<footer><small>Rendered {{.Now.Format "2006-01-02 15:04:05 MST"}}.</small></footer>
+</body>
+</html>{{end}}
+
+{{define "login"}}{{if .Login}}{{.Login}}{{else}}<small>subject</small> <code>{{.Subject}}</code>{{end}}{{end}}
+
+{{define "status"}}{{template "head" .}}
+{{with .Status}}<section>
+<h2>Status</h2>
+<table>
+<tbody>
+<tr><th scope="row">Serving</th><td><code>https://{{.FQDN}}{{if ne .Port 443}}:{{.Port}}{{end}}</code></td></tr>
+<tr><th scope="row">Up for</th><td>{{ago $.Now .Started}} <small>since {{.Started.Format "2006-01-02 15:04 MST"}}</small></td></tr>
+<tr><th scope="row">Consent</th><td><code>{{.Consent}}</code></td></tr>
+<tr><th scope="row">Token state</th><td>{{if .Persistent}}<mark class="ok">On disk</mark> Tokens and passkeys persist across restarts.{{else}}<mark class="bad">In memory</mark> A restart sends every client back through consent.{{end}}</td></tr>
+<tr><th scope="row">Last reload</th><td>{{with .Reload}}{{if .Err}}<mark class="bad">Refused</mark> {{when $.Now .At}} <small>{{.Err}}</small>{{else}}<mark class="ok">Applied</mark> {{when $.Now .At}}{{end}}{{else}}None since start{{end}}</td></tr>
+<tr><th scope="row">Version</th><td><code>{{.Version}}</code></td></tr>
+</tbody>
+</table>
+</section>
+<section>
+<h2>Upstreams</h2>
+{{if .Upstreams}}<table>
+<thead><tr><th scope="col">Upstream</th><th scope="col">Transport</th><th scope="col">Reachable</th></tr></thead>
+<tbody>
+{{range .Upstreams}}<tr><td><strong>{{.Name}}</strong><small class="mono">{{.Target}}</small></td><td>{{.Transport}}</td><td>{{if .Check.OK}}<mark class="ok">Yes</mark>{{else}}<mark class="bad">No</mark>{{end}} <small>{{.Check.Detail}}</small></td></tr>
+{{end}}</tbody>
+</table>{{else}}<p>No upstreams are configured.</p>{{end}}
+</section>{{end}}
+<section>
+<h2>Users</h2>
+{{if .Users}}<table>
+<thead><tr><th scope="col">Login</th><th scope="col">Name</th><th scope="col">Passkeys</th><th scope="col">Active grants</th></tr></thead>
+<tbody>
+{{range .Users}}<tr><td><a href="/users/{{.Subject}}">{{template "login" .}}</a></td><td>{{.Name}}</td><td>{{if .Passkeys}}{{.Passkeys}}{{else}}<mark class="bad">None</mark>{{end}}</td><td><a href="/users/{{.Subject}}">{{.Grants}}</a></td></tr>
+{{end}}</tbody>
+</table>{{else}}<p>Nobody has enrolled a passkey or approved a client yet.</p>{{end}}
+</section>
+{{template "foot" .}}{{end}}
+
+{{define "user"}}{{template "head" .}}
+{{with .User}}<section>
+<p><a href="/">← Status</a></p>
+<h2>{{if .Name}}{{.Name}}{{else}}{{template "login" .}}{{end}}</h2>
+<table>
+<tbody>
+<tr><th scope="row">Login</th><td>{{template "login" .}}</td></tr>
+<tr><th scope="row">Subject</th><td><code>{{.Subject}}</code></td></tr>
+<tr><th scope="row">Passkeys</th><td>{{if .Passkeys}}{{.Passkeys}}{{else}}<mark class="bad">None</mark>{{end}}</td></tr>
+</tbody>
+</table>
+</section>
+{{if and $.Register .Login}}<section>
+<h2>Register a passkey</h2>
+<p>Creates a passkey for {{if .Name}}{{.Name}}{{else}}{{.Login}}{{end}} on the authenticator at hand, such as their phone over a QR code or a security key. You confirm with your own tailgate passkey first.</p>
+<form id="register" data-subject="{{.Subject}}">
+<label><input type="checkbox" name="replace"> Replace the passkeys on record, for a lost device</label>
+<button type="submit">Register a passkey</button>
+</form>
+<p id="register-status" role="status"></p>
+</section>
+<script src="/static/register.js"></script>{{end}}
+<section>
+<h2>Active grants</h2>
+{{if $.Grants}}<table>
+<thead><tr><th scope="col">Client</th><th scope="col">Upstream</th><th scope="col">Approved</th><th scope="col">Expires</th><th scope="col"><span class="sr">Revoke</span></th></tr></thead>
+<tbody>
+{{range $.Grants}}<tr><td>{{if .Name}}<strong>{{.Name}}</strong><small>{{host .ClientID}}</small>{{else}}<strong>{{host .ClientID}}</strong>{{end}}<small class="mono client">{{.ClientID}}</small></td><td>{{.Upstream}}</td><td>{{when $.Now .Approved}}<small>refreshed {{when $.Now .Refreshed}}</small></td><td>{{.Expires.Format "Jan 2"}}</td><td><form method="post" action="/users/{{$.User.Subject}}/revoke"><input type="hidden" name="grant" value="{{.ID}}"><button type="submit" class="revoke">Revoke</button></form></td></tr>
+{{end}}</tbody>
+</table>
+<p><small>Revoking ends the grant's tokens and any request open under them. The client has to go through consent again.</small></p>{{else}}<p>No active grants.</p>{{end}}
+</section>{{end}}
+{{template "foot" .}}{{end}}

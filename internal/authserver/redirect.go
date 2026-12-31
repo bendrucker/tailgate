@@ -53,16 +53,17 @@ func loopbackMatch(registered, requested string) bool {
 	return a.EscapedPath() == b.EscapedPath() && a.ForceQuery == b.ForceQuery && a.RawQuery == b.RawQuery
 }
 
-// redirectWith sends the browser back to redirectURI with params added to its
-// query, keeping any query the client registered. GET answers 302 and a form
-// POST answers 303, so the browser makes a GET either way.
-func redirectWith(w http.ResponseWriter, r *http.Request, redirectURI string, params url.Values) {
+// redirectWith sends the browser back to redirectURI with params and the
+// issuer added to its query, keeping any query the client registered. GET
+// answers 302 and a form POST answers 303, so the browser makes a GET either
+// way.
+func (s *Server) redirectWith(w http.ResponseWriter, r *http.Request, redirectURI string, params url.Values) {
 	target, err := url.Parse(redirectURI)
 	if err != nil {
 		http.Error(w, "invalid redirect_uri", http.StatusBadRequest)
 		return
 	}
-	addParams(target, params)
+	s.addResponse(target, params)
 
 	noStore(w.Header())
 	status := http.StatusFound
@@ -72,8 +73,14 @@ func redirectWith(w http.ResponseWriter, r *http.Request, redirectURI string, pa
 	http.Redirect(w, r, target.String(), status)
 }
 
-func addParams(target *url.URL, params url.Values) {
+// addResponse adds an authorization response to target's query. Every response
+// names its issuer, errors included, as RFC 9207 section 2 requires of a server
+// whose metadata says so. A client talking to several authorization servers
+// compares it with the one it sent the person to, so a code from tailgate never
+// goes to another server's token endpoint.
+func (s *Server) addResponse(target *url.URL, params url.Values) {
 	query := target.Query()
+	query.Set("iss", s.origin)
 	for key, values := range params {
 		for _, value := range values {
 			query.Set(key, value)
@@ -86,8 +93,8 @@ func addParams(target *url.URL, params url.Values) {
 // redirect URI, as RFC 6749 section 4.1.2.1 has it once the redirect URI is
 // validated. It is for a failure after a person answered a consent page;
 // before that, errorLink is what keeps the report from being automatic.
-func redirectError(w http.ResponseWriter, r *http.Request, redirectURI, state, code, description string) {
-	redirectWith(w, r, redirectURI, errorParams(state, code, description))
+func (s *Server) redirectError(w http.ResponseWriter, r *http.Request, redirectURI, state, code, description string) {
+	s.redirectWith(w, r, redirectURI, errorParams(state, code, description))
 }
 
 func errorParams(state, code, description string) url.Values {
@@ -107,12 +114,12 @@ func errorParams(state, code, description string) url.Values {
 // script or opens local content when followed. html/template would rewrite a
 // custom app scheme it does not know, so the link is marked safe here, and
 // this check is what makes that true.
-func errorLink(redirectURI, state, code, description string) (template.URL, string, bool) {
+func (s *Server) errorLink(redirectURI, state, code, description string) (template.URL, string, bool) {
 	target, err := url.Parse(redirectURI)
 	if err != nil || target.Scheme == "" || cimd.UnsafeRedirectScheme(target.Scheme) {
 		return "", "", false
 	}
-	addParams(target, errorParams(state, code, description))
+	s.addResponse(target, errorParams(state, code, description))
 	name := target.Host
 	if name == "" {
 		name = "the client"

@@ -1,9 +1,8 @@
 package authserver
 
 import (
-	"errors"
+	"encoding/json"
 	"net/http"
-	"net/netip"
 	"net/url"
 	"slices"
 
@@ -23,7 +22,7 @@ type pendingAuthorization struct {
 	resource    string
 	subject     string
 	// passkey is the ceremony the page started, which the approval answers.
-	passkey passkeyCeremony
+	passkey ceremony
 	// replaceable are the person's live grants for this client and upstream
 	// that the page offered to replace.
 	replaceable []string
@@ -37,6 +36,13 @@ type authorizationCode struct {
 	// replaces is the grant the person chose to replace, revoked once the
 	// code is redeemed, or empty to keep every earlier grant.
 	replaces string
+}
+
+// redeemedCode is a code that was redeemed and the grant it was redeemed for.
+type redeemedCode struct {
+	authorizationCode
+
+	grantID string
 }
 
 func (s *Server) serveAuthorize(w http.ResponseWriter, r *http.Request) {
@@ -64,7 +70,7 @@ func (s *Server) serveAuthorize(w http.ResponseWriter, r *http.Request) {
 // RFC 9700 section 4.11. Those are pages too, with a link that carries the
 // error to the client if the person follows it.
 func (s *Server) serveConsent(w http.ResponseWriter, r *http.Request) {
-	if !s.passkeyProfile() && !auth.PeerAddrFrom(r.Context()).IsValid() {
+	if !s.profile.admits(r) {
 		s.renderNotOnTailnet(w)
 		return
 	}
@@ -88,13 +94,9 @@ func (s *Server) serveConsent(w http.ResponseWriter, r *http.Request) {
 		s.renderError(w, http.StatusBadRequest, "Unknown client", "The client_id is not a client metadata document URL, so tailgate cannot tell which application is asking.")
 		return
 	}
-	identity, err := s.requester(r)
-	if errors.Is(err, errSignIn) {
-		s.renderSignIn(w)
-		return
-	}
+	identity, err := s.profile.identify(r)
 	if err != nil {
-		s.renderFailure(w, http.StatusForbidden, "Not identified", "tailgate could not tell who is asking.", err)
+		s.refuse(w, err)
 		return
 	}
 	if !s.firstUse && len(s.tokens.Passkeys(identity.Subject)) == 0 {
@@ -148,7 +150,8 @@ func (s *Server) serveConsent(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	passkey, options, err := s.beginPasskey(identity)
+	passkey, options := s.passkeys.approval(identity)
+	ceremony, err := json.Marshal(map[string]any{"enroll": passkey.registers(), "publicKey": options})
 	if err != nil {
 		s.logger.Error("starting the passkey ceremony", "sub", identity.Subject, "err", err)
 		s.renderClientError(w, http.StatusInternalServerError, redirectURI, state, "server_error", "tailgate could not start the passkey check",
@@ -174,20 +177,20 @@ func (s *Server) serveConsent(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	s.logger.Info("consent page shown", "client_id", logValue(clientID), "upstream", logValue(upstream), "sub", identity.Subject, "enroll", passkey.enroll)
+	s.logger.Info("consent page shown", "client_id", logValue(clientID), "upstream", logValue(upstream), "sub", identity.Subject, "enroll", passkey.registers())
 	s.renderConsent(w, consentPage{
-		Request:      handle,
-		ClientName:   client.ClientName,
-		ClientHost:   clientURL.Host,
-		ClientURI:    client.ClientURI,
-		RedirectHost: redirectURL.Host,
-		Upstream:     upstream,
-		Resource:     resourceURL,
-		Person:       identity.Email,
-		PersonName:   displayName(identity),
-		Ceremony:     string(options),
-		Enroll:       passkey.enroll,
-		Existing:     existingRows(existing),
+		Request:    handle,
+		ClientName: client.ClientName,
+		ClientHost: clientURL.Host,
+		ClientURI:  client.ClientURI,
+		Redirect:   redirectTargetOf(redirectURL),
+		Upstream:   upstream,
+		Resource:   resourceURL,
+		Person:     identity.Email,
+		PersonName: displayName(identity),
+		Ceremony:   string(ceremony),
+		Enroll:     passkey.registers(),
+		Existing:   existingRows(existing, s.now()),
 	})
 }
 
@@ -213,8 +216,7 @@ func navigation(h http.Header) bool {
 // either mints a code or reports the refusal. The person is identified again,
 // since the form arrived on a connection of its own.
 func (s *Server) serveDecision(w http.ResponseWriter, r *http.Request) {
-	peer := auth.PeerAddrFrom(r.Context())
-	if !s.passkeyProfile() && !peer.IsValid() {
+	if !s.profile.admits(r) {
 		s.renderNotOnTailnet(w)
 		return
 	}
@@ -230,43 +232,52 @@ func (s *Server) serveDecision(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	identity, err := s.requester(r)
+	identity, err := s.profile.identify(r)
 	if err != nil {
-		redirectError(w, r, pending.redirectURI, pending.state, "access_denied", err.Error())
+		s.redirectError(w, r, pending.redirectURI, pending.state, "access_denied", err.Error())
 		return
 	}
 	if identity.Subject != pending.subject {
 		s.logger.Warn("refusing consent from a different person", "client_id", logValue(pending.clientID), "sub", identity.Subject, "expected", pending.subject)
-		redirectError(w, r, pending.redirectURI, pending.state, "access_denied", "the consent page was answered by a different person than it was shown to")
+		s.redirectError(w, r, pending.redirectURI, pending.state, "access_denied", "the consent page was answered by a different person than it was shown to")
 		return
 	}
 	if r.PostForm.Get("decision") != "approve" {
 		s.logger.Info("authorization declined", "client_id", logValue(pending.clientID), "upstream", logValue(pending.upstream), "sub", identity.Subject)
-		redirectError(w, r, pending.redirectURI, pending.state, "access_denied", "the person declined the request")
+		s.redirectError(w, r, pending.redirectURI, pending.state, "access_denied", "the person declined the request")
 		return
 	}
 	if decision := s.allows(identity, pending.clientID, pending.resource, pending.upstream); !decision.Allow {
 		s.logger.Warn("refusing an approval no policy would honor", "client_id", logValue(pending.clientID), "upstream", logValue(pending.upstream), "sub", identity.Subject, "reason", decision.Reason)
-		redirectError(w, r, pending.redirectURI, pending.state, "access_denied", "no policy rule lets the person reach this resource")
+		s.redirectError(w, r, pending.redirectURI, pending.state, "access_denied", "no policy rule lets the person reach this resource")
 		return
 	}
 	replaces, ok := pending.replacement(r.PostForm.Get("replace"))
 	if !ok {
 		s.logger.Warn("refusing an approval that names a grant the page did not offer", "client_id", logValue(pending.clientID), "sub", identity.Subject)
-		redirectError(w, r, pending.redirectURI, pending.state, "access_denied", "the consent form named a grant to replace that it did not offer")
+		s.redirectError(w, r, pending.redirectURI, pending.state, "access_denied", "the consent form named a grant to replace that it did not offer")
 		return
+	}
+	name, err := auth.ParseGrantName(r.PostForm.Get("name"))
+	if err != nil {
+		s.logger.Warn("refusing an approval with an invalid name", "client_id", logValue(pending.clientID), "sub", identity.Subject, "err", logError(err))
+		s.redirectError(w, r, pending.redirectURI, pending.state, "access_denied", "the consent form's name for the connection was not valid")
+		return
+	}
+	if name == "" && replaces != "" {
+		name = s.grantName(identity.Subject, replaces)
 	}
 
-	if err := s.finishPasskey(identity, pending.passkey, r.PostForm.Get("credential")); err != nil {
-		s.logger.Warn("refusing an approval the person's passkey did not sign", "client_id", logValue(pending.clientID), "sub", identity.Subject, "enroll", pending.passkey.enroll, "err", logError(err))
-		redirectError(w, r, pending.redirectURI, pending.state, "access_denied", "the approval was not confirmed with the person's passkey")
+	if _, err := s.passkeys.finish(pending.passkey, r.PostForm.Get("credential")); err != nil {
+		s.logger.Warn("refusing an approval the person's passkey did not sign", "client_id", logValue(pending.clientID), "sub", identity.Subject, "enroll", pending.passkey.registers(), "err", logError(err))
+		s.redirectError(w, r, pending.redirectURI, pending.state, "access_denied", "the approval was not confirmed with the person's passkey")
 		return
 	}
-	if pending.passkey.enroll {
+	if pending.passkey.kind == ceremonyFirstUse {
 		// A warning every time, since nothing here can tell a person's first
 		// enrollment from one that follows a lost record, and the second is
 		// when someone else may have got there before them.
-		s.logger.Warn("passkey enrolled for a person with none on record", "sub", identity.Subject, "email", identity.Email, "peer", peer, "client_id", logValue(pending.clientID))
+		s.logger.Warn("passkey enrolled for a person with none on record", "sub", identity.Subject, "email", identity.Email, "peer", auth.PeerAddrFrom(r.Context()), "client_id", logValue(pending.clientID))
 	}
 
 	code, ok := s.codes.put(authorizationCode{
@@ -274,13 +285,14 @@ func (s *Server) serveDecision(w http.ResponseWriter, r *http.Request) {
 			Identity: identity,
 			ClientID: pending.clientID,
 			Resource: pending.resource,
+			Name:     name,
 		},
 		redirectURI: pending.redirectURI,
 		challenge:   pending.challenge,
 		replaces:    replaces,
 	})
 	if !ok {
-		redirectError(w, r, pending.redirectURI, pending.state, "temporarily_unavailable", "too many authorization codes are waiting to be redeemed")
+		s.redirectError(w, r, pending.redirectURI, pending.state, "temporarily_unavailable", "too many authorization codes are waiting to be redeemed")
 		return
 	}
 
@@ -289,7 +301,7 @@ func (s *Server) serveDecision(w http.ResponseWriter, r *http.Request) {
 	if pending.state != "" {
 		params.Set("state", pending.state)
 	}
-	redirectWith(w, r, pending.redirectURI, params)
+	s.redirectWith(w, r, pending.redirectURI, params)
 }
 
 // allows evaluates policy against the identity a token for this approval
@@ -309,6 +321,17 @@ func (s *Server) existingGrants(subject, clientID, resourceURL string) []auth.Gr
 	return slices.DeleteFunc(s.tokens.Grants(subject), func(g auth.GrantInfo) bool {
 		return g.ClientID != clientID || g.Resource != resourceURL
 	})
+}
+
+// grantName is the name of the person's grant id, which an approval that
+// replaces it and names nothing carries forward.
+func (s *Server) grantName(subject, id string) string {
+	for _, g := range s.tokens.Grants(subject) {
+		if g.ID == id {
+			return g.Name
+		}
+	}
+	return ""
 }
 
 func grantIDs(grants []auth.GrantInfo) []string {
@@ -337,47 +360,6 @@ func (p pendingAuthorization) replacement(choice string) (string, bool) {
 // keepGrants is the consent form's value for adding a grant beside the
 // person's earlier ones.
 const keepGrants = "new"
-
-// errNoPeer is a request under the tailnet profile from no tailnet peer, such
-// as one over Funnel.
-var errNoPeer = errors.New("open this page from a device on the tailnet")
-
-// passkeyProfile reports whether a passkey sign-in identifies people in place
-// of the tailnet.
-func (s *Server) passkeyProfile() bool {
-	return len(s.people) > 0
-}
-
-// requester resolves the person asking: by their session under the passkey
-// profile, or by the tailnet peer the connection came from. A request that
-// needs to sign in first gets errSignIn, and one from no tailnet peer
-// errNoPeer.
-func (s *Server) requester(r *http.Request) (auth.Identity, error) {
-	if s.passkeyProfile() {
-		return s.sessionIdentity(r)
-	}
-	peer := auth.PeerAddrFrom(r.Context())
-	if !peer.IsValid() {
-		return auth.Identity{}, errNoPeer
-	}
-	return s.identifyPeer(r, peer)
-}
-
-// identifyPeer resolves the connection's tailnet peer to a person. The error
-// is safe to show the client: it names the category of refusal and nothing
-// about the tailnet.
-func (s *Server) identifyPeer(r *http.Request, peer netip.AddrPort) (auth.Identity, error) {
-	identity, err := s.identify(r.Context(), peer)
-	if refusal, ok := errors.AsType[*auth.UnidentifiedError](err); ok {
-		s.logger.Warn("refusing the authorizing peer", "peer", peer, "err", logError(err))
-		return auth.Identity{}, refusal
-	}
-	if err != nil {
-		s.logger.Warn("could not identify the authorizing person", "peer", peer, "err", logError(err))
-		return auth.Identity{}, errors.New("the person authorizing could not be identified on the tailnet")
-	}
-	return identity, nil
-}
 
 func displayName(id auth.Identity) string {
 	name, _ := id.Claims["name"].(string)

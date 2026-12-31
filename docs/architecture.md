@@ -76,14 +76,14 @@ Without `state_dir`, the tables live in memory and a restart sends every client 
 
 | Endpoint | Does |
 |---|---|
-| `GET /.well-known/oauth-authorization-server` | [RFC 8414](https://www.rfc-editor.org/rfc/rfc8414) metadata: `code` response type, authorization-code and refresh-token grants, no client authentication, S256 PKCE, resource indicators, CIMD support. No OpenID discovery, since tailgate issues no ID tokens. |
+| `GET /.well-known/oauth-authorization-server` | [RFC 8414](https://www.rfc-editor.org/rfc/rfc8414) metadata: `code` response type, authorization-code and refresh-token grants, no client authentication, S256 PKCE, resource indicators, CIMD support, `iss` in authorization responses. No OpenID discovery, since tailgate issues no ID tokens. |
 | `GET /authorize` | Identifies the person before fetching the client's document, by a tailnet peer with `WhoIs` or, under the `passkey` profile, by a session, rendering a sign-in page when there is none. Then checks the request and policy, and renders the consent page with a passkey ceremony |
 | `POST /authorize` | Identifies the peer again, asks policy again, verifies the passkey response, and mints a code |
 | `POST /authorize/passkey-failure` | Logs a passkey ceremony the consent page saw fail in the browser, for the person the page was shown to |
 | `POST /token` | Redeems a code against its PKCE verifier, or rotates a refresh token |
-| `GET /grants`, `POST /grants` | Lists the asking person's live grants, and revokes one of them |
+| `GET /grants`, `POST /grants` | Lists the asking person's live grants, and renames or revokes one of them |
 | `POST /signin` | Under the `passkey` profile, verifies a discoverable passkey assertion and sets the session cookie consent and `/grants` identify the person by |
-| `GET /enroll`, `POST /enroll` | Renders the enrollment page for a tailnet peer, starts a passkey creation ceremony for the code's login, and adds the verified passkey |
+| `GET /enroll`, `POST /enroll` | Renders the enrollment page for a tailnet peer, starts a passkey registration ceremony for the code's login, and adds the verified passkey |
 
 `/register` is absent: CIMD is the registration mechanism. `internal/cimd` fetches a client's document through an egress-guarded client and caches it for the lifetime its origin asks for, clamped between a minute and a day. A failed fetch is never cached.
 
@@ -93,7 +93,9 @@ These tables live in memory, are capped, and are forgotten on restart, which cos
 |---|---|---|
 | Pending consent | 10 minutes | 1,024 |
 | Authorization codes | 5 minutes | 4,096 |
-| Redeemed codes, holding only the grant each was issued under | 1 hour | 4,096 |
+| Redeemed codes, holding what each was bound to and its grant, never its tokens | 1 hour | 4,096 |
+
+A consent profile, chosen once when the server is built, identifies the person for every endpoint above: `tailnetProfile` by the peer's `WhoIs`, `passkeyProfile` by a sign-in session for one of `consent.people`. Every passkey prompt, whether approval, first-use enrollment, sign-in, or enrollment with a code, starts and finishes in `ceremony.go`, which generates the challenge, builds the options, verifies the answer, and records the passkey it used or created.
 
 Passkey verification in `passkey.go` is ES256 only, on the standard library and the CBOR decoder `tsnet` brings in. `passkey_oracle_test.go` holds it to [go-webauthn](https://github.com/go-webauthn/webauthn), a test-only dependency, on fixed cases and fuzzing. The one intended difference is the attestation statement, which only go-webauthn checks.
 
@@ -195,20 +197,21 @@ tailgate speaks every MCP revision from [2024-11-05](https://modelcontextprotoco
 
 ## Startup
 
-`main` loads the config and builds the ingress `ingress.mode` names: a tailnet node under `funnel`, or an `internal/tlsingress` server under `tls`. It hands that to `serve` as the listener, and under `funnel` also as the `Identify` function the authorization server resolves people with. Neither role names a Tailscale type, so the sequence runs without a control server in tests. `serve` runs in a forced order, and nothing serves until every step succeeds:
+`main` loads the config and builds the ingress `ingress.mode` names: a tailnet node under `funnel`, or an `internal/tlsingress` server under `tls`. It wraps that in the mode's adapter from `ingress.go`, `funnel` or `tlsIngress`, which returns the public origin, adds the mode's own checks to the handler, and gives the admin page its tailnet node. Under `funnel`, `serve` also gets the `Identify` function the authorization server resolves people with. Neither role names a Tailscale type, so the sequence runs without a control server in tests. `serve` runs in a forced order, and nothing serves until every step succeeds:
 
 1. Bring the ingress up. A tailnet node joins, bounded so an unauthenticated node fails instead of waiting forever (see [Startup Failures](deploying.md#startup-failures)). A TLS ingress loads its certificate or sets up ACME.
 2. Seed resource URLs from the public host: `ingress.public_url`, or the joined FQDN.
 3. Build the token store and the authorization server, over the node's `Identify` under the tailnet profile, or over `consent.people` under the passkey profile.
 4. Assemble the router.
-5. With `state_dir` set, bind `admin.sock` there for `tailgate enroll`.
-6. Serve on the ingress listener. With `tls`, the `Host` check wraps the router, and a connection from a listed relay is read for its PROXY protocol header before TLS.
+5. With `state_dir` set, bind `admin.sock` there for `tailgate enroll`, `tailgate reload`, and `tailgate status`.
+6. With `admin` set, serve the admin page (`internal/adminui`) on its tailnet-only listener.
+7. Serve on the ingress listener. With `tls`, the adapter wraps the router in the `Host` check, and a connection from a listed relay is read for its PROXY protocol header before TLS.
 
 ## Reload
 
-The router is the one piece a configuration change rebuilds. On `SIGHUP`:
+The router is the one piece a configuration change rebuilds. On `SIGHUP` or `tailgate reload`:
 
-1. Load the file again, refusing a changed `node`, `ingress`, or `consent` section.
+1. Load the file again, refusing a changed `node`, `ingress`, `consent`, or `admin` section.
 2. Run the same router assembly startup did.
 3. Swap the new router in atomically behind the listener.
 4. Drain and close the previous router in the background under the shutdown deadline.

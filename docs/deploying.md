@@ -47,18 +47,18 @@ Deleting the item ends every persisted grant, because `tokens.json` no longer ve
 
 #### Linux
 
-Linux doesn't offer a keychain that trusts one binary, so the boundary there is the user tailgate runs as. Give it a system user of its own and pass the key as a [systemd credential](https://systemd.io/CREDENTIALS/), encrypted at rest under the host key and the TPM2 when the machine has one. Create it once as root:
+Linux doesn't offer a keychain that trusts one binary, so the boundary there is the user tailgate runs as. Give it a system user of its own and pass the key as a [systemd credential](https://systemd.io/CREDENTIALS/), encrypted under the host key, which only root can read. Create it once as root:
 
 ```sh
 mkdir -p /etc/credstore.encrypted
-head -c 32 /dev/urandom | systemd-creds encrypt --name=tailgate-token-key - /etc/credstore.encrypted/tailgate-token-key
+head -c 32 /dev/urandom | systemd-creds encrypt --with-key=host --name=tailgate-token-key - /etc/credstore.encrypted/tailgate-token-key
 ```
 
 `LoadCredentialEncrypted=tailgate-token-key` in the unit, shown in [Running as a Service](#running-as-a-service), has systemd decrypt it on each start into the unit's `$CREDENTIALS_DIRECTORY`, readable by tailgate's user alone. When that file is present, tailgate reads the key from it instead of the keychain. The generation is in `state_dir/tokens.generation`, since a credential is read-only to the service.
 
 Compared with the keychain:
 
-- The encrypted file, a disk image, and a backup each hold the key only in a form that decrypts on this machine.
+- The host key is `/var/lib/systemd/credential.secret`, on the same machine. The encrypted file alone doesn't reveal the token key, but a disk image or a backup that includes both files does.
 - Any process running as tailgate's user, and root, can read the key. With a dedicated user, that is tailgate alone.
 - The generation file is protected by file permissions, not the keychain. Restoring `tokens.json` and `tokens.generation` together from a backup restores that backup's grants, where the keychain would refuse them. Doing that takes tailgate's user or root.
 
@@ -160,7 +160,7 @@ tailgate reads a [HuJSON](https://github.com/tailscale/hujson) file, the same fo
     // "tags": ["tag:tailgate"],
   },
   "upstreams": [
-    { "name": "github", "transport": "http", "url": "http://127.0.0.1:9000/mcp" },
+    { "name": "rex", "transport": "http", "url": "http://127.0.0.1:7298/mcp" },
     {
       // The server checks each connection's peer against tailgate's designated
       // requirement: anchor apple generic and identifier "dev.bendrucker.tailgate" and
@@ -181,7 +181,7 @@ tailgate reads a [HuJSON](https://github.com/tailscale/hujson) file, the same fo
     },
   ],
   "policy": [
-    { "upstream": "github", "allow": [ { "email": "you@example.com" } ] },
+    { "upstream": "rex", "allow": [ { "email": "you@example.com" } ] },
     { "upstream": "files", "allow": [ { "sub": "12345" } ] },
   ],
 
@@ -213,7 +213,7 @@ tailgate reads a [HuJSON](https://github.com/tailscale/hujson) file, the same fo
 | `ingress.cert_file`, `ingress.key_file` | Under `tls`, a certificate and owner-only key. Without them tailgate uses ACME |
 | `ingress.acme_email` | Under `tls` with ACME, the contact address for the account |
 | `ingress.proxy_protocol` | Under `tls`, relay addresses or prefixes that send a PROXY protocol v2 header |
-| `upstreams[].name` | The path segment and the OAuth audience, so a token minted for `/mcp/github` can't be replayed against `/mcp/files` |
+| `upstreams[].name` | The path segment and the OAuth audience, so a token minted for `/mcp/rex` can't be replayed against `/mcp/files` |
 | `upstreams[].socket` | Dials an HTTP upstream over that Unix-domain socket. `url` then supplies only the request path and `Host` header. See [Unix-Socket Upstreams](#unix-socket-upstreams) |
 | `upstreams[].forward_identity` | Sends an HTTP upstream the caller's subject, email, and client ID in `X-Tailgate-` headers. See [Credential Stripping](security.md#credential-stripping) |
 | `upstreams[].uid`, `upstreams[].gid` | Run a stdio upstream's children as that user and group. Set both, and run tailgate with the privilege to change uid. See [Auth Before Spawn](security.md#auth-before-spawn) |
@@ -258,6 +258,25 @@ anchor apple generic and identifier "dev.bendrucker.tailgate" and certificate le
 
 Get the filled-in requirement from [`codesign -d -r -`](#installing). Any release passes wherever it is installed, and a `go install` build fails. Record the requirement in a comment beside the upstream in the config.
 
+## Admin Page
+
+An `admin` section serves a status page to the tailnet, where an admin can also revoke a user's grants and register a user's passkey:
+
+```hujson
+"admin": {
+  "port": 8080,
+  "people": ["you@example.com"],
+},
+```
+
+The page listens at `https://<node fqdn>:<port>` on a tailnet-only listener under the node's own certificate. The port must differ from `node.port`, which Funnel serves to the internet. Each request is resolved with `WhoIs`, and a tagged node or a login missing from `people` gets `403`. Tailnet ACLs still decide which devices can connect to the port.
+
+The page shows uptime, the consent profile, whether tokens are kept on disk, the last reload's outcome, each upstream with a reachability check, and the users: everyone `consent.people` names or holding a passkey or an active grant, and under the `tailnet+passkey` profile everyone else on the tailnet. A user's page lists their active grants, and revoking one ends its tokens and any request open under them, as revoking from `/grants` does. A revocation form must come from the page's own origin, and each one is logged with the admin's login. An HTTP upstream is checked by opening a connection to it, and a stdio upstream by finding its command on the `PATH`. The check doesn't send a request or start an MCP session.
+
+An admin can register a passkey for a user from that user's page, with replace for a lost device. The admin first signs with their own tailgate passkey, then the browser creates the user's passkey on whatever authenticator is at hand, such as the user's phone over a QR code or a security key. A tailnet login identifies a device rather than the person at it. The admin's passkey keeps the page from being an easier way to enroll than the host's shell. An admin with no passkey enrolls with `tailgate enroll` first, and so does an admin who lost theirs. Each registration is logged as a warning with the admin's login and the user's.
+
+The `admin` section is fixed for the life of the process, so a reload that changes it is refused.
+
 ## Tailnet Prerequisites
 
 Grant the `funnel` node attribute to tailgate's node in the tailnet policy. Without it, Funnel fails at the public edge.
@@ -301,7 +320,7 @@ Set `TS_AUTHKEY` for the first start so the node joins unattended. Later starts 
   <key>ProgramArguments</key>
   <array>
     <string>/usr/local/bin/tailgate</string>
-    <string>-config</string>
+    <string>--config</string>
     <string>/etc/tailgate.hujson</string>
   </array>
   <key>UserName</key><string>_tailgate</string>
@@ -322,7 +341,7 @@ systemd:
 
 ```ini
 [Service]
-ExecStart=/usr/local/bin/tailgate -config /etc/tailgate.hujson
+ExecStart=/usr/local/bin/tailgate --config /etc/tailgate.hujson
 ExecReload=/bin/kill -HUP $MAINPID
 User=tailgate
 UMask=0077
@@ -349,7 +368,13 @@ On `SIGINT` or `SIGTERM`, tailgate drains in-flight requests and SSE streams for
 
 ## Reloading
 
-`SIGHUP` reloads the config file without restarting the process:
+`tailgate reload` reloads the config file without restarting the process. It asks over `state_dir/admin.sock`, which only tailgate's user on the host can open. When the reload is refused, it exits nonzero with the reason:
+
+```sh
+tailgate reload --config /etc/tailgate.hujson
+```
+
+Without `state_dir` there is no socket. `SIGHUP` does the same reload and reports only to the log:
 
 ```sh
 launchctl kill SIGHUP system/com.bendrucker.tailgate
@@ -367,13 +392,21 @@ launchctl kill SIGHUP system/com.bendrucker.tailgate
 
 A file that fails to load or routes that fail to build also refuse the reload. Every refusal is logged with its reason, and the running configuration keeps serving.
 
+To find a refusal before reloading, run `tailgate check --config <path>`. It loads the file, builds the ingress, which checks `state_dir` and loads certificate files, and builds the routes the way a start does. It binds no port and joins no tailnet, and exits nonzero with the reason. It can't compare `node`, `ingress`, and `consent` with the running process. `--json` prints `{path, valid, error, consent, upstreams}` for a script or an agent.
+
+## Status
+
+`tailgate status --config <path>` asks the running process over `state_dir/admin.sock` for what the [admin page](#admin-page) shows: version, host and port, consent profile, start time, whether grants persist, the latest reload and its refusal reason, each upstream's reachability, and each user's passkey and grant counts. The probe opens a connection to an HTTP upstream and looks up a stdio upstream's command. It doesn't send an MCP request or start a child. `--json` prints the report as one JSON object for a script or an agent.
+
+It exits 1 when an upstream fails its probe or the latest reload was refused, so a script can tell a running tailgate from a working one. The socket answers whether or not the admin page is configured.
+
 ## Startup Failures
 
 Nothing serves until every startup step succeeds, so a failure is downtime, never an unauthenticated window.
 
 | Symptom | Cause | Fix |
 | --- | --- | --- |
-| Exits after 90 seconds | no auth key and no saved state | set `TS_AUTHKEY`, or run once with `-open-login` on a machine with a browser (waits five minutes) |
+| Exits after 90 seconds | no auth key and no saved state | set `TS_AUTHKEY`, or run once with `--open-login` on a machine with a browser (waits five minutes) |
 | Refuses to serve after joining | the joined name doesn't match `node.tailnet`, usually because the control server suffixed a taken hostname | delete the stale node in the admin console and [rejoin](#node-key-rotation) |
 | Favicon error | the optional `favicon` path can't be read or is empty | fix the path or file |
 | Config refused for an unknown key | an `oidc` section from a release that used tsidp | delete it (`tailgate grant` and the tsidp client and ACL grant it wrote are no longer used) |
@@ -387,12 +420,12 @@ There is no registration or client secret: a client identifies itself with a [Cl
 
 1. Give the client the upstream's URL, `https://<node>.<tailnet>.ts.net/mcp/<name>`. It discovers the authorization server from the `401`. If it asks for an authorization server URL, give tailgate's origin.
 2. Open the authorization link on a device on the tailnet. Consent identifies you by the connection, so a browser on the public internet is told to move.
-3. Check the client, the host publishing its metadata document, and the upstream. The page warns when the code will go to a different host, and shows the rest under Request details.
+3. Check the client, the host publishing its metadata document, where approving returns to, and the upstream. The page warns when that is not the client's own host, and shows the rest under Request details.
 4. Approve with a passkey. The token covers that one upstream, and the client refreshes it on its own for thirty days.
 
 <p align="center">
   <img src="images/not-on-tailnet.png" width="380" align="top" alt="The page a browser on the public internet gets at /authorize, telling the person to open the same URL from a device on the tailnet.">
-  <img src="images/consent-redirect-warning.png" width="380" align="top" alt="The consent page for a client whose redirect goes to localhost, warning that the code is sent to a different host than the one that published the client's metadata document.">
+  <img src="images/consent-redirect-warning.png" width="380" align="top" alt="The consent page for a client whose redirect goes to localhost, warning that the code goes to a program on the computer and that tailgate cannot tell which one.">
 </p>
 
 ### Passkeys
@@ -400,10 +433,10 @@ There is no registration or client secret: a client identifies itself with a [Cl
 Approving needs JavaScript and a passkey (iCloud Keychain, a password manager, or a security key) for tailgate's hostname. Denying needs none. With `state_dir` set, enroll one with a link from the running tailgate, on its host as its user:
 
 ```sh
-tailgate enroll -config tailgate.hujson you@example.com
+tailgate enroll --config tailgate.hujson you@example.com
 ```
 
-Open the link within fifteen minutes from a tailnet device signed in as that login. It works once. Approvals from any device the passkey syncs to then use it. Run it again for a second passkey, such as a security key, or pass `-replace` to drop the person's existing passkeys for a lost device. Grants stay as they are.
+Open the link within fifteen minutes from a tailnet device signed in as that login. It works once. Approvals from any device the passkey syncs to then use it. Run it again for a second passkey, such as a security key, or pass `--replace` to drop the person's existing passkeys for a lost device. Grants stay as they are.
 
 Without `state_dir`, the first approval creates the passkey instead, and a restart forgets it.
 
@@ -411,15 +444,17 @@ Under the [`passkey` profile](#public-consent), the link enrolls whichever brows
 
 ### Existing Tokens
 
-If you already hold tokens from the same client for the same upstream, the page lists them by approval and last refresh and asks whether to replace one or keep all. A hosted client like claude.ai uses one client ID for every account, so tailgate can't tell a reconnect from a second account.
+If you already hold tokens from the same client for the same upstream, the page lists them and asks whether to replace one or keep all. A hosted client like claude.ai uses one client ID for every account, so tailgate can't tell a reconnect from a second account. Name each connection when you approve it, such as Work or Personal, and the page lists it by that name. An unnamed one is listed by when it was approved and last refreshed.
 
-- Replace revokes the chosen token once the client redeems its new code.
+- Replace revokes the chosen token once the client redeems its new code. The new token keeps the replaced one's name unless you give it another.
 - Keep all connects a second account without disconnecting the first.
-- `/grants` lists the tokens issued in your name and revokes one you no longer use.
+- `/grants` lists the tokens issued in your name, names or renames one, and revokes one you no longer use.
+
+A name is a label for you. Policy never reads it, and renaming a token leaves the upstreams it works for unchanged.
 
 <p align="center">
-  <img src="images/consent-replace.png" width="380" align="top" alt="The consent page when the client already holds a token for the upstream. It offers to replace that token or keep both.">
-  <img src="images/grants.png" width="380" align="top" alt="The grants page, listing each connected client by upstream with a Revoke button.">
+  <img src="images/consent-replace.png" width="380" align="top" alt="The consent page when the client already holds two tokens for the upstream, named Work and Personal. It offers to replace either or keep them all.">
+  <img src="images/grants.png" width="380" align="top" alt="The grants page, listing each connected client by its name, or by its host when it has none, with a Revoke button.">
 </p>
 
 ### Policy
@@ -446,21 +481,21 @@ sequenceDiagram
   participant P as person's browser
   participant U as upstream
 
-  C->>T: POST /mcp/github, no token
+  C->>T: POST /mcp/rex, no token
   T-->>C: 401, WWW-Authenticate names the metadata
-  C->>T: GET /.well-known/oauth-protected-resource/mcp/github
+  C->>T: GET /.well-known/oauth-protected-resource/mcp/rex
   T-->>C: authorization server is tailgate's origin
   C->>T: GET /.well-known/oauth-authorization-server
   T-->>C: authorization server metadata
   Note over P,T: the browser must be on the tailnet
-  P->>T: GET /authorize with client_id=https://... and resource=.../mcp/github
+  P->>T: GET /authorize with client_id=https://... and resource=.../mcp/rex
   T->>T: identify the peer, then fetch the client's metadata document
   T-->>P: consent page
   P->>T: POST /authorize, approve, signed with the person's passkey
   T-->>P: 303 to the client's redirect URI with a code
   C->>T: POST /token with the code and PKCE verifier
-  T-->>C: access and refresh tokens, aud = .../mcp/github
-  C->>T: POST /mcp/github with Bearer token
+  T-->>C: access and refresh tokens, aud = .../mcp/rex
+  C->>T: POST /mcp/rex with Bearer token
   T->>T: lookup, audience, and policy checks
   T->>U: forward, token stripped
   U-->>T: response, JSON or SSE
@@ -475,7 +510,7 @@ Rotation is a rejoin, in this order:
 
 1. Delete the node in the tailnet admin console.
 2. Delete `state_dir`. This also deletes `tokens.json`, so every client goes back through consent.
-3. Start tailgate with a fresh `TS_AUTHKEY`, or once with `-open-login`.
+3. Start tailgate with a fresh `TS_AUTHKEY`, or once with `--open-login`.
 
 Deleting the node first frees the hostname. A held name comes back suffixed, such as `tailgate-1`, which moves every audience away from the URL clients were given. With `node.tailnet` set, tailgate refuses to serve in that case. It can't name the stale node, so check the admin console.
 

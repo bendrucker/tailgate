@@ -7,10 +7,13 @@ import (
 	"encoding/base64"
 	"html/template"
 	"net/http"
+	"net/url"
 	"strconv"
+	"time"
 	"unicode/utf8"
 
 	"github.com/bendrucker/tailgate/internal/auth"
+	"github.com/bendrucker/tailgate/internal/cimd"
 )
 
 //go:embed consent.html
@@ -26,7 +29,7 @@ var consentScript string
 
 var consentScriptPolicy = scriptPolicy(consentScript)
 
-// enrollScript runs the creation ceremony on the enroll page, which allows it
+// enrollScript runs the registration ceremony on the enroll page, which allows it
 // by digest the same way.
 //
 //go:embed enroll.js
@@ -50,7 +53,7 @@ const basePolicy = "default-src 'none'; style-src 'unsafe-inline'; frame-ancesto
 
 // pages holds the consent, grants and error pages. All are rendered with
 // html/template, so every value the request supplied is escaped.
-var pages = template.Must(template.New("pages").Funcs(template.FuncMap{"initial": initial}).Parse(pagesHTML))
+var pages = template.Must(template.New("pages").Funcs(template.FuncMap{"initial": initial, "maxName": func() int { return auth.MaxGrantNameLength }}).Parse(pagesHTML))
 
 // initial is the first character of s, for the client's monogram. Slicing
 // the string by byte would cut a multibyte character in half.
@@ -67,15 +70,15 @@ func initial(s string) string {
 // since the name is the client's own assertion and the host is what the
 // draft has the server display.
 type consentPage struct {
-	Request      string
-	ClientName   string
-	ClientHost   string
-	ClientURI    string
-	RedirectHost string
-	Upstream     string
-	Resource     string
-	Person       string
-	PersonName   string
+	Request    string
+	ClientName string
+	ClientHost string
+	ClientURI  string
+	Redirect   redirectTarget
+	Upstream   string
+	Resource   string
+	Person     string
+	PersonName string
 	// Ceremony is the passkey options as JSON, and Enroll whether they create
 	// the person's first passkey.
 	Ceremony string
@@ -86,6 +89,32 @@ type consentPage struct {
 	Script   template.JS
 }
 
+// redirectTarget is where approving sends the code, as the consent page shows
+// it. The page always names Host or App outside the folded details, since the
+// spec has the redirect's host clearly displayed.
+type redirectTarget struct {
+	URI string
+	// Host is the host the code goes to, or empty for an app's own scheme.
+	Host string
+	// App is the scheme of a redirect that opens an app, or empty.
+	App string
+	// Loopback is a redirect to a program on the browser's own machine. Any
+	// program there can listen on the port, so the client's document proves
+	// nothing about which one gets the code.
+	Loopback bool
+}
+
+func redirectTargetOf(u *url.URL) redirectTarget {
+	target := redirectTarget{URI: u.String()}
+	if u.Scheme != "https" && u.Scheme != "http" {
+		target.App = u.Scheme
+		return target
+	}
+	target.Host = u.Host
+	target.Loopback = cimd.IsLoopbackHost(u.Hostname())
+	return target
+}
+
 // enrollPage is the page an enrollment link opens.
 type enrollPage struct {
 	Person     string
@@ -93,19 +122,20 @@ type enrollPage struct {
 	Script     template.JS
 }
 
-// existingGrant is a grant the consent page offers to replace, told apart by
-// when it was approved and last refreshed, since every account of a hosted
-// client looks the same otherwise.
+// existingGrant is a grant the consent page offers to replace. Every account
+// of a hosted client looks the same to tailgate. The person tells them apart
+// by the name they gave each, and by when each was approved and refreshed.
 type existingGrant struct {
 	ID        string
-	Approved  string
-	Refreshed string
+	Name      string
+	Approved  stamp
+	Refreshed stamp
 }
 
-func existingRows(grants []auth.GrantInfo) []existingGrant {
+func existingRows(grants []auth.GrantInfo, now time.Time) []existingGrant {
 	rows := make([]existingGrant, 0, len(grants))
 	for _, g := range grants {
-		rows = append(rows, existingGrant{ID: g.ID, Approved: formatTime(g.Approved), Refreshed: formatTime(g.Refreshed)})
+		rows = append(rows, existingGrant{ID: g.ID, Name: g.Name, Approved: stampOf(g.Approved, now), Refreshed: stampOf(g.Refreshed, now)})
 	}
 	return rows
 }
@@ -147,17 +177,16 @@ func (s *Server) renderFailure(w http.ResponseWriter, status int, title, detail 
 // redirect URI unasked.
 func (s *Server) renderClientError(w http.ResponseWriter, status int, redirectURI, state, code, description, detail string) {
 	page := errorPage{Title: "Authorization request refused", Detail: detail, Technical: code + ": " + description}
-	if link, name, ok := errorLink(redirectURI, state, code, description); ok {
+	if link, name, ok := s.errorLink(redirectURI, state, code, description); ok {
 		page.Return, page.ReturnTo = link, name
 	}
 	s.renderPage(w, status, "error", page, "")
 }
 
-// renderNotOnTailnet answers a browser that reached /authorize over
-// Funnel. The connection carries no tailnet identity to resolve, so
-// identification is impossible there.
+// renderNotOnTailnet answers a request over Funnel under the tailnet profile,
+// whose connection doesn't carry a tailnet peer to resolve.
 func (s *Server) renderNotOnTailnet(w http.ResponseWriter) {
-	s.renderError(w, http.StatusForbidden, "Open this page from your tailnet", "Authorizing a client requires knowing who you are, and only a connection from a device on the tailnet carries that. Open the same URL from a device signed in to the tailnet.")
+	s.renderError(w, http.StatusForbidden, "Open this page from your tailnet", "This page needs to know who you are, and only a connection from a device on the tailnet tells tailgate that. Open the same URL from a device signed in to the tailnet.")
 }
 
 // renderPage writes a page under a policy that allows no script, unless

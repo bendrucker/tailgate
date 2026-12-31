@@ -48,7 +48,7 @@ func TestEnrollOverTheSocket(t *testing.T) {
 				t.Errorf("socket mode = %#o, want 0600", perm)
 			}
 			enroller := &fakeEnroller{err: tc.err}
-			server := Server(enroller, slog.New(slog.DiscardHandler))
+			server := Server(enroller, nil, nil, slog.New(slog.DiscardHandler))
 			go func() { _ = server.Serve(ln) }()
 			t.Cleanup(func() { server.Close() })
 

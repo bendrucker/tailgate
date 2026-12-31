@@ -12,6 +12,7 @@ tailgate is an internet-facing authorization boundary: a validation gap in its r
 | OAuth client | Codes sent to its own redirect URIs | Its `client_id` is an HTTPS URL serving a [Client ID Metadata Document](https://datatracker.ietf.org/doc/draft-ietf-oauth-client-id-metadata-document/). Those redirect URIs and PKCE bind a code to it. |
 | tailgate | Issuing and verifying every token | Tokens are opaque and verified by digest lookup, so nothing is signed. The one secret, the key protecting persisted grants, is in the macOS keychain or, on Linux, a systemd encrypted credential. |
 | HTTP or stdio upstream | Request bodies, never credentials | Credentials are [stripped](#credential-stripping). stdio children are third-party code, running as tailgate's user unless given a `uid`, with every `TS_` and `TAILGATE_` variable scrubbed from their environment. |
+| Admin page viewer | Reading status, revoking any user's grants, and registering a user's passkey, never configuration | A tailnet-only listener Funnel never routes, and a `WhoIs` login listed in `admin.people`. Registering a passkey also takes the admin's own passkey, signed at the page's origin. See [Admin Page](deploying.md#admin-page). |
 | Unix-socket upstream | Whatever listens at the path | The socket's directory must admit only the server's user, and the server can check tailgate's code signature. See [Unix-Socket Upstreams](deploying.md#unix-socket-upstreams). |
 
 The token endpoint and metadata are public, since a client's backend has no tailnet identity.
@@ -70,7 +71,7 @@ Fetching a stranger's URL is an egress path, so it waits until tailgate has iden
 - caps the document at 16 KiB and the response headers at 32 KiB
 - never caches a failure
 
-The `redirect_uri` must exactly match the document, except the loopback port [RFC 8252](https://www.rfc-editor.org/rfc/rfc8252#section-7.3) requires, and there the rest is compared as written with no userinfo on either side. The consent page shows the document's host beside the name the document claims, which is cut to 128 characters and stripped of control and bidirectional-override characters. It warns by name when the code goes elsewhere, since a hosted client naming a `localhost` redirect is the impersonation the draft warns about.
+The `redirect_uri` must exactly match the document, except the loopback port [RFC 8252](https://www.rfc-editor.org/rfc/rfc8252#section-7.3) requires, and there the rest is compared as written with no userinfo on either side. The consent page shows the document's host beside the name the document claims, which is cut to 128 characters and stripped of control and bidirectional-override characters. It always names where the code goes, and warns when that is not the client's own host. A `localhost` redirect or an app's own scheme gets a stronger warning: any program can listen on the port or claim the scheme, so the document proves nothing about which one receives the code.
 
 A document registering a redirect URI with a `javascript`, `data`, `vbscript`, `file`, `blob`, or `about` scheme is refused. A request that fails after its redirect URI validates and before a consent page is shown gets an error page with a link that carries the error to the client, never a redirect, so a request built to fail cannot send a tailnet visitor to a registered URI unasked ([RFC 9700](https://www.rfc-editor.org/rfc/rfc9700#section-4.11)). Once a person answers a consent page, errors redirect.
 
@@ -108,7 +109,7 @@ With a session, consent checks policy, fetches the client's document, and render
 
 ### Enrollment
 
-With `state_dir` set, a passkey enrolls only through a code the operator issues. `tailgate enroll <login>` asks the running process over `state_dir/admin.sock`, a `0600` socket in the owner-only directory, so issuing one takes tailgate's user on the host. The command prints `https://<origin>/enroll#<code>`:
+With `state_dir` set, a passkey enrolls only through a code the operator issues. `tailgate enroll <login>` asks the running process over `state_dir/admin.sock`, a `0600` socket in the owner-only directory, so issuing one takes tailgate's user on the host. tailgate refuses to start, under either ingress, when `state_dir` already exists and is readable beyond its owner. The [admin page](deploying.md#admin-page) registers a passkey directly, with no code, for an admin in `admin.people` who signs with their own passkey at the page's origin first, since a tailnet login alone identifies a device rather than the person at it. The command prints `https://<origin>/enroll#<code>`:
 
 - The code is 32 random bytes, stored as its digest, bound to one login, single use, and valid for fifteen minutes. At most 64 are outstanding.
 - It is in the URL fragment, which browsers never send in a request, and the page posts it to `/enroll`.
@@ -137,13 +138,18 @@ Under `tls` ingress tailgate terminates TLS on its own listener, so the boundary
 
 A code is bound to its client, redirect URI, PKCE challenge, resource, and identity. Only S256 is accepted.
 
+Every authorization response, errors included, carries tailgate's issuer as `iss`, and the metadata says so ([RFC 9207](https://www.rfc-editor.org/rfc/rfc9207)). A client that talks to several authorization servers checks it before redeeming, so a hostile one that sends the person to tailgate cannot collect tailgate's code.
+
 | Event | Result |
 | --- | --- |
-| Code redeemed twice | The tokens from the first redemption are revoked ([RFC 6749](https://www.rfc-editor.org/rfc/rfc6749#section-4.1.2)) |
+| Code redeemed twice, the second time with its client and PKCE verifier | The tokens from the first redemption are revoked ([RFC 6749](https://www.rfc-editor.org/rfc/rfc6749#section-4.1.2)) |
+| Redeemed code presented without them | Refused and logged. The tokens stay, so a code read from a browser's history cannot end a grant ([OAuth 2.1](https://datatracker.ietf.org/doc/html/draft-ietf-oauth-v2-1-13#section-7.5.3)) |
 | Redemption refused for any reason | The code is consumed |
 | Refresh token used | It rotates; the old one is remembered until it would have expired, up to 1,024 per grant |
 | Rotated refresh token presented again, or by another client | Refused, and the whole grant lineage is revoked ([Security BCP](https://www.rfc-editor.org/rfc/rfc9700#section-4.14.2)) |
 | Grant revoked, by any of the above or at `/grants` | Its tokens stop verifying, and every request and stream they have open ends |
+
+The token endpoint refuses a request that repeats a parameter it reads, and reads one with no value as absent. `redirect_uri` is optional there, since an [OAuth 2.1](https://datatracker.ietf.org/doc/html/draft-ietf-oauth-v2-1-13#section-10.2) client no longer sends it and the PKCE verifier already ties the code to whoever started the flow. One that is sent must match.
 
 An access token lasts one hour, and so does any request it opened: a stream still open at its token's expiry is closed, and the client refreshes and reopens it with nobody present. A stolen access token therefore holds a stream no longer than it verifies.
 
@@ -205,6 +211,18 @@ The OAuth endpoints answer in OAuth's grammar, since no client probes them for a
 - Authorization-server forms cap at 64 KiB, and `/authorize` and `/token` answer `Cache-Control: no-store`.
 - `debug` logs header names. `trace` logs values, but `Authorization`, `Proxy-Authorization`, and `Cookie` show only a scheme or cookie name and a 12-digit SHA-256 fingerprint. Any other header is logged as sent, so a secret in a custom header shows at trace.
 
+## Departures From the Specs
+
+Each of these is a SHOULD or a MAY that tailgate reads differently, on purpose.
+
+| Spec | tailgate |
+| --- | --- |
+| Redirect automatically only to a trusted URI ([OAuth 2.1](https://datatracker.ietf.org/doc/html/draft-ietf-oauth-v2-1-13#section-7.12.2)) | Once a person answers the consent page, approving or denying redirects to the client. The page has already named where that goes, and a client that never hears of a denial waits for it. |
+| Refuse an app scheme with no period ([OAuth 2.1](https://datatracker.ietf.org/doc/html/draft-ietf-oauth-v2-1-13#section-2.3.1)) | Accepted. The consent page warns that tailgate cannot tell which app opens the link. |
+| Accept an uppercase scheme or host in `resource` (MCP) | Compared byte for byte, so no two spellings of a resource pass different checks. |
+| Authenticate a client that publishes a key ([CIMD](https://datatracker.ietf.org/doc/html/draft-ietf-oauth-client-id-metadata-document-00#section-6.2)) | A client whose document also lists `none` is served as a public client, bound by PKCE and refresh rotation. |
+| Keep a client document under 5 KB, and follow its cache headers (CIMD) | Up to 16 KiB, cached for at least a minute and at most a day whatever the headers say. |
+
 ## Known Limitations
 
 | Limitation | Detail |
@@ -228,7 +246,7 @@ With `state_dir` set and the token key readable, grants and passkeys persist in 
 - Written at `0600`. A file readable beyond its owner, or owned by anyone but tailgate's user or root, is not read: tailgate logs the error, moves the file aside as `tokens.json.unreadable`, and starts with empty tables.
 - Holds each token only as its HMAC digest, beside grant metadata and public passkey records, so reading it yields no bearer.
 - A keychain item, restricted by code signature to the binary that created it, holds the HMAC key and a generation counter.
-- On Linux, a systemd credential holds the key instead, decrypted for tailgate's user alone and encrypted at rest under the host key and TPM2. The generation is in `state_dir/tokens.generation`, so a restore of both files by root or tailgate's user revives that backup's grants. See [Linux](deploying.md#linux).
+- On Linux, a systemd credential holds the key instead, decrypted for tailgate's user alone and encrypted at rest under systemd's host key. A disk image or backup with both the credential and the host key reveals it. The generation is in `state_dir/tokens.generation`, so a restore of both files by root or tailgate's user revives that backup's grants. See [Linux](deploying.md#linux).
 - A MAC over tables and generation rejects any record tailgate did not write. The token tables of an older generation, such as a restored backup, are refused so it cannot revive a revoked grant. Its passkeys are still read, so a restored backup cannot drop a passkey that a later `--replace` did not.
 - A failed write advances the generation past the file it leaves, so a restart takes that file's passkeys and none of its grants. If the keychain refuses that too, the file is removed.
 
