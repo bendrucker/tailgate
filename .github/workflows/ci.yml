@@ -210,6 +210,8 @@ jobs:
     steps:
       - uses: actions/checkout@v7.0.1
         with:
+          # The merge commit and its parents, for the TPM step's diff.
+          fetch-depth: 2
           persist-credentials: false
       - uses: actions/setup-go@v7.1.0
         with:
@@ -221,6 +223,19 @@ jobs:
         run: go build -o "$RUNNER_TEMP/tailgate" .
       - name: smoke test the unit
         run: sudo scripts/systemd-smoke.sh "$RUNNER_TEMP/tailgate"
+      - name: smoke test a TPM-bound credential
+        if: github.event_name != 'push'
+        timeout-minutes: 5
+        run: |
+          # A pull request checks out its merge commit, whose first parent is main.
+          if [ "$GITHUB_EVENT_NAME" = pull_request ] && git diff --quiet HEAD^1 HEAD -- \
+            credential.go scripts/systemd-smoke.sh docs/deploying.md .github/workflows/ci.yml; then
+            echo "nothing that reads or sets up the credential changed"
+            exit 0
+          fi
+          sudo apt-get update --quiet=2
+          sudo apt-get install --quiet=2 --no-install-recommends swtpm
+          sudo scripts/systemd-smoke.sh "$RUNNER_TEMP/tailgate" tpm2
       - *go-cache-save
 
   # The ruleset on main requires this check alone, so the jobs that gate a
