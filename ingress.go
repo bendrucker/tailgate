@@ -27,6 +27,10 @@ const (
 	interactiveJoinTimeout = 5 * time.Minute
 )
 
+// placeholderTailnet fills an unset node.tailnet, whose name tailgate learns
+// only by joining.
+const placeholderTailnet = "tailnet.invalid"
+
 // ingress accepts tailgate's connections from the internet. Each adapter
 // computes the public origin, adds the checks its mode needs ahead of routing,
 // and reports each connection's client address, so nothing outside an adapter
