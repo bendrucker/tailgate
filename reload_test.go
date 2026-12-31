@@ -83,7 +83,7 @@ func fakeReloader(t *testing.T, path string, buildErr func(n int) error) (*reloa
 	}
 	steps := &recorder{}
 	builds := 0
-	routes := newReloader(path, cfg.Node, cfg.Consent, nil, discardLogger())
+	routes := newReloader(path, cfg, nil, discardLogger())
 	if err := routes.start(cfg, func(*config.Config) (served, error) {
 		builds++
 		if err := buildErr(builds); err != nil {
@@ -303,7 +303,7 @@ func realReloader(t *testing.T, path string) (*reloader, *auth.Tokens, *resource
 
 	logger := discardLogger()
 	tokens := auth.NewTokens()
-	routes := newReloader(path, cfg.Node, cfg.Consent, nil, logger)
+	routes := newReloader(path, cfg, nil, logger)
 	t.Cleanup(func() { routes.Close() })
 
 	authServer, err := authserver.New(authserver.Options{
@@ -437,7 +437,7 @@ func TestReloadKeepsTokens(t *testing.T) {
 func TestReloaderBeforeItStarts(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "tailgate.hujson")
 	writeConfig(t, path, "tailgate", "http://127.0.0.1:9000/mcp", "1")
-	routes := newReloader(path, config.Node{Hostname: "tailgate", Port: 443}, config.Consent{}, nil, discardLogger())
+	routes := newReloader(path, &config.Config{Node: config.Node{Hostname: "tailgate", Port: 443}}, nil, discardLogger())
 
 	if routes.HasUpstream(testUpstream) {
 		t.Error("HasUpstream named an upstream before a router was built")
@@ -470,7 +470,7 @@ func TestReloaderStartFails(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Load: %v", err)
 	}
-	routes := newReloader(path, cfg.Node, cfg.Consent, nil, discardLogger())
+	routes := newReloader(path, cfg, nil, discardLogger())
 
 	buildErr := errors.New("favicon unreadable")
 	if err := routes.start(cfg, func(*config.Config) (served, error) { return nil, buildErr }); !errors.Is(err, buildErr) {
