@@ -195,20 +195,20 @@ tailgate speaks every MCP revision from [2024-11-05](https://modelcontextprotoco
 
 ## Startup
 
-`main` loads the config and configures the tailnet node, then hands it to `serve` twice: as the ingress tailgate listens on, and as the `Identify` function the authorization server resolves people with. Neither role names a Tailscale type, so the sequence runs without a control server in tests. `serve` runs in a forced order, and nothing serves until every step succeeds:
+`main` loads the config and builds the ingress `ingress.mode` names: a tailnet node under `funnel`, or an `internal/tlsingress` server under `tls`. It hands that to `serve` as the listener, and under `funnel` also as the `Identify` function the authorization server resolves people with. Neither role names a Tailscale type, so the sequence runs without a control server in tests. `serve` runs in a forced order, and nothing serves until every step succeeds:
 
-1. Join the tailnet, bounded so an unauthenticated node fails instead of waiting forever. See [Startup Failures](deploying.md#startup-failures).
-2. Seed resource URLs from the joined FQDN.
-3. Build the token store and the authorization server over the node's `Identify`, which maps `WhoIs` to a person.
+1. Bring the ingress up. A tailnet node joins, bounded so an unauthenticated node fails instead of waiting forever (see [Startup Failures](deploying.md#startup-failures)). A TLS ingress loads its certificate or sets up ACME.
+2. Seed resource URLs from the public host: `ingress.public_url`, or the joined FQDN.
+3. Build the token store and the authorization server, over the node's `Identify` under the tailnet profile, or over `consent.people` under the passkey profile.
 4. Assemble the router.
 5. With `state_dir` set, bind `admin.sock` there for `tailgate enroll` and `tailgate reload`.
-6. Serve Funnel.
+6. Serve on the ingress listener. With `tls`, the `Host` check wraps the router, and a connection from a listed relay is read for its PROXY protocol header before TLS.
 
 ## Reload
 
 The router is the one piece a configuration change rebuilds. On `SIGHUP` or `tailgate reload`:
 
-1. Load the file again, refusing a changed `node` section.
+1. Load the file again, refusing a changed `node`, `ingress`, or `consent` section.
 2. Run the same router assembly startup did.
 3. Swap the new router in atomically behind the listener.
 4. Drain and close the previous router in the background under the shutdown deadline.

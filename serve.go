@@ -23,6 +23,7 @@ import (
 	"github.com/bendrucker/tailgate/internal/config"
 	"github.com/bendrucker/tailgate/internal/resource"
 	"github.com/bendrucker/tailgate/internal/router"
+	"github.com/bendrucker/tailgate/internal/tlsingress"
 )
 
 const (
@@ -95,13 +96,17 @@ func serve(ctx context.Context, logger *slog.Logger, in ingress, identify authse
 	if err != nil {
 		return err
 	}
-	logger.Info("joined tailnet", "fqdn", fqdn, "consent", cfg.Consent.Profile())
+	logger.Info("ingress up", "mode", cfg.Ingress.ModeName(), "host", fqdn, "consent", cfg.Consent.Profile())
 
 	if err := expectedFQDN(cfg.Node, fqdn); err != nil {
 		return err
 	}
+	port, err := publicPort(cfg, fqdn)
+	if err != nil {
+		return err
+	}
 
-	urls, err := resource.NewURLs(fqdn, cfg.Node.Port)
+	urls, err := resource.NewURLs(fqdn, port)
 	if err != nil {
 		return err
 	}
@@ -113,7 +118,7 @@ func serve(ctx context.Context, logger *slog.Logger, in ingress, identify authse
 	// reloader for its upstream check, which is why the reloader is built
 	// before the router it will serve.
 	tokens := auth.NewTokens(tokenOptions(cfg.Node, logger, openKeychainAnchor)...)
-	routes := newReloader(opts.ConfigPath, cfg.Node, cfg.Consent, opts.Level, logger)
+	routes := newReloader(opts.ConfigPath, cfg, opts.Level, logger)
 	defer routes.Close()
 
 	authServer, err := authserver.New(authserver.Options{
@@ -167,7 +172,11 @@ func serve(ctx context.Context, logger *slog.Logger, in ingress, identify authse
 		return err
 	}
 
-	server := router.Server(logRequests(logger, routes), in.Addresses)
+	served := logRequests(logger, routes)
+	if cfg.Ingress.ModeName() == config.IngressTLS {
+		served = tlsingress.RequireHost(fqdn, port, served)
+	}
+	server := router.Server(served, in.Addresses)
 	serving := make(chan error, 1)
 	go func() { serving <- server.Serve(listener) }()
 
@@ -312,6 +321,20 @@ func expectedFQDN(node config.Node, joined string) error {
 		return fmt.Errorf("joined the tailnet as %q, but the config expects %q: every resource URI would differ from the one clients were configured with", actual, expected)
 	}
 	return nil
+}
+
+// publicPort is the port every canonical URL names: the public URL's under
+// TLS ingress, and node.port under Funnel, where a configured public URL must
+// name the host the node joined as.
+func publicPort(cfg *config.Config, joined string) (int, error) {
+	host, port, ok := cfg.Ingress.Public()
+	if cfg.Ingress.ModeName() == config.IngressTLS {
+		return port, nil
+	}
+	if ok && host != strings.ToLower(strings.TrimSuffix(joined, ".")) {
+		return 0, fmt.Errorf("joined the tailnet as %q, but ingress.public_url names %q", joined, host)
+	}
+	return cfg.Node.Port, nil
 }
 
 // connections is the shutdown half of *http.Server. drain takes it as an

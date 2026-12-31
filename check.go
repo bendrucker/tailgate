@@ -12,7 +12,6 @@ import (
 	"github.com/bendrucker/tailgate/internal/auth"
 	"github.com/bendrucker/tailgate/internal/config"
 	"github.com/bendrucker/tailgate/internal/resource"
-	"github.com/bendrucker/tailgate/internal/tsnetserver"
 )
 
 // placeholderTailnet fills an unset node.tailnet, whose name tailgate learns
@@ -79,30 +78,45 @@ func checkConfig(path string) checkResult {
 	return result
 }
 
-// buildOffline runs the startup steps that don't need the tailnet: the node's
-// local checks and the router a reload would build.
+// buildOffline runs the startup steps that don't need the network: building
+// the ingress, which checks state_dir and loads certificate files, and the
+// router a reload would build.
 func buildOffline(cfg *config.Config) error {
-	if _, err := tsnetserver.New(tsnetserver.Config{
-		Hostname: cfg.Node.Hostname,
-		StateDir: cfg.Node.StateDir,
-		Port:     cfg.Node.Port,
-		Tags:     cfg.Node.Tags,
-	}); err != nil {
-		return err
-	}
-
-	node := cfg.Node
-	if node.Tailnet == "" {
-		node.Tailnet = placeholderTailnet
-	}
-	urls, err := resource.NewURLs(node.FQDN(), node.Port)
+	discard := slog.New(slog.DiscardHandler)
+	in, _, err := newIngress(cfg, discard, false)
 	if err != nil {
 		return err
 	}
-	discard := slog.New(slog.DiscardHandler)
+	defer in.Close()
+
+	host := offlineHost(cfg)
+	port, err := publicPort(cfg, host)
+	if err != nil {
+		return err
+	}
+	urls, err := resource.NewURLs(host, port)
+	if err != nil {
+		return err
+	}
 	rt, err := handler(cfg, urls, auth.NewTokens(), nil, discard, audit.New(discard))
 	if err != nil {
 		return err
 	}
 	return rt.Close()
+}
+
+// offlineHost is the host the ingress would report once up, or a stand-in
+// when only joining the tailnet can tell.
+func offlineHost(cfg *config.Config) string {
+	public, _, hasPublic := cfg.Ingress.Public()
+	switch {
+	case cfg.Ingress.ModeName() == config.IngressTLS:
+		return public
+	case cfg.Node.FQDN() != "":
+		return cfg.Node.FQDN()
+	case hasPublic:
+		return public
+	default:
+		return cfg.Node.Hostname + "." + placeholderTailnet
+	}
 }

@@ -63,6 +63,26 @@ func TestCheck(t *testing.T) {
 			stderr: "tailgate check: site: read favicon: open /nonexistent/favicon.ico: no such file or directory\n",
 		},
 		{
+			name: "tls ingress with acme reports the passkey profile",
+			raw: `{
+  "node": {"state_dir": "STATE"},
+  "ingress": {"mode": "tls", "public_url": "https://mcp.example.com", "listen": ":8443"},
+  "consent": {"identity": "passkey", "people": [{"id": "1", "email": "you@example.com"}]},
+  "upstreams": [{"name": "sqlite", "transport": "http", "url": "http://127.0.0.1:9000/mcp"}],
+}`,
+			stdout: "CONFIG is valid: consent passkey, upstreams [sqlite]\n",
+		},
+		{
+			name: "tls ingress with a missing certificate file is refused",
+			raw: `{
+  "node": {"state_dir": "STATE"},
+  "ingress": {"mode": "tls", "public_url": "https://mcp.example.com", "listen": ":8443", "cert_file": "/nonexistent/cert.pem", "key_file": "/nonexistent/key.pem"},
+  "consent": {"identity": "passkey", "people": [{"id": "1", "email": "you@example.com"}]},
+}`,
+			code:   1,
+			stderr: "tailgate check: tlsingress: stat /nonexistent/cert.pem: no such file or directory\n",
+		},
+		{
 			name:   "unexpected argument is a usage error",
 			raw:    valid,
 			args:   []string{"extra"},
@@ -76,7 +96,8 @@ func TestCheck(t *testing.T) {
 			if mode == 0 {
 				mode = 0o600
 			}
-			if err := os.WriteFile(path, []byte(tc.raw), 0o600); err != nil {
+			raw := strings.ReplaceAll(tc.raw, "STATE", t.TempDir())
+			if err := os.WriteFile(path, []byte(raw), 0o600); err != nil {
 				t.Fatal(err)
 			}
 			if err := os.Chmod(path, mode); err != nil {

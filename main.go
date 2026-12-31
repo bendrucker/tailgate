@@ -10,10 +10,13 @@ import (
 	"log/slog"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"strings"
 	"syscall"
 
+	"github.com/bendrucker/tailgate/internal/authserver"
 	"github.com/bendrucker/tailgate/internal/config"
+	"github.com/bendrucker/tailgate/internal/tlsingress"
 	"github.com/bendrucker/tailgate/internal/tsnetserver"
 )
 
@@ -101,23 +104,16 @@ func main() {
 	}
 	level.Set(cfg.LogLevel)
 
-	// The node is built here and handed to serve, which owns its lifecycle
-	// from the join through the shutdown that closes it.
-	node, err := tsnetserver.New(tsnetserver.Config{
-		Hostname:     cfg.Node.Hostname,
-		StateDir:     cfg.Node.StateDir,
-		Port:         cfg.Node.Port,
-		Tags:         cfg.Node.Tags,
-		Logger:       logger,
-		OpenLoginURL: *openLogin,
-	})
+	// The ingress is built here and handed to serve, which owns its
+	// lifecycle from bringing it up through the shutdown that closes it.
+	in, identify, err := newIngress(cfg, logger, *openLogin)
 	if err != nil {
-		logger.Error("configure tailnet node", "err", err)
+		logger.Error("configure ingress", "mode", cfg.Ingress.ModeName(), "err", err)
 		os.Exit(1)
 	}
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	err = serve(ctx, logger, node, node.Identify, cfg, options{OpenLoginURL: *openLogin, ConfigPath: *configPath, Level: level})
+	err = serve(ctx, logger, in, identify, cfg, options{OpenLoginURL: *openLogin, ConfigPath: *configPath, Level: level})
 	stop()
 	// A canceled context is the signal that asked tailgate to stop, so it
 	// reports the shutdown it completed rather than a failure.
@@ -126,6 +122,39 @@ func main() {
 		os.Exit(1)
 	}
 	logger.Info("tailgate stopped")
+}
+
+// newIngress builds the configured ingress, and the tailnet identity source
+// when there is a tailnet: TLS ingress has none, and its config requires the
+// passkey profile, which needs none.
+func newIngress(cfg *config.Config, logger *slog.Logger, openLogin bool) (ingress, authserver.Identify, error) {
+	if cfg.Ingress.ModeName() == config.IngressTLS {
+		host, port, _ := cfg.Ingress.Public()
+		srv, err := tlsingress.New(tlsingress.Config{
+			Listen:    cfg.Ingress.Listen,
+			Host:      host,
+			Port:      port,
+			CertFile:  cfg.Ingress.CertFile,
+			KeyFile:   cfg.Ingress.KeyFile,
+			CacheDir:  filepath.Join(cfg.Node.StateDir, "acme"),
+			ACMEEmail: cfg.Ingress.ACMEEmail,
+			Relays:    cfg.Ingress.Relays(),
+			Logger:    logger,
+		})
+		return srv, nil, err
+	}
+	node, err := tsnetserver.New(tsnetserver.Config{
+		Hostname:     cfg.Node.Hostname,
+		StateDir:     cfg.Node.StateDir,
+		Port:         cfg.Node.Port,
+		Tags:         cfg.Node.Tags,
+		Logger:       logger,
+		OpenLoginURL: openLogin,
+	})
+	if err != nil {
+		return nil, nil, err
+	}
+	return node, node.Identify, nil
 }
 
 // levelNames writes config.LevelTrace as TRACE, which slog would otherwise
