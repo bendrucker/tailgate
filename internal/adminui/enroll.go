@@ -15,7 +15,7 @@ import (
 // Enroller creates enrollment codes once the admin asking has signed with
 // their own passkey. *authserver.Server implements it.
 type Enroller interface {
-	BeginStepUp(auth.Identity) (authserver.StepUp, error)
+	BeginStepUp(admin auth.Identity) (authserver.StepUp, error)
 	FinishStepUp(step authserver.StepUp, origin, posted string) error
 	CreateEnrollment(email string, replace bool) (string, error)
 }
@@ -160,4 +160,3 @@ func writeJSON(w http.ResponseWriter, status int, body any) {
 	w.WriteHeader(status)
 	_, _ = w.Write(encoded)
 }
-
