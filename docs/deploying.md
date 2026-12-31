@@ -254,7 +254,7 @@ Set `TS_AUTHKEY` for the first start so the node joins unattended. Later starts 
   <key>ProgramArguments</key>
   <array>
     <string>/usr/local/bin/tailgate</string>
-    <string>-config</string>
+    <string>--config</string>
     <string>/etc/tailgate.hujson</string>
   </array>
   <key>UserName</key><string>_tailgate</string>
@@ -275,7 +275,7 @@ systemd:
 
 ```ini
 [Service]
-ExecStart=/usr/local/bin/tailgate -config /etc/tailgate.hujson
+ExecStart=/usr/local/bin/tailgate --config /etc/tailgate.hujson
 ExecReload=/bin/kill -HUP $MAINPID
 User=tailgate
 UMask=0077
@@ -317,7 +317,7 @@ Nothing serves until every startup step succeeds, so a failure is downtime, neve
 
 | Symptom | Cause | Fix |
 | --- | --- | --- |
-| Exits after 90 seconds | no auth key and no saved state | set `TS_AUTHKEY`, or run once with `-open-login` on a machine with a browser (waits five minutes) |
+| Exits after 90 seconds | no auth key and no saved state | set `TS_AUTHKEY`, or run once with `--open-login` on a machine with a browser (waits five minutes) |
 | Refuses to serve after joining | the joined name doesn't match `node.tailnet`, usually because the control server suffixed a taken hostname | delete the stale node in the admin console and [rejoin](#node-key-rotation) |
 | Favicon error | the optional `favicon` path can't be read or is empty | fix the path or file |
 | Config refused for an unknown key | an `oidc` section from a release that used tsidp | delete it (`tailgate grant` and the tsidp client and ACL grant it wrote are no longer used) |
@@ -344,10 +344,10 @@ There is no registration or client secret: a client identifies itself with a [Cl
 Approving needs JavaScript and a passkey (iCloud Keychain, a password manager, or a security key) for tailgate's hostname. Denying needs none. With `state_dir` set, enroll one with a link from the running tailgate, on its host as its user:
 
 ```sh
-tailgate enroll -config tailgate.hujson you@example.com
+tailgate enroll --config tailgate.hujson you@example.com
 ```
 
-Open the link within fifteen minutes from a tailnet device signed in as that login. It works once. Approvals from any device the passkey syncs to then use it. Run it again for a second passkey, such as a security key, or pass `-replace` to drop the person's existing passkeys for a lost device. Grants stay as they are.
+Open the link within fifteen minutes from a tailnet device signed in as that login. It works once. Approvals from any device the passkey syncs to then use it. Run it again for a second passkey, such as a security key, or pass `--replace` to drop the person's existing passkeys for a lost device. Grants stay as they are.
 
 Without `state_dir`, the first approval creates the passkey instead, and a restart forgets it.
 
@@ -419,7 +419,7 @@ Rotation is a rejoin, in this order:
 
 1. Delete the node in the tailnet admin console.
 2. Delete `state_dir`. This also deletes `tokens.json`, so every client goes back through consent.
-3. Start tailgate with a fresh `TS_AUTHKEY`, or once with `-open-login`.
+3. Start tailgate with a fresh `TS_AUTHKEY`, or once with `--open-login`.
 
 Deleting the node first frees the hostname. A held name comes back suffixed, such as `tailgate-1`, which moves every audience away from the URL clients were given. With `node.tailnet` set, tailgate refuses to serve in that case. It can't name the stale node, so check the admin console.
 
