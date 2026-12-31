@@ -119,7 +119,7 @@ func (s *Server) serveRename(w http.ResponseWriter, r *http.Request, identity au
 		s.renderError(w, http.StatusBadRequest, "Name not saved", fmt.Sprintf("A name is at most %d characters, with no control characters.", auth.MaxGrantNameLength))
 		return
 	case err != nil:
-		s.logger.Error("grant renamed, but the name was not saved", "sub", identity.Subject, "err", err)
+		s.logger.Error("grant renamed, but the name was not saved", "sub", identity.Subject, "err", logError(err))
 		s.renderFailure(w, http.StatusInternalServerError, "Renamed, but not saved", "tailgate shows the new name until it restarts, but could not save it.", err)
 		return
 	}

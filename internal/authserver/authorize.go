@@ -253,7 +253,7 @@ func (s *Server) serveDecision(w http.ResponseWriter, r *http.Request) {
 	}
 	name, err := auth.ParseGrantName(r.PostForm.Get("name"))
 	if err != nil {
-		s.logger.Warn("refusing an approval with an invalid name", "client_id", logValue(pending.clientID), "sub", identity.Subject, "err", err)
+		s.logger.Warn("refusing an approval with an invalid name", "client_id", logValue(pending.clientID), "sub", identity.Subject, "err", logError(err))
 		redirectError(w, r, pending.redirectURI, pending.state, "access_denied", "the consent form's name for the connection was not valid")
 		return
 	}
