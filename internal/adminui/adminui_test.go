@@ -2,6 +2,7 @@ package adminui
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"net"
 	"net/http"
@@ -10,6 +11,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -26,16 +28,40 @@ func newStatus() Status {
 		Started: started, Persistent: true,
 		Reload:    &Reload{At: started.Add(time.Hour), Err: "reload: admin changed, which takes a restart to apply"},
 		Upstreams: []Upstream{{Name: "sqlite", Transport: "http", Target: "/run/sqlite.sock /mcp", Check: Check{OK: true, Detail: "connected in 1ms"}}},
-		People:    []Person{{Subject: "42", Login: "you@example.com", Name: "You", Passkeys: 1, Grants: 2}},
 	}
+}
+
+const grantID = "grant-1"
+
+type fakeGrants struct {
+	revoked []string
+	err     error
+}
+
+func (f *fakeGrants) Grants(subject string) []auth.GrantInfo {
+	if subject != "42" || slices.Contains(f.revoked, grantID) {
+		return nil
+	}
+	return []auth.GrantInfo{{ID: grantID, ClientID: "https://claude.ai/oauth/mcp-oauth-client-metadata", Resource: "https://tailgate.example.ts.net/mcp/sqlite", Approved: started, Refreshed: started, Expires: started.Add(time.Hour)}}
+}
+
+func (f *fakeGrants) RevokeGrant(id string) error {
+	f.revoked = append(f.revoked, id)
+	return f.err
 }
 
 func newOptions(identity auth.Identity, err error) Options {
 	return Options{
-		Identify: func(context.Context, netip.AddrPort) (auth.Identity, error) { return identity, err },
-		Admits:   (&config.Admin{People: []string{"you@example.com"}}).Admits,
-		Status:   func(context.Context) Status { return newStatus() },
-		Logger:   slog.New(slog.DiscardHandler),
+		Users: func() []User {
+			return []User{{Subject: "42", Login: "you@example.com", Name: "You", Passkeys: 1, Grants: 1}}
+		},
+		Grants:     &fakeGrants{},
+		UpstreamOf: func(res string) string { return strings.TrimPrefix(res, "https://tailgate.example.ts.net/mcp/") },
+		FQDN:       "tailgate.example.ts.net",
+		Identify:   func(context.Context, netip.AddrPort) (auth.Identity, error) { return identity, err },
+		Admits:     (&config.Admin{People: []string{"you@example.com"}}).Admits,
+		Status:     func(context.Context) Status { return newStatus() },
+		Logger:     slog.New(slog.DiscardHandler),
 	}
 }
 
@@ -50,7 +76,9 @@ func TestAdmit(t *testing.T) {
 		want     int
 		body     string
 	}{
-		{name: "a listed login sees the page", remote: "100.64.0.1:1234", identity: you, path: "/", want: http.StatusOK, body: "/mcp/sqlite"},
+		{name: "a listed login sees the page", remote: "100.64.0.1:1234", identity: you, path: "/", want: http.StatusOK, body: `href="/users/42"`},
+		{name: "a listed login sees a user's grants", remote: "100.64.0.1:1234", identity: you, path: "/users/42", want: http.StatusOK, body: `value="grant-1"`},
+		{name: "an unknown user is not found", remote: "100.64.0.1:1234", identity: you, path: "/users/7", want: http.StatusNotFound},
 		{name: "a listed login gets the stylesheet", remote: "100.64.0.1:1234", identity: you, path: "/static/console.css", want: http.StatusOK, body: "mark.ok"},
 		{name: "an unlisted login is refused", remote: "100.64.0.1:1234", identity: auth.Identity{Subject: "7", Email: "other@example.com"}, path: "/", want: http.StatusForbidden, body: "not in admin.people"},
 		{name: "an unlisted login gets no stylesheet", remote: "100.64.0.1:1234", identity: auth.Identity{Subject: "7", Email: "other@example.com"}, path: "/static/console.css", want: http.StatusForbidden},
@@ -71,6 +99,51 @@ func TestAdmit(t *testing.T) {
 			}
 			if csp := rec.Header().Get("Content-Security-Policy"); tc.want == http.StatusOK && !strings.Contains(csp, "default-src 'none'") {
 				t.Errorf("Content-Security-Policy = %q", csp)
+			}
+		})
+	}
+}
+
+func TestRevoke(t *testing.T) {
+	you := auth.Identity{Subject: "42", Email: "you@example.com"}
+	origin := "https://tailgate.example.ts.net:8080"
+	for _, tc := range []struct {
+		name     string
+		origin   string
+		subject  string
+		grant    string
+		err      error
+		want     int
+		revoked  []string
+		location string
+	}{
+		{name: "a form from the console", origin: origin, subject: "42", grant: grantID, want: http.StatusSeeOther, revoked: []string{grantID}, location: "/users/42"},
+		{name: "a form from another site", origin: "https://evil.example", subject: "42", grant: grantID, want: http.StatusForbidden},
+		{name: "a form with no origin", subject: "42", grant: grantID, want: http.StatusForbidden},
+		{name: "another user's grant", origin: origin, subject: "7", grant: grantID, want: http.StatusNotFound},
+		{name: "an unknown grant", origin: origin, subject: "42", grant: "grant-2", want: http.StatusNotFound},
+		{name: "a revocation that is not saved", origin: origin, subject: "42", grant: grantID, err: errors.New("disk full"), want: http.StatusInternalServerError, revoked: []string{grantID}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			opts := newOptions(you, nil)
+			grants := &fakeGrants{err: tc.err}
+			opts.Grants = grants
+			req := httptest.NewRequest(http.MethodPost, origin+"/users/"+tc.subject+"/revoke", strings.NewReader(url.Values{"grant": {tc.grant}}.Encode()))
+			req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+			if tc.origin != "" {
+				req.Header.Set("Origin", tc.origin)
+			}
+			req.RemoteAddr = "100.64.0.1:1234"
+			rec := httptest.NewRecorder()
+			Handler(opts).ServeHTTP(rec, req)
+			if rec.Code != tc.want {
+				t.Fatalf("status = %d, want %d: %s", rec.Code, tc.want, rec.Body)
+			}
+			if !slices.Equal(grants.revoked, tc.revoked) {
+				t.Errorf("revoked %v, want %v", grants.revoked, tc.revoked)
+			}
+			if got := rec.Header().Get("Location"); got != tc.location {
+				t.Errorf("Location = %q, want %q", got, tc.location)
 			}
 		})
 	}
@@ -134,6 +207,7 @@ func TestAgo(t *testing.T) {
 		{name: "seconds", then: now.Add(-42 * time.Second), want: "42s"},
 		{name: "minutes", then: now.Add(-(5*time.Minute + 20*time.Second)), want: "5m"},
 		{name: "hours", then: now.Add(-(3*time.Hour + 10*time.Minute)), want: "3h 10m"},
+		{name: "whole hours", then: now.Add(-3 * time.Hour), want: "3h"},
 		{name: "days", then: started, want: "2026-12-30"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

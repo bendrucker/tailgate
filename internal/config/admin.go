@@ -6,8 +6,8 @@ import (
 	"strings"
 )
 
-// Admin configures the admin console, a status page served only to the
-// tailnet on a port of its own. Without an Admin, tailgate doesn't serve one.
+// Admin configures the admin console, a status page with grant revocation
+// served only to the tailnet on a port of its own. Without an Admin, tailgate doesn't serve one.
 type Admin struct {
 	// Port is the tailnet port the console listens on. Funnel never routes
 	// it. Any port but node.port works.

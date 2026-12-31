@@ -167,7 +167,7 @@ func serve(ctx context.Context, logger *slog.Logger, in ingress, identify authse
 		stopConsole, err := serveConsole(logger, in, cfg.Admin, consoleStatus{
 			fqdn: fqdn, started: time.Now(), persistent: len(stateFile) > 0,
 			routes: routes, tokens: tokens,
-		}, identify)
+		}, urls, identify)
 		if err != nil {
 			return err
 		}

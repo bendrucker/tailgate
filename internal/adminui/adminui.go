@@ -1,7 +1,7 @@
-// Package adminui serves the admin console: a read-only status page for
-// tailgate's operators, served only on a tailnet listener that Funnel never
-// routes. A request is refused unless WhoIs resolves its tailnet peer to a
-// login admin.people lists.
+// Package adminui serves the admin console, where tailgate's operators check
+// status and revoke grants, on a tailnet listener that Funnel never routes. A
+// request is refused unless WhoIs resolves its tailnet peer to a login
+// admin.people lists.
 package adminui
 
 import (
@@ -14,6 +14,8 @@ import (
 	"log/slog"
 	"net/http"
 	"net/netip"
+	"net/url"
+	"slices"
 	"time"
 
 	"github.com/bendrucker/tailgate/internal/auth"
@@ -25,7 +27,7 @@ var pageFiles embed.FS
 //go:embed static
 var staticFiles embed.FS
 
-// Status is what the console shows.
+// Status is what the status page shows.
 type Status struct {
 	Version string
 	FQDN    string
@@ -37,7 +39,6 @@ type Status struct {
 	// Reload is the most recent reload, or nil when none has run.
 	Reload    *Reload
 	Upstreams []Upstream
-	People    []Person
 }
 
 // Reload is a reload's outcome. Err is empty when it applied.
@@ -54,14 +55,20 @@ type Upstream struct {
 	Check     Check
 }
 
-// Person is someone consent knows: listed in consent.people, or holding a
-// passkey or a live grant.
-type Person struct {
+// User is someone consent knows: listed in consent.people, or holding a
+// passkey or an active grant.
+type User struct {
 	Subject  string
 	Login    string
 	Name     string
 	Passkeys int
 	Grants   int
+}
+
+// Grants lists and revokes a user's grants. *auth.Tokens implements it.
+type Grants interface {
+	Grants(subject string) []auth.GrantInfo
+	RevokeGrant(id string) error
 }
 
 // Options configures the console.
@@ -70,13 +77,21 @@ type Options struct {
 	Identify func(context.Context, netip.AddrPort) (auth.Identity, error)
 	// Admits reports whether a tailnet login may use the console.
 	Admits func(login string) bool
-	// Status reports the state the page shows.
+	// Status reports the state the status page shows.
 	Status func(context.Context) Status
+	// Users lists the users consent knows.
+	Users  func() []User
+	Grants Grants
+	// UpstreamOf names the upstream a grant's resource URL belongs to.
+	UpstreamOf func(resource string) string
+	// FQDN is the node's name, which every page shows.
+	FQDN   string
 	Logger *slog.Logger
 }
 
-var page = template.Must(template.New("").Funcs(template.FuncMap{
-	"ago": ago,
+var pages = template.Must(template.New("").Funcs(template.FuncMap{
+	"ago":  ago,
+	"host": clientHost,
 }).ParseFS(pageFiles, "console.html"))
 
 // Handler serves the console.
@@ -85,23 +100,110 @@ func Handler(opts Options) http.Handler {
 	if err != nil {
 		panic(err)
 	}
+	c := console{opts}
 	mux := http.NewServeMux()
 	mux.Handle("GET /static/", http.StripPrefix("/static/", http.FileServerFS(static)))
-	mux.HandleFunc("GET /{$}", func(w http.ResponseWriter, r *http.Request) {
-		viewer, _ := auth.IdentityFrom(r.Context())
-		w.Header().Set("Cache-Control", "no-store")
-		w.Header().Set("Content-Type", "text/html; charset=utf-8")
-		data := struct {
-			Status
-
-			Viewer auth.Identity
-			Now    time.Time
-		}{opts.Status(r.Context()), viewer, time.Now()}
-		if err := page.ExecuteTemplate(w, "console", data); err != nil {
-			opts.Logger.Error("admin console render", "err", err)
-		}
-	})
+	mux.HandleFunc("GET /{$}", c.serveStatus)
+	mux.HandleFunc("GET /users/{subject}", c.serveUser)
+	mux.HandleFunc("POST /users/{subject}/revoke", c.serveRevoke)
 	return admit(opts, secure(mux))
+}
+
+type console struct{ Options }
+
+// view is what every page renders with.
+type view struct {
+	Viewer auth.Identity
+	FQDN   string
+	Now    time.Time
+	Status Status
+	Users  []User
+	User   User
+	Grants []GrantRow
+}
+
+// GrantRow is one active grant on a user's page.
+type GrantRow struct {
+	auth.GrantInfo
+
+	Upstream string
+}
+
+func (c console) render(w http.ResponseWriter, r *http.Request, name string, v view) {
+	v.Viewer, _ = auth.IdentityFrom(r.Context())
+	v.FQDN = c.FQDN
+	v.Now = time.Now()
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	if err := pages.ExecuteTemplate(w, name, v); err != nil {
+		c.Logger.Error("admin console render", "page", name, "err", err)
+	}
+}
+
+func (c console) serveStatus(w http.ResponseWriter, r *http.Request) {
+	status := c.Status(r.Context())
+	c.render(w, r, "status", view{Status: status, Users: c.Users()})
+}
+
+func (c console) user(subject string) (User, bool) {
+	for _, u := range c.Users() {
+		if u.Subject == subject {
+			return u, true
+		}
+	}
+	return User{}, false
+}
+
+func (c console) serveUser(w http.ResponseWriter, r *http.Request) {
+	user, ok := c.user(r.PathValue("subject"))
+	if !ok {
+		http.NotFound(w, r)
+		return
+	}
+	var rows []GrantRow
+	for _, g := range c.Grants.Grants(user.Subject) {
+		rows = append(rows, GrantRow{GrantInfo: g, Upstream: c.UpstreamOf(g.Resource)})
+	}
+	c.render(w, r, "user", view{User: user, Grants: rows})
+}
+
+// serveRevoke revokes one of a user's grants. The form must come from the
+// console's own origin, which keeps another site from submitting it through an
+// admin's browser.
+func (c console) serveRevoke(w http.ResponseWriter, r *http.Request) {
+	if origins := r.Header.Values("Origin"); len(origins) != 1 || origins[0] != "https://"+r.Host {
+		http.Error(w, "the form did not come from this page", http.StatusForbidden)
+		return
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, 4096)
+	if err := r.ParseForm(); err != nil {
+		http.Error(w, "tailgate could not read the form", http.StatusBadRequest)
+		return
+	}
+	subject, id := r.PathValue("subject"), r.PostForm.Get("grant")
+	grants := c.Grants.Grants(subject)
+	i := slices.IndexFunc(grants, func(g auth.GrantInfo) bool { return g.ID == id })
+	if id == "" || i < 0 {
+		http.Error(w, "the grant has already expired or been revoked", http.StatusNotFound)
+		return
+	}
+	admin, _ := auth.IdentityFrom(r.Context())
+	attrs := []any{"admin", admin.Email, "sub", subject, "client_id", grants[i].ClientID, "resource", grants[i].Resource}
+	if err := c.Grants.RevokeGrant(id); err != nil {
+		c.Logger.Error("grant revoked by an admin, but the revocation was not saved", append(attrs, "err", err)...)
+		http.Error(w, "the grant no longer works, but tailgate could not save the revocation", http.StatusInternalServerError)
+		return
+	}
+	c.Logger.Info("grant revoked by an admin", attrs...)
+	http.Redirect(w, r, "/users/"+url.PathEscape(subject), http.StatusSeeOther)
+}
+
+func clientHost(clientID string) string {
+	parsed, err := url.Parse(clientID)
+	if err != nil || parsed.Host == "" {
+		return clientID
+	}
+	return parsed.Host
 }
 
 // admit refuses a request unless its tailnet peer resolves to a login the
@@ -154,7 +256,10 @@ func ago(now, then time.Time) string {
 	case d < time.Hour:
 		return fmt.Sprintf("%dm", int(d.Minutes()))
 	case d < 48*time.Hour:
-		return fmt.Sprintf("%dh %dm", int(d.Hours()), int(d.Minutes())%60)
+		if m := int(d.Minutes()) % 60; m != 0 {
+			return fmt.Sprintf("%dh %dm", int(d.Hours()), m)
+		}
+		return fmt.Sprintf("%dh", int(d.Hours()))
 	}
 	return then.Format(time.DateOnly)
 }

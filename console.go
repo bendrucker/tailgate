@@ -6,12 +6,14 @@ import (
 	"log/slog"
 	"net"
 	"runtime/debug"
+	"strings"
 	"time"
 
 	"github.com/bendrucker/tailgate/internal/adminui"
 	"github.com/bendrucker/tailgate/internal/auth"
 	"github.com/bendrucker/tailgate/internal/authserver"
 	"github.com/bendrucker/tailgate/internal/config"
+	"github.com/bendrucker/tailgate/internal/resource"
 )
 
 // tailnetListener is an ingress that can also listen on the tailnet alone,
@@ -22,7 +24,7 @@ type tailnetListener interface {
 
 // serveConsole serves the admin console on the tailnet until the returned stop
 // runs.
-func serveConsole(logger *slog.Logger, in ingress, admin *config.Admin, status consoleStatus, identify authserver.Identify) (func(), error) {
+func serveConsole(logger *slog.Logger, in ingress, admin *config.Admin, status consoleStatus, urls *resource.URLs, identify authserver.Identify) (func(), error) {
 	tailnet, ok := in.(tailnetListener)
 	if !ok {
 		return nil, adminui.ErrNoListener
@@ -35,7 +37,13 @@ func serveConsole(logger *slog.Logger, in ingress, admin *config.Admin, status c
 		Identify: identify,
 		Admits:   admin.Admits,
 		Status:   status.read,
-		Logger:   logger,
+		Users:    status.users,
+		Grants:   status.tokens,
+		UpstreamOf: func(res string) string {
+			return strings.TrimPrefix(res, urls.Origin()+"/mcp/")
+		},
+		FQDN:   status.fqdn,
+		Logger: logger,
 	}))
 	go func() { _ = server.Serve(ln) }()
 	logger.Info("admin console listening", "url", fmt.Sprintf("https://%s:%d", status.fqdn, admin.Port))
@@ -71,26 +79,29 @@ func (c consoleStatus) read(ctx context.Context) adminui.Status {
 		u := cfg.Upstreams[i]
 		status.Upstreams = append(status.Upstreams, adminui.Upstream{Name: u.Name, Transport: u.Transport, Target: adminui.Target(u), Check: check})
 	}
-	status.People = consolePeople(cfg.Consent, c.tokens.Holders())
 	return status
 }
 
-// consolePeople lists everyone consent.people names, then everyone else holding a
+func (c consoleStatus) users() []adminui.User {
+	return consoleUsers(c.routes.Config().Consent, c.tokens.Holders())
+}
+
+// consoleUsers lists everyone consent.people names, then everyone else holding a
 // passkey or a grant.
-func consolePeople(consent config.Consent, holders []auth.Holder) []adminui.Person {
+func consoleUsers(consent config.Consent, holders []auth.Holder) []adminui.User {
 	bySubject := make(map[string]auth.Holder, len(holders))
 	for _, h := range holders {
 		bySubject[h.Subject] = h
 	}
-	var listed []adminui.Person
+	var listed []adminui.User
 	for _, p := range consent.People {
 		h := bySubject[p.ID]
 		delete(bySubject, p.ID)
-		listed = append(listed, adminui.Person{Subject: p.ID, Login: p.Email, Name: p.Name, Passkeys: h.Passkeys, Grants: h.Grants})
+		listed = append(listed, adminui.User{Subject: p.ID, Login: p.Email, Name: p.Name, Passkeys: h.Passkeys, Grants: h.Grants})
 	}
 	for _, h := range holders {
 		if _, ok := bySubject[h.Subject]; ok {
-			listed = append(listed, adminui.Person{Subject: h.Subject, Login: h.Email, Name: h.Name, Passkeys: h.Passkeys, Grants: h.Grants})
+			listed = append(listed, adminui.User{Subject: h.Subject, Login: h.Email, Name: h.Name, Passkeys: h.Passkeys, Grants: h.Grants})
 		}
 	}
 	return listed

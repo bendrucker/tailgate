@@ -96,7 +96,7 @@ func TestServeConsole(t *testing.T) {
 				}
 				body, _ := io.ReadAll(resp.Body)
 				resp.Body.Close()
-				if resp.StatusCode != tc.status || !strings.Contains(string(body), "/mcp/"+testUpstream) {
+				if resp.StatusCode != tc.status || !strings.Contains(string(body), "<strong>"+testUpstream+"</strong>") {
 					t.Errorf("console answered %d:\n%s", resp.StatusCode, body)
 				}
 				cancel()
@@ -111,7 +111,7 @@ func TestServeConsole(t *testing.T) {
 	}
 }
 
-func TestConsolePeople(t *testing.T) {
+func TestConsoleUsers(t *testing.T) {
 	consent := config.Consent{Identity: config.IdentityPasskey, People: []config.Person{
 		{ID: "you", Email: "you@example.com", Name: "You"},
 		{ID: "new", Email: "new@example.com"},
@@ -120,12 +120,12 @@ func TestConsolePeople(t *testing.T) {
 		{Subject: "42", Email: "old@example.com", Grants: 1},
 		{Subject: "you", Email: "you@example.com", Name: "Stale", Passkeys: 1, Grants: 2},
 	}
-	want := []adminui.Person{
+	want := []adminui.User{
 		{Subject: "you", Login: "you@example.com", Name: "You", Passkeys: 1, Grants: 2},
 		{Subject: "new", Login: "new@example.com"},
 		{Subject: "42", Login: "old@example.com", Grants: 1},
 	}
-	if diff := cmp.Diff(want, consolePeople(consent, holders)); diff != "" {
-		t.Errorf("consolePeople (-want +got):\n%s", diff)
+	if diff := cmp.Diff(want, consoleUsers(consent, holders)); diff != "" {
+		t.Errorf("consoleUsers (-want +got):\n%s", diff)
 	}
 }
