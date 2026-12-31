@@ -201,7 +201,7 @@ tailgate speaks every MCP revision from [2024-11-05](https://modelcontextprotoco
 2. Seed resource URLs from the public host: `ingress.public_url`, or the joined FQDN.
 3. Build the token store and the authorization server, over the node's `Identify` under the tailnet profile, or over `consent.people` under the passkey profile.
 4. Assemble the router.
-5. With `state_dir` set, bind `admin.sock` there for `tailgate enroll` and `tailgate reload`.
+5. With `state_dir` set, bind `admin.sock` there for `tailgate enroll`, `tailgate reload`, and `tailgate status`.
 6. With `admin` set, serve the admin page (`internal/adminui`) on its tailnet-only listener.
 7. Serve on the ingress listener. With `tls`, the `Host` check wraps the router, and a connection from a listed relay is read for its PROXY protocol header before TLS.
 

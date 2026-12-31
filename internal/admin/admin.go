@@ -3,8 +3,8 @@
 //
 // The socket lives in node.state_dir, which tailgate requires to be readable
 // only by its owner, so reaching the socket at all is the authentication.
-// It carries two operations: creating a passkey enrollment code and reloading
-// the config file.
+// It carries creating a passkey enrollment code, reloading the config file,
+// and reporting status.
 package admin
 
 import (
@@ -32,6 +32,7 @@ const maxSocketPath = 103
 const (
 	enrollmentsPath = "/enrollments"
 	reloadPath      = "/reload"
+	statusPath      = "/status"
 )
 
 // SocketPath is the control socket inside stateDir.
@@ -82,8 +83,12 @@ type Reloader interface {
 	Reload() error
 }
 
+// StatusFunc reports the running process's state as a JSON-encodable value,
+// or an error while there is nothing to report yet.
+type StatusFunc func(context.Context) (any, error)
+
 // Server serves the control API.
-func Server(enroller Enroller, reloader Reloader, logger *slog.Logger) *http.Server {
+func Server(enroller Enroller, reloader Reloader, status StatusFunc, logger *slog.Logger) *http.Server {
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST "+enrollmentsPath, func(w http.ResponseWriter, r *http.Request) {
 		var req EnrollRequest
@@ -105,6 +110,20 @@ func Server(enroller Enroller, reloader Reloader, logger *slog.Logger) *http.Ser
 			return
 		}
 		writeJSON(w, http.StatusOK, answer{})
+	})
+	mux.HandleFunc("GET "+statusPath, func(w http.ResponseWriter, r *http.Request) {
+		report, err := status(r.Context())
+		if err != nil {
+			writeJSON(w, http.StatusServiceUnavailable, answer{Error: err.Error()})
+			return
+		}
+		encoded, err := json.Marshal(report)
+		if err != nil {
+			writeJSON(w, http.StatusInternalServerError, answer{Error: err.Error()})
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write(encoded)
 	})
 	return &http.Server{Handler: mux, ReadHeaderTimeout: 5 * time.Second}
 }
@@ -138,20 +157,56 @@ func Reload(ctx context.Context, path string) error {
 	return err
 }
 
-func post(ctx context.Context, path, endpoint string, body []byte) (answer, error) {
-	client := &http.Client{Transport: &http.Transport{
+// maxStatus bounds a status report, which lists every upstream.
+const maxStatus = 1 << 20
+
+// Status asks the tailgate serving on the socket at path for its status
+// report, as the JSON it sent.
+func Status(ctx context.Context, path string) (json.RawMessage, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://tailgate"+statusPath, nil)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := socketClient(path).Do(req)
+	if err != nil {
+		return nil, unreachable(path, err)
+	}
+	defer resp.Body.Close()
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, maxStatus))
+	if err != nil {
+		return nil, fmt.Errorf("read tailgate's answer: %w", err)
+	}
+	if resp.StatusCode != http.StatusOK {
+		var got answer
+		if err := json.Unmarshal(raw, &got); err != nil || got.Error == "" {
+			return nil, fmt.Errorf("tailgate answered %s", resp.Status)
+		}
+		return nil, errors.New(got.Error)
+	}
+	return raw, nil
+}
+
+func socketClient(path string) *http.Client {
+	return &http.Client{Transport: &http.Transport{
 		DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
 			return (&net.Dialer{}).DialContext(ctx, "unix", path)
 		},
 	}}
+}
+
+func unreachable(path string, err error) error {
+	return fmt.Errorf("reach tailgate at %s (is it running with this node.state_dir?): %w", path, err)
+}
+
+func post(ctx context.Context, path, endpoint string, body []byte) (answer, error) {
 	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://tailgate"+endpoint, bytes.NewReader(body))
 	if err != nil {
 		return answer{}, err
 	}
 	httpReq.Header.Set("Content-Type", "application/json")
-	resp, err := client.Do(httpReq)
+	resp, err := socketClient(path).Do(httpReq)
 	if err != nil {
-		return answer{}, fmt.Errorf("reach tailgate at %s (is it running with this node.state_dir?): %w", path, err)
+		return answer{}, unreachable(path, err)
 	}
 	defer resp.Body.Close()
 	var got answer

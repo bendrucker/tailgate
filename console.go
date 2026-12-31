@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"net"
 	"runtime/debug"
@@ -106,6 +107,23 @@ func (c consoleStatus) read(ctx context.Context) adminui.Status {
 		status.Upstreams = append(status.Upstreams, adminui.Upstream{Name: u.Name, Transport: u.Transport, Target: adminui.Target(u), Check: check})
 	}
 	return status
+}
+
+// statusReport is what `tailgate status` prints: the status page's state and
+// the users page's list.
+type statusReport struct {
+	adminui.Status
+
+	Users []adminui.User `json:"users"`
+}
+
+// report is the admin socket's status, which can be asked for before the
+// first router is in service.
+func (c consoleStatus) report(ctx context.Context) (any, error) {
+	if c.routes.Config() == nil {
+		return nil, errors.New("tailgate is still starting")
+	}
+	return statusReport{Status: c.read(ctx), Users: c.users(ctx)}, nil
 }
 
 func (c consoleStatus) users(ctx context.Context) []adminui.User {
