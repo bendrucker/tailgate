@@ -122,7 +122,7 @@ func serve(ctx context.Context, logger *slog.Logger, in ingress, identify authse
 	}
 
 	status := consoleStatus{
-		fqdn: strings.TrimSuffix(fqdn, "."), started: time.Now(), persistent: len(stateFile) > 0,
+		fqdn: strings.TrimSuffix(public.host, "."), started: time.Now(), persistent: len(stateFile) > 0,
 		routes: routes, tokens: tokens, tailnet: tailnetDirectory(in),
 	}
 	if cfg.Node.StateDir != "" {

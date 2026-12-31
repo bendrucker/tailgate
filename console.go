@@ -27,7 +27,7 @@ type tailnetListener interface {
 // serveConsole serves the admin console on the tailnet until the returned stop
 // runs.
 func serveConsole(logger *slog.Logger, in ingress, admin *config.Admin, status consoleStatus, urls *resource.URLs, authServer *authserver.Server, identify authserver.Identify) (func(), error) {
-	tailnet, ok := in.(tailnetListener)
+	tailnet, ok := in.Tailnet().(tailnetListener)
 	if !ok {
 		return nil, adminui.ErrNoListener
 	}
@@ -78,7 +78,7 @@ type consoleStatus struct {
 
 // tailnetDirectory is in's list of tailnet people, when it has one.
 func tailnetDirectory(in ingress) func(context.Context) ([]auth.Identity, error) {
-	if d, ok := in.(interface {
+	if d, ok := in.Tailnet().(interface {
 		Users(ctx context.Context) ([]auth.Identity, error)
 	}); ok {
 		return d.Users

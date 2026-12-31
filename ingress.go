@@ -25,6 +25,9 @@ type ingress interface {
 	Offline() (origin, error)
 	// Wrap adds the checks this ingress needs ahead of routing.
 	Wrap(next http.Handler) http.Handler
+	// Tailnet is the tailnet node behind the ingress, or nil when it joins
+	// none.
+	Tailnet() any
 	Listen() (net.Listener, error)
 	Addresses(c net.Conn) (client netip.Addr, peer netip.AddrPort, hasPeer bool)
 	closer
@@ -94,6 +97,8 @@ func (f funnel) origin(joined string) (origin, error) {
 
 func (funnel) Wrap(h http.Handler) http.Handler { return h }
 
+func (f funnel) Tailnet() any { return f.endpoint }
+
 // tlsIngress terminates TLS on its own listener at the configured public URL.
 type tlsIngress struct {
 	endpoint
@@ -110,6 +115,8 @@ func (t tlsIngress) Up(ctx context.Context) (origin, error) {
 }
 
 func (t tlsIngress) Offline() (origin, error) { return origin{host: t.host, port: t.port}, nil }
+
+func (tlsIngress) Tailnet() any { return nil }
 
 // Wrap answers 421 to a request whose Host is not the public origin, since
 // nothing in front of the listener has checked it.
