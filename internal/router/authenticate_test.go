@@ -3,9 +3,12 @@ package router
 import (
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net/http"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/google/go-cmp/cmp"
 
@@ -122,6 +125,92 @@ func TestInvalidTokenIsAudited(t *testing.T) {
 	}}
 	if diff := cmp.Diff(want, h.audit.decisions()); diff != "" {
 		t.Errorf("audit mismatch (-want +got):\n%s", diff)
+	}
+}
+
+// Every way a token can fail reaches the log as its own reason and the caller
+// as the same answer, which would otherwise say whether a token was ever real.
+func TestRefusedTokensDifferOnlyInTheLog(t *testing.T) {
+	type answer struct {
+		Status int
+		Header http.Header
+		Body   string
+	}
+	var first *answer
+	for _, tc := range []struct {
+		name     string
+		upstream string
+		// spoil makes the issued token fail and returns what to present.
+		spoil  func(clock *sharedClock, tokens *auth.Tokens, issued auth.Issued) string
+		reason string
+	}{
+		{
+			name:     "never issued",
+			upstream: httpUpstream,
+			spoil:    func(*sharedClock, *auth.Tokens, auth.Issued) string { return "forged" },
+			reason:   ReasonUnknownToken,
+		},
+		{
+			name:     "malformed",
+			upstream: httpUpstream,
+			spoil:    func(*sharedClock, *auth.Tokens, auth.Issued) string { return "for,ged" },
+			reason:   ReasonMalformedToken,
+		},
+		{
+			name:     "expired",
+			upstream: httpUpstream,
+			spoil: func(clock *sharedClock, _ *auth.Tokens, issued auth.Issued) string {
+				clock.Advance(auth.DefaultAccessTokenTTL)
+				return issued.AccessToken
+			},
+			reason: ReasonTokenExpired,
+		},
+		{
+			name:     "revoked",
+			upstream: httpUpstream,
+			spoil: func(_ *sharedClock, tokens *auth.Tokens, issued auth.Issued) string {
+				_ = tokens.RevokeGrant(issued.GrantID())
+				return issued.AccessToken
+			},
+			reason: ReasonGrantRevoked,
+		},
+		{
+			name:     "issued for another upstream",
+			upstream: stdioUpstream,
+			spoil:    func(_ *sharedClock, _ *auth.Tokens, issued auth.Issued) string { return issued.AccessToken },
+			reason:   ReasonWrongUpstream,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			clock := &sharedClock{now: time.Unix(1_800_000_000, 0)}
+			tokens := auth.NewTokens(auth.WithClock(clock.Now))
+			h := newHarness(t, func(o *Options) { o.Verifier = tokens })
+			issued := h.issue(t, tokens)
+
+			resp := h.serve(post("/mcp/"+tc.upstream, tc.spoil(clock, tokens, issued)))
+			body, err := io.ReadAll(resp.Body)
+			if err != nil {
+				t.Fatal(err)
+			}
+			// The challenge names the upstream the caller itself asked for.
+			challenge := strings.ReplaceAll(resp.Header.Get("WWW-Authenticate"), tc.upstream, "")
+			resp.Header.Set("WWW-Authenticate", challenge)
+			got := &answer{Status: resp.StatusCode, Header: resp.Header, Body: string(body)}
+			if first == nil {
+				first = got
+			}
+			if got.Status != http.StatusUnauthorized {
+				t.Errorf("status = %d, want 401", got.Status)
+			}
+			if diff := cmp.Diff(first, got); diff != "" {
+				t.Errorf("the answer tells this refusal from the first (-first +got):\n%s", diff)
+			}
+
+			want := []auditRecord{{Level: "WARN", Outcome: audit.OutcomeDeny, Upstream: tc.upstream, Reason: tc.reason}}
+			if diff := cmp.Diff(want, h.audit.decisions()); diff != "" {
+				t.Errorf("audit mismatch (-want +got):\n%s", diff)
+			}
+		})
 	}
 }
 

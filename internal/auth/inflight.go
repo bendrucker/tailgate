@@ -9,12 +9,14 @@ import (
 
 // ErrGrantRevoked is the cause a held request's context ends with when the
 // grant its token was issued under is revoked. A handler that sees its context
-// done can tell that apart from the caller hanging up.
+// done can tell that apart from the caller hanging up. Verify and Hold refuse
+// the grant's tokens with it afterwards, joined to ErrInvalidToken.
 var ErrGrantRevoked = errors.New("auth: grant revoked")
 
 // ErrTokenExpired is the cause a held request's context ends with when the
 // access token that admitted it expires. A client recovers by refreshing and
-// sending the request again, which revocation does not allow.
+// sending the request again, which revocation does not allow. Verify and Hold
+// refuse the token with it afterwards, joined to ErrInvalidToken.
 var ErrTokenExpired = errors.New("auth: access token expired")
 
 // inflight is the set of requests each grant has admitted and not yet

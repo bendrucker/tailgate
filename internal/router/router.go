@@ -102,11 +102,17 @@ const (
 )
 
 // Reasons recorded on the audit log for refusals the router makes itself,
-// ahead of or alongside the policy decision.
+// ahead of or alongside the policy decision. The caller never sees one: every
+// refused token gets the same answer, so nobody can probe which tokens exist.
 const (
 	ReasonNoToken                = "no bearer token presented"
 	ReasonMalformedAuthorization = "malformed Authorization header"
 	ReasonInvalidToken           = "token rejected by the issuer"
+	ReasonMalformedToken         = "malformed token"
+	ReasonUnknownToken           = "unknown token"
+	ReasonTokenExpired           = "token expired"
+	ReasonGrantRevoked           = "grant revoked"
+	ReasonWrongUpstream          = "token issued for another upstream"
 	ReasonVerifierUnavailable    = "token verification unavailable"
 	ReasonOriginNotAllowed       = "origin not allowed"
 	ReasonSessionBound           = "session bound to a different identity"
