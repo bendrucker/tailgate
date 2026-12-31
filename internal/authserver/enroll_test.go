@@ -31,9 +31,7 @@ type enrollAnswer struct {
 // codeFixture is a fixture where passkeys are enrolled only with codes.
 func codeFixture(t *testing.T) *fixture {
 	t.Helper()
-	f := newFixture(t)
-	f.server.firstUse = false
-	return f
+	return newFixture(t, func(o *Options) { o.FirstUseEnrollment = false })
 }
 
 func (f *fixture) createEnrollment(t *testing.T, email string, replace bool) string {

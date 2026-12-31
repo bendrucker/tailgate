@@ -2,12 +2,9 @@ package authserver
 
 import (
 	"encoding/json"
-	"errors"
 	"html/template"
 	"net/http"
 	"time"
-
-	"github.com/bendrucker/tailgate/internal/auth"
 )
 
 // Under the passkey profile the connection identifies nobody. A person signs
@@ -32,9 +29,6 @@ const (
 	maxSessionsPerSubject = 8
 )
 
-// errSignIn is a request under the passkey profile with no live session.
-var errSignIn = errors.New("sign in with your passkey first")
-
 // session is a signed-in person, stored under the cookie's value.
 type session struct {
 	subject string
@@ -46,37 +40,10 @@ type signInPage struct {
 	Script   template.JS
 }
 
-// sessionIdentity resolves the session cookie on r to the person who signed
-// in.
-func (s *Server) sessionIdentity(r *http.Request) (auth.Identity, error) {
-	cookie, err := r.Cookie(sessionCookie)
-	if err != nil {
-		return auth.Identity{}, errSignIn
-	}
-	current, ok := s.sessions.peek(cookie.Value)
-	if !ok {
-		return auth.Identity{}, errSignIn
-	}
-	person, ok := s.personBySubject(current.subject)
-	if !ok {
-		return auth.Identity{}, errSignIn
-	}
-	return person, nil
-}
-
-func (s *Server) personBySubject(subject string) (auth.Identity, bool) {
-	for _, p := range s.people {
-		if p.Subject == subject {
-			return p, true
-		}
-	}
-	return auth.Identity{}, false
-}
-
 // renderSignIn answers a request that needs a session with the sign-in page,
 // which reloads the same URL once the person has signed in.
 func (s *Server) renderSignIn(w http.ResponseWriter) {
-	cer, options := s.passkeys.signIn(s.people)
+	cer, options := s.passkeys.signIn(s.profile.people())
 	request, ok := s.signIns.put(cer)
 	if !ok {
 		s.renderError(w, http.StatusServiceUnavailable, "Too many sign-ins", "Too many sign-ins are waiting on a passkey. Try again in a few minutes.")
@@ -99,7 +66,7 @@ func (s *Server) serveSignIn(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
-	if len(s.people) == 0 {
+	if len(s.profile.people()) == 0 {
 		http.NotFound(w, r)
 		return
 	}

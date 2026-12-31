@@ -30,7 +30,7 @@ func (s *Server) servePasskeyFailure(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
-	identity, err := s.requester(r)
+	identity, err := s.profile.identify(r)
 	if err != nil || identity.Subject != pending.subject {
 		http.Error(w, "forbidden", http.StatusForbidden)
 		return

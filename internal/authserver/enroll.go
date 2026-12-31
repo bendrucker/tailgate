@@ -3,7 +3,6 @@ package authserver
 import (
 	"encoding/json"
 	"errors"
-	"fmt"
 	"net/http"
 	"strings"
 	"time"
@@ -47,8 +46,8 @@ func (s *Server) CreateEnrollment(email string, replace bool) (string, error) {
 	if email == "" {
 		return "", errors.New("authserver: an enrollment needs the person's login")
 	}
-	if _, ok := s.personByEmail(email); s.passkeyProfile() && !ok {
-		return "", fmt.Errorf("authserver: %s is not in consent.people", email)
+	if err := s.profile.enrollable(email); err != nil {
+		return "", err
 	}
 	code, ok := s.enrollments.put(enrollment{email: email, replace: replace})
 	if !ok {
@@ -64,19 +63,9 @@ func (s *Server) CreateEnrollment(email string, replace bool) (string, error) {
 func (s *Server) serveEnroll(w http.ResponseWriter, r *http.Request) {
 	switch r.Method {
 	case http.MethodGet:
-		// Under the passkey profile the person is the one the code was
-		// created for, and the code is in the fragment only the page reads.
-		if s.passkeyProfile() {
-			s.renderEnroll(w, enrollPage{})
-			return
-		}
-		identity, err := s.requester(r)
-		if errors.Is(err, errNoPeer) {
-			s.renderNotOnTailnet(w)
-			return
-		}
+		identity, err := s.profile.viewer(r)
 		if err != nil {
-			s.renderFailure(w, http.StatusForbidden, "Not identified", "tailgate could not tell who is asking.", err)
+			s.refuse(w, err)
 			return
 		}
 		s.renderEnroll(w, enrollPage{Person: identity.Email, PersonName: displayName(identity)})
@@ -86,7 +75,7 @@ func (s *Server) serveEnroll(w http.ResponseWriter, r *http.Request) {
 			enrollError(w, http.StatusBadRequest, "tailgate could not read the form.")
 			return
 		}
-		identity, err := s.enrollee(r)
+		identity, err := s.profile.enrollee(r, r.PostForm.Get("code"))
 		if err != nil {
 			enrollError(w, http.StatusForbidden, err.Error())
 			return
@@ -102,28 +91,6 @@ func (s *Server) serveEnroll(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// enrollee is the person an enrollment is for. Under the tailnet profile that
-// is the tailnet peer, whom the code must name. Under the passkey profile it is
-// whoever the code names, since the code is the only proof there is.
-func (s *Server) enrollee(r *http.Request) (auth.Identity, error) {
-	if !s.passkeyProfile() {
-		identity, err := s.requester(r)
-		if errors.Is(err, errNoPeer) {
-			return auth.Identity{}, refusalError("Open this page from a device on the tailnet.")
-		}
-		return identity, err
-	}
-	e, ok := s.enrollments.peek(r.PostForm.Get("code"))
-	if !ok {
-		return auth.Identity{}, errEnrollmentSpent
-	}
-	person, ok := s.personByEmail(e.email)
-	if !ok {
-		return auth.Identity{}, errEnrollmentSpent
-	}
-	return person, nil
-}
-
 // errEnrollmentSpent is an enrollment code that is unknown, expired, or used.
 const errEnrollmentSpent = refusalError("This enrollment link has expired or was already used. Ask for a new one.")
 
@@ -131,15 +98,6 @@ const errEnrollmentSpent = refusalError("This enrollment link has expired or was
 type refusalError string
 
 func (e refusalError) Error() string { return string(e) }
-
-func (s *Server) personByEmail(email string) (auth.Identity, bool) {
-	for _, p := range s.people {
-		if strings.EqualFold(p.Email, email) {
-			return p, true
-		}
-	}
-	return auth.Identity{}, false
-}
 
 // beginEnrollment checks the code before any passkey exists, so a mistyped or
 // expired one never leaves a passkey on the person's device that tailgate

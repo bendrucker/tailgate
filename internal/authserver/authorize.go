@@ -2,9 +2,7 @@ package authserver
 
 import (
 	"encoding/json"
-	"errors"
 	"net/http"
-	"net/netip"
 	"net/url"
 	"slices"
 
@@ -65,7 +63,7 @@ func (s *Server) serveAuthorize(w http.ResponseWriter, r *http.Request) {
 // RFC 9700 section 4.11. Those are pages too, with a link that carries the
 // error to the client if the person follows it.
 func (s *Server) serveConsent(w http.ResponseWriter, r *http.Request) {
-	if !s.passkeyProfile() && !auth.PeerAddrFrom(r.Context()).IsValid() {
+	if !s.profile.admits(r) {
 		s.renderNotOnTailnet(w)
 		return
 	}
@@ -89,13 +87,9 @@ func (s *Server) serveConsent(w http.ResponseWriter, r *http.Request) {
 		s.renderError(w, http.StatusBadRequest, "Unknown client", "The client_id is not a client metadata document URL, so tailgate cannot tell which application is asking.")
 		return
 	}
-	identity, err := s.requester(r)
-	if errors.Is(err, errSignIn) {
-		s.renderSignIn(w)
-		return
-	}
+	identity, err := s.profile.identify(r)
 	if err != nil {
-		s.renderFailure(w, http.StatusForbidden, "Not identified", "tailgate could not tell who is asking.", err)
+		s.refuse(w, err)
 		return
 	}
 	if !s.firstUse && len(s.tokens.Passkeys(identity.Subject)) == 0 {
@@ -215,8 +209,7 @@ func navigation(h http.Header) bool {
 // either mints a code or reports the refusal. The person is identified again,
 // since the form arrived on a connection of its own.
 func (s *Server) serveDecision(w http.ResponseWriter, r *http.Request) {
-	peer := auth.PeerAddrFrom(r.Context())
-	if !s.passkeyProfile() && !peer.IsValid() {
+	if !s.profile.admits(r) {
 		s.renderNotOnTailnet(w)
 		return
 	}
@@ -232,7 +225,7 @@ func (s *Server) serveDecision(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	identity, err := s.requester(r)
+	identity, err := s.profile.identify(r)
 	if err != nil {
 		redirectError(w, r, pending.redirectURI, pending.state, "access_denied", err.Error())
 		return
@@ -268,7 +261,7 @@ func (s *Server) serveDecision(w http.ResponseWriter, r *http.Request) {
 		// A warning every time, since nothing here can tell a person's first
 		// enrollment from one that follows a lost record, and the second is
 		// when someone else may have got there before them.
-		s.logger.Warn("passkey enrolled for a person with none on record", "sub", identity.Subject, "email", identity.Email, "peer", peer, "client_id", logValue(pending.clientID))
+		s.logger.Warn("passkey enrolled for a person with none on record", "sub", identity.Subject, "email", identity.Email, "peer", auth.PeerAddrFrom(r.Context()), "client_id", logValue(pending.clientID))
 	}
 
 	code, ok := s.codes.put(authorizationCode{
@@ -339,47 +332,6 @@ func (p pendingAuthorization) replacement(choice string) (string, bool) {
 // keepGrants is the consent form's value for adding a grant beside the
 // person's earlier ones.
 const keepGrants = "new"
-
-// errNoPeer is a request under the tailnet profile from no tailnet peer, such
-// as one over Funnel.
-var errNoPeer = errors.New("open this page from a device on the tailnet")
-
-// passkeyProfile reports whether a passkey sign-in identifies people in place
-// of the tailnet.
-func (s *Server) passkeyProfile() bool {
-	return len(s.people) > 0
-}
-
-// requester resolves the person asking: by their session under the passkey
-// profile, or by the tailnet peer the connection came from. A request that
-// needs to sign in first gets errSignIn, and one from no tailnet peer
-// errNoPeer.
-func (s *Server) requester(r *http.Request) (auth.Identity, error) {
-	if s.passkeyProfile() {
-		return s.sessionIdentity(r)
-	}
-	peer := auth.PeerAddrFrom(r.Context())
-	if !peer.IsValid() {
-		return auth.Identity{}, errNoPeer
-	}
-	return s.identifyPeer(r, peer)
-}
-
-// identifyPeer resolves the connection's tailnet peer to a person. The error
-// is safe to show the client: it names the category of refusal and nothing
-// about the tailnet.
-func (s *Server) identifyPeer(r *http.Request, peer netip.AddrPort) (auth.Identity, error) {
-	identity, err := s.identify(r.Context(), peer)
-	if refusal, ok := errors.AsType[*auth.UnidentifiedError](err); ok {
-		s.logger.Warn("refusing the authorizing peer", "peer", peer, "err", logError(err))
-		return auth.Identity{}, refusal
-	}
-	if err != nil {
-		s.logger.Warn("could not identify the authorizing person", "peer", peer, "err", logError(err))
-		return auth.Identity{}, errors.New("the person authorizing could not be identified on the tailnet")
-	}
-	return identity, nil
-}
 
 func displayName(id auth.Identity) string {
 	name, _ := id.Claims["name"].(string)
