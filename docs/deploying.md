@@ -76,7 +76,7 @@ xattr -d com.apple.quarantine tailgate-darwin-arm64
 
 ### Release Signing Setup
 
-The signing key lives only in the `release` environment's secrets. Setup is one-time and attended.
+The signing key lives in AWS Secrets Manager as `signing/developer-id`, shared by every repository that signs macOS releases. The `release` environment reads it through GitHub OIDC and holds no copy. Setup is one-time and attended.
 
 1. Create the environment and restrict it to `v*` tags:
 
@@ -88,27 +88,20 @@ The signing key lives only in the `release` environment's secrets. Setup is one-
      -f name='v*' -f type=tag
    ```
 
-   The restriction is on the ref's name alone. Any workflow run on a `v*` tag passes it, and the workflow that runs is the copy in the tagged commit, so whoever can push a `v*` tag can read the secrets. The [repository settings](#release-repository-settings) decide who that is.
+   The restriction is on the ref's name alone. Any workflow run on a `v*` tag passes it, and the workflow that runs is the copy in the tagged commit, so whoever can push a `v*` tag can read the key. The [repository settings](#release-repository-settings) decide who that is.
 
-2. Create a Developer ID Application certificate in the Apple Developer account, from Xcode or the Certificates page, and export it from Keychain Access with its private key as a `.p12` protected by a generated password. Upload it without printing any secret:
+2. In [bendrucker/infrastructure](https://github.com/bendrucker/infrastructure), add `tailgate` to `signing_repositories` in `bootstrap/signing.tf` and apply. That lets the environment assume the role that reads the key, and sets its `AWS_ROLE_ARN` variable. The Signing Certificate section of `bootstrap/README.md` covers loading and renewing the certificate.
+
+   Then name the certificate the workflow must find:
 
    ```sh
-   umask 077
-   p12=~/Downloads/developer-id.p12
-   password=~/Downloads/developer-id.password
-   base64 -i "$p12" | gh secret set SIGNING_P12_BASE64 --env release --repo bendrucker/tailgate
-   gh secret set SIGNING_P12_PASSWORD --env release --repo bendrucker/tailgate < "$password"
-   /usr/bin/openssl pkcs12 -in "$p12" -passin "file:$password" -nokeys -clcerts \
-     | /usr/bin/openssl x509 -noout -fingerprint -sha1 \
-     | cut -d= -f2 | tr -d : | tr 'A-F' 'a-f' \
-     | gh variable set SIGNING_CERT_SHA1 --env release --repo bendrucker/tailgate
+   gh variable set SIGNING_CERT_SHA1 --env release --repo bendrucker/tailgate --body <SHA-1>
    gh variable set SIGNING_TEAM_ID --env release --repo bendrucker/tailgate --body <TEAM_ID>
-   rm -f "$p12" "$password"
    ```
 
 3. Run the release workflow on a tag. It refuses a p12 that doesn't hold the public `SIGNING_CERT_SHA1`, then checks that the signed binary's designated requirement and `TeamIdentifier` name `SIGNING_TEAM_ID`.
 
-Renewing the certificate under the same team leaves the requirement and the partition unchanged. A keychain item created by a build from another team, or with none, stays unreadable to releases: delete it, after which every client consents again.
+Renewing the certificate under the same team leaves the requirement and the partition unchanged, and needs a new `SIGNING_CERT_SHA1`. A keychain item created by a build from another team, or with none, stays unreadable to releases: delete it, after which every client consents again.
 
 ### Release Repository Settings
 
@@ -127,9 +120,9 @@ Whoever holds the key can sign a binary that satisfies the designated requiremen
 
 The maintainer:
 
-1. Deletes `SIGNING_P12_BASE64` and `SIGNING_P12_PASSWORD` from the `release` environment.
-2. Finds how the key left: the environment's deployment history lists every run that could read it.
-3. Revokes the certificate with Apple, creates a new one as in [Release Signing Setup](#release-signing-setup), and publishes a release signed with it.
+1. Deletes the `signing` policy from the `macos-signing` role, which stops every repository from reading the key.
+2. Finds how the key left: CloudTrail lists every read of the secret and the repository that made it.
+3. Revokes the certificate with Apple, loads a new one and applies `bootstrap` as in [Release Signing Setup](#release-signing-setup), and publishes a release signed with it.
 4. Publishes a security advisory naming both SHA-1 fingerprints and the last release known to be genuine.
 
 An operator stops trusting the old certificate:
