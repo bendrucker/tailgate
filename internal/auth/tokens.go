@@ -96,6 +96,7 @@ type Grant struct {
 // issued in its place.
 type Refreshed struct {
 	Issued
+
 	Grant Grant
 	// Untracked means the record of consumed refresh tokens had no room for
 	// this one, because the record or the grant's share of it was full, so a
