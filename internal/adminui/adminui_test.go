@@ -52,7 +52,7 @@ func (f *fakeGrants) RevokeGrant(id string) error {
 
 func newOptions(identity auth.Identity, err error) Options {
 	return Options{
-		Users: func() []User {
+		Users: func(context.Context) []User {
 			return []User{{Subject: "42", Login: "you@example.com", Name: "You", Passkeys: 1, Grants: 1}}
 		},
 		Grants:     &fakeGrants{},
@@ -214,6 +214,24 @@ func TestAgo(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			if got := ago(now, tc.then); got != tc.want {
 				t.Errorf("ago = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestWhen(t *testing.T) {
+	now := started.Add(72 * time.Hour)
+	for _, tc := range []struct {
+		name string
+		then time.Time
+		want string
+	}{
+		{name: "within two days", then: now.Add(-3 * time.Hour), want: "3h ago"},
+		{name: "past two days", then: started, want: "on 2026-12-30"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := when(now, tc.then); got != tc.want {
+				t.Errorf("when = %q, want %q", got, tc.want)
 			}
 		})
 	}

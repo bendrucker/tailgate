@@ -163,11 +163,12 @@ func serve(ctx context.Context, logger *slog.Logger, in ingress, identify authse
 	defer signal.Stop(hup)
 	go reloadOnSignal(ctx, hup, routes)
 
+	status := consoleStatus{
+		fqdn: strings.TrimSuffix(fqdn, "."), started: time.Now(), persistent: len(stateFile) > 0,
+		routes: routes, tokens: tokens, tailnet: tailnetDirectory(in),
+	}
 	if cfg.Admin != nil {
-		stopConsole, err := serveConsole(logger, in, cfg.Admin, consoleStatus{
-			fqdn: strings.TrimSuffix(fqdn, "."), started: time.Now(), persistent: len(stateFile) > 0,
-			routes: routes, tokens: tokens,
-		}, urls, authServer, identify)
+		stopConsole, err := serveConsole(logger, in, cfg.Admin, status, urls, authServer, identify)
 		if err != nil {
 			return err
 		}

@@ -34,7 +34,7 @@
 <tr><th scope="row">Up for</th><td>{{ago $.Now .Started}} <small>since {{.Started.Format "2006-01-02 15:04 MST"}}</small></td></tr>
 <tr><th scope="row">Consent</th><td><code>{{.Consent}}</code></td></tr>
 <tr><th scope="row">Token state</th><td>{{if .Persistent}}<mark class="ok">On disk</mark> Tokens and passkeys persist across restarts.{{else}}<mark class="bad">In memory</mark> A restart sends every client back through consent.{{end}}</td></tr>
-<tr><th scope="row">Last reload</th><td>{{with .Reload}}{{if .Err}}<mark class="bad">Refused</mark> {{ago $.Now .At}} ago <small>{{.Err}}</small>{{else}}<mark class="ok">Applied</mark> {{ago $.Now .At}} ago{{end}}{{else}}None since start{{end}}</td></tr>
+<tr><th scope="row">Last reload</th><td>{{with .Reload}}{{if .Err}}<mark class="bad">Refused</mark> {{when $.Now .At}} <small>{{.Err}}</small>{{else}}<mark class="ok">Applied</mark> {{when $.Now .At}}{{end}}{{else}}None since start{{end}}</td></tr>
 <tr><th scope="row">Version</th><td><code>{{.Version}}</code></td></tr>
 </tbody>
 </table>
@@ -49,7 +49,7 @@
 </table>{{else}}<p>No upstreams are configured.</p>{{end}}
 </section>{{end}}
 <section>
-<hgroup><h2>Users</h2>{{if .Enroll}}<p><a href="/enroll">Create an enrollment link</a></p>{{end}}</hgroup>
+<h2>Users</h2>
 {{if .Users}}<table>
 <thead><tr><th scope="col">Login</th><th scope="col">Name</th><th scope="col">Passkeys</th><th scope="col">Active grants</th></tr></thead>
 <tbody>
@@ -67,43 +67,28 @@
 <tbody>
 <tr><th scope="row">Login</th><td>{{template "login" .}}</td></tr>
 <tr><th scope="row">Subject</th><td><code>{{.Subject}}</code></td></tr>
-<tr><th scope="row">Passkeys</th><td>{{if .Passkeys}}{{.Passkeys}}{{else}}<mark class="bad">None</mark>{{end}}{{if and $.Enroll .Login}} <a href="/enroll?login={{.Login}}">Create an enrollment link</a>{{end}}</td></tr>
+<tr><th scope="row">Passkeys</th><td>{{if .Passkeys}}{{.Passkeys}}{{else}}<mark class="bad">None</mark>{{end}}</td></tr>
 </tbody>
 </table>
 </section>
+{{if and $.Register .Login}}<section>
+<h2>Register a passkey</h2>
+<p>Creates a passkey for {{if .Name}}{{.Name}}{{else}}{{.Login}}{{end}} on the authenticator at hand, such as their phone over a QR code or a security key. You confirm with your own tailgate passkey first.</p>
+<form id="register" data-subject="{{.Subject}}">
+<label><input type="checkbox" name="replace"> Replace the passkeys on record, for a lost device</label>
+<button type="submit">Register a passkey</button>
+</form>
+<p id="register-status" role="status"></p>
+</section>
+<script src="/static/register.js"></script>{{end}}
 <section>
 <h2>Active grants</h2>
 {{if $.Grants}}<table>
 <thead><tr><th scope="col">Client</th><th scope="col">Upstream</th><th scope="col">Approved</th><th scope="col">Expires</th><th scope="col"><span class="sr">Revoke</span></th></tr></thead>
 <tbody>
-{{range $.Grants}}<tr><td><strong>{{host .ClientID}}</strong><small class="mono client">{{.ClientID}}</small></td><td>{{.Upstream}}</td><td>{{ago $.Now .Approved}} ago<small>refreshed {{ago $.Now .Refreshed}} ago</small></td><td>{{.Expires.Format "Jan 2"}}</td><td><form method="post" action="/users/{{$.User.Subject}}/revoke"><input type="hidden" name="grant" value="{{.ID}}"><button type="submit" class="revoke">Revoke</button></form></td></tr>
+{{range $.Grants}}<tr><td><strong>{{host .ClientID}}</strong><small class="mono client">{{.ClientID}}</small></td><td>{{.Upstream}}</td><td>{{when $.Now .Approved}}<small>refreshed {{when $.Now .Refreshed}}</small></td><td>{{.Expires.Format "Jan 2"}}</td><td><form method="post" action="/users/{{$.User.Subject}}/revoke"><input type="hidden" name="grant" value="{{.ID}}"><button type="submit" class="revoke">Revoke</button></form></td></tr>
 {{end}}</tbody>
 </table>
 <p><small>Revoking ends the grant's tokens and any request open under them. The client has to go through consent again.</small></p>{{else}}<p>No active grants.</p>{{end}}
 </section>{{end}}
-{{template "foot" .}}{{end}}
-
-
-{{define "enroll"}}{{template "head" .}}
-<section>
-<p><a href="/">← Status</a></p>
-<h2>Create an enrollment link</h2>
-<p>The link enrolls a passkey for the login you name. Creating it asks for your own tailgate passkey.</p>
-<form id="enroll">
-<label>Login
-<input name="login" list="logins" value="{{.Login}}" required autocomplete="off" placeholder="you@example.com">
-</label>
-<datalist id="logins">{{range .Users}}{{if .Login}}<option value="{{.Login}}">{{end}}{{end}}</datalist>
-<label><input type="checkbox" name="replace"> Replace every passkey they hold, for a lost device or record</label>
-<button type="submit">Sign with your passkey and create</button>
-</form>
-<p id="enroll-status" role="status"></p>
-<div id="enroll-link" hidden>
-<label>Enrollment link
-<input id="enroll-url" readonly>
-</label>
-<p><small>Send it to the person it names. It works once, within 15 minutes.</small></p>
-</div>
-</section>
-<script src="/static/enroll.js"></script>
 {{template "foot" .}}{{end}}

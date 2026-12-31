@@ -29,30 +29,30 @@ var staticFiles embed.FS
 
 // Status is what the status page shows.
 type Status struct {
-	Version string
-	FQDN    string
-	Port    int
-	Consent string
-	Started time.Time
+	Version string    `json:"version"`
+	FQDN    string    `json:"fqdn"`
+	Port    int       `json:"port"`
+	Consent string    `json:"consent"`
+	Started time.Time `json:"started"`
 	// Persistent is whether tokens and passkeys are kept on disk.
-	Persistent bool
+	Persistent bool `json:"persistent"`
 	// Reload is the most recent reload, or nil when none has run.
-	Reload    *Reload
-	Upstreams []Upstream
+	Reload    *Reload    `json:"reload"`
+	Upstreams []Upstream `json:"upstreams"`
 }
 
 // Reload is a reload's outcome. Err is empty when it applied.
 type Reload struct {
-	At  time.Time
-	Err string
+	At  time.Time `json:"at"`
+	Err string    `json:"error,omitempty"`
 }
 
 // Upstream is one configured upstream and whether tailgate can reach it now.
 type Upstream struct {
-	Name      string
-	Transport string
-	Target    string
-	Check     Check
+	Name      string `json:"name"`
+	Transport string `json:"transport"`
+	Target    string `json:"target"`
+	Check     Check  `json:"check"`
 }
 
 // User is someone consent knows: listed in consent.people, or holding a
@@ -80,12 +80,12 @@ type Options struct {
 	// Status reports the state the status page shows.
 	Status func(context.Context) Status
 	// Users lists the users consent knows.
-	Users  func() []User
+	Users  func(context.Context) []User
 	Grants Grants
 	// UpstreamOf names the upstream a grant's resource URL belongs to.
 	UpstreamOf func(resource string) string
-	// Enroll creates enrollment codes. Nil leaves enrollment to the CLI.
-	Enroll Enroller
+	// Register registers passkeys. Nil leaves enrollment to the CLI.
+	Register Registrar
 	// Origin is the console's own origin, which a form or a passkey
 	// ceremony must come from.
 	Origin string
@@ -96,6 +96,7 @@ type Options struct {
 
 var pages = template.Must(template.New("").Funcs(template.FuncMap{
 	"ago":  ago,
+	"when": when,
 	"host": clientHost,
 }).ParseFS(pageFiles, "console.html"))
 
@@ -105,16 +106,16 @@ func Handler(opts Options) http.Handler {
 	if err != nil {
 		panic(err)
 	}
-	c := console{Options: opts, stepUps: &stepUps{}}
+	c := console{Options: opts, ceremonies: &ceremonies{}}
 	mux := http.NewServeMux()
 	mux.Handle("GET /static/", http.StripPrefix("/static/", http.FileServerFS(static)))
 	mux.HandleFunc("GET /{$}", c.serveStatus)
 	mux.HandleFunc("GET /users/{subject}", c.serveUser)
 	mux.HandleFunc("POST /users/{subject}/revoke", c.serveRevoke)
-	if opts.Enroll != nil {
-		mux.HandleFunc("GET /enroll", c.serveEnrollPage)
-		mux.HandleFunc("POST /enroll/begin", c.serveEnrollBegin)
-		mux.HandleFunc("POST /enroll/finish", c.serveEnrollFinish)
+	if opts.Register != nil {
+		mux.HandleFunc("POST /users/{subject}/passkeys/sign-in", c.serveSignIn)
+		mux.HandleFunc("POST /users/{subject}/passkeys/create", c.serveCreate)
+		mux.HandleFunc("POST /users/{subject}/passkeys", c.serveRegister)
 	}
 	return admit(opts, secure(mux))
 }
@@ -122,7 +123,7 @@ func Handler(opts Options) http.Handler {
 type console struct {
 	Options
 
-	stepUps *stepUps
+	ceremonies *ceremonies
 }
 
 // view is what every page renders with.
@@ -134,10 +135,8 @@ type view struct {
 	Users  []User
 	User   User
 	Grants []GrantRow
-	// Login prefills the enrollment form.
-	Login string
-	// Enroll is whether the console creates enrollment codes.
-	Enroll bool
+	// Register is whether the console registers passkeys.
+	Register bool
 }
 
 // GrantRow is one active grant on a user's page.
@@ -150,7 +149,7 @@ type GrantRow struct {
 func (c console) render(w http.ResponseWriter, r *http.Request, name string, v view) {
 	v.Viewer, _ = auth.IdentityFrom(r.Context())
 	v.FQDN = c.FQDN
-	v.Enroll = c.Enroll != nil
+	v.Register = c.Register != nil
 	v.Now = time.Now()
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
@@ -161,11 +160,11 @@ func (c console) render(w http.ResponseWriter, r *http.Request, name string, v v
 
 func (c console) serveStatus(w http.ResponseWriter, r *http.Request) {
 	status := c.Status(r.Context())
-	c.render(w, r, "status", view{Status: status, Users: c.Users()})
+	c.render(w, r, "status", view{Status: status, Users: c.Users(r.Context())})
 }
 
-func (c console) user(subject string) (User, bool) {
-	for _, u := range c.Users() {
+func (c console) user(ctx context.Context, subject string) (User, bool) {
+	for _, u := range c.Users(ctx) {
 		if u.Subject == subject {
 			return u, true
 		}
@@ -174,7 +173,7 @@ func (c console) user(subject string) (User, bool) {
 }
 
 func (c console) serveUser(w http.ResponseWriter, r *http.Request) {
-	user, ok := c.user(r.PathValue("subject"))
+	user, ok := c.user(r.Context(), r.PathValue("subject"))
 	if !ok {
 		http.NotFound(w, r)
 		return
@@ -281,4 +280,12 @@ func ago(now, then time.Time) string {
 		return fmt.Sprintf("%dh", int(d.Hours()))
 	}
 	return then.Format(time.DateOnly)
+}
+
+// when is how long ago then was, or its date once ago gives one.
+func when(now, then time.Time) string {
+	if now.Sub(then) < 48*time.Hour {
+		return ago(now, then) + " ago"
+	}
+	return "on " + then.Format(time.DateOnly)
 }

@@ -16,8 +16,8 @@ const probeTimeout = 2 * time.Second
 
 // Check is whether tailgate could reach an upstream when the page loaded.
 type Check struct {
-	OK     bool
-	Detail string
+	OK     bool   `json:"ok"`
+	Detail string `json:"detail"`
 }
 
 // Target is where an upstream points, as an operator reads it.

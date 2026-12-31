@@ -118,14 +118,22 @@ func TestConsoleUsers(t *testing.T) {
 	}}
 	holders := []auth.Holder{
 		{Subject: "42", Email: "old@example.com", Grants: 1},
+		{Subject: "77", Passkeys: 1},
 		{Subject: "you", Email: "you@example.com", Name: "Stale", Passkeys: 1, Grants: 2},
+	}
+	tailnet := []auth.Identity{
+		{Subject: "42", Email: "old@example.com", Claims: map[string]any{"name": "Old"}},
+		{Subject: "77", Email: "keys@example.com", Claims: map[string]any{"name": "Keys"}},
+		{Subject: "88", Email: "fresh@example.com", Claims: map[string]any{"name": "Fresh"}},
 	}
 	want := []adminui.User{
 		{Subject: "you", Login: "you@example.com", Name: "You", Passkeys: 1, Grants: 2},
 		{Subject: "new", Login: "new@example.com"},
 		{Subject: "42", Login: "old@example.com", Grants: 1},
+		{Subject: "77", Login: "keys@example.com", Name: "Keys", Passkeys: 1},
+		{Subject: "88", Login: "fresh@example.com", Name: "Fresh"},
 	}
-	if diff := cmp.Diff(want, consoleUsers(consent, holders)); diff != "" {
+	if diff := cmp.Diff(want, consoleUsers(consent, holders, tailnet)); diff != "" {
 		t.Errorf("consoleUsers (-want +got):\n%s", diff)
 	}
 }

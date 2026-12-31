@@ -81,8 +81,8 @@ func (t *Tokens) EnrollPasskey(subject string, p Passkey) error {
 
 // AddPasskey enrolls p for subject beside any passkeys they hold, or in place
 // of all of them when replace is set. Only an enrollment code the operator
-// created leads here, which is what lets it skip the first-only rule
-// EnrollPasskey keeps.
+// created, or an admin who signed with their own passkey, leads here, which
+// is what lets it skip the first-only rule EnrollPasskey keeps.
 func (t *Tokens) AddPasskey(subject string, p Passkey, replace bool) error {
 	t.passkeys.mu.Lock()
 	enrolled := t.passkeys.people[subject]

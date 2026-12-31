@@ -59,18 +59,75 @@ func (s *Server) BeginStepUp(identity auth.Identity) (StepUp, error) {
 	return StepUp{Options: options, subject: subject, challenge: challenge}, err
 }
 
-// FinishStepUp verifies the credential the page posted for step. The ceremony
-// must have run at origin, the admin page's own, which shares tailgate's host
-// and so its relying party ID.
-func (s *Server) FinishStepUp(step StepUp, origin, posted string) error {
+// pageParty is the relying party for a ceremony at origin, an admin page on
+// tailgate's own host, which shares tailgate's relying party ID.
+func (s *Server) pageParty(origin string) (relyingParty, error) {
 	u, err := url.Parse(origin)
 	if err != nil || u.Hostname() != s.rp.id {
-		return fmt.Errorf("authserver: step-up origin %q is not on tailgate's host", origin)
+		return relyingParty{}, fmt.Errorf("authserver: origin %q is not on tailgate's host", origin)
 	}
-	rp := relyingParty{origin: origin, id: s.rp.id}
+	return relyingParty{origin: origin, id: s.rp.id}, nil
+}
+
+// finishStepUp verifies the credential the page at origin posted for step.
+func (s *Server) finishStepUp(step StepUp, origin, posted string) error {
+	rp, err := s.pageParty(origin)
+	if err != nil {
+		return err
+	}
 	passkey, err := rp.verifyAssertion(step.challenge, posted, userHandle(auth.Identity{Subject: step.subject}), s.tokens.Passkeys(step.subject))
 	if err != nil {
 		return err
 	}
 	return s.tokens.UpdatePasskey(step.subject, passkey)
+}
+
+// Registration is a passkey an admin creates for a user at the admin page.
+// Options is the publicKey argument to navigator.credentials.create, as JSON.
+type Registration struct {
+	Options   json.RawMessage
+	user      auth.Identity
+	replace   bool
+	challenge []byte
+}
+
+// BeginRegistration verifies the admin's step-up and then starts creating a
+// passkey for user, beside the passkeys they hold or in place of them when
+// replace is set. Under the passkey profile, user must be one of
+// consent.people.
+func (s *Server) BeginRegistration(step StepUp, origin, posted string, user auth.Identity, replace bool) (Registration, error) {
+	if s.passkeyProfile() {
+		person, ok := s.personByEmail(user.Email)
+		if !ok || person.Subject != user.Subject {
+			return Registration{}, fmt.Errorf("authserver: %s is not in consent.people", user.Email)
+		}
+		user = person
+	}
+	if user.Subject == "" || user.Email == "" {
+		return Registration{}, errors.New("authserver: a passkey needs a user with a subject and a login")
+	}
+	if err := s.finishStepUp(step, origin, posted); err != nil {
+		return Registration{}, err
+	}
+	challenge := make([]byte, 32)
+	rand.Read(challenge)
+	var exclude []auth.Passkey
+	if !replace {
+		exclude = s.tokens.Passkeys(user.Subject)
+	}
+	options, err := json.Marshal(s.creationOptions(user, challenge, exclude))
+	return Registration{Options: options, user: user, replace: replace, challenge: challenge}, err
+}
+
+// FinishRegistration enrolls the passkey the page at origin created for reg.
+func (s *Server) FinishRegistration(reg Registration, origin, posted string) error {
+	rp, err := s.pageParty(origin)
+	if err != nil {
+		return err
+	}
+	passkey, err := rp.verifyEnrollment(reg.challenge, posted)
+	if err != nil {
+		return err
+	}
+	return s.tokens.AddPasskey(reg.user.Subject, passkey, reg.replace)
 }
