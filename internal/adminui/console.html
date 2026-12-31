@@ -49,7 +49,7 @@
 </table>{{else}}<p>No upstreams are configured.</p>{{end}}
 </section>{{end}}
 <section>
-<h2>Users</h2>
+<hgroup><h2>Users</h2>{{if .Enroll}}<p><a href="/enroll">Create an enrollment link</a></p>{{end}}</hgroup>
 {{if .Users}}<table>
 <thead><tr><th scope="col">Login</th><th scope="col">Name</th><th scope="col">Passkeys</th><th scope="col">Active grants</th></tr></thead>
 <tbody>
@@ -67,7 +67,7 @@
 <tbody>
 <tr><th scope="row">Login</th><td>{{template "login" .}}</td></tr>
 <tr><th scope="row">Subject</th><td><code>{{.Subject}}</code></td></tr>
-<tr><th scope="row">Passkeys</th><td>{{if .Passkeys}}{{.Passkeys}}{{else}}<mark class="bad">None</mark> <small>Enroll one with <code>tailgate enroll</code>.</small>{{end}}</td></tr>
+<tr><th scope="row">Passkeys</th><td>{{if .Passkeys}}{{.Passkeys}}{{else}}<mark class="bad">None</mark>{{end}}{{if and $.Enroll .Login}} <a href="/enroll?login={{.Login}}">Create an enrollment link</a>{{end}}</td></tr>
 </tbody>
 </table>
 </section>
@@ -81,4 +81,29 @@
 </table>
 <p><small>Revoking ends the grant's tokens and any request open under them. The client has to go through consent again.</small></p>{{else}}<p>No active grants.</p>{{end}}
 </section>{{end}}
+{{template "foot" .}}{{end}}
+
+
+{{define "enroll"}}{{template "head" .}}
+<section>
+<p><a href="/">← Status</a></p>
+<h2>Create an enrollment link</h2>
+<p>The link enrolls a passkey for the login you name. Creating it asks for your own tailgate passkey.</p>
+<form id="enroll">
+<label>Login
+<input name="login" list="logins" value="{{.Login}}" required autocomplete="off" placeholder="you@example.com">
+</label>
+<datalist id="logins">{{range .Users}}{{if .Login}}<option value="{{.Login}}">{{end}}{{end}}</datalist>
+<label><input type="checkbox" name="replace"> Replace every passkey they hold, for a lost device or record</label>
+<button type="submit">Sign with your passkey and create</button>
+</form>
+<p id="enroll-status" role="status"></p>
+<div id="enroll-link" hidden>
+<label>Enrollment link
+<input id="enroll-url" readonly>
+</label>
+<p><small>Send it to the person it names. It works once, within 15 minutes.</small></p>
+</div>
+</section>
+<script src="/static/enroll.js"></script>
 {{template "foot" .}}{{end}}

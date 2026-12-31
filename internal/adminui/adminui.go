@@ -84,6 +84,11 @@ type Options struct {
 	Grants Grants
 	// UpstreamOf names the upstream a grant's resource URL belongs to.
 	UpstreamOf func(resource string) string
+	// Enroll creates enrollment codes. Nil leaves enrollment to the CLI.
+	Enroll Enroller
+	// Origin is the console's own origin, which a form or a passkey
+	// ceremony must come from.
+	Origin string
 	// FQDN is the node's name, which every page shows.
 	FQDN   string
 	Logger *slog.Logger
@@ -100,16 +105,25 @@ func Handler(opts Options) http.Handler {
 	if err != nil {
 		panic(err)
 	}
-	c := console{opts}
+	c := console{Options: opts, stepUps: &stepUps{}}
 	mux := http.NewServeMux()
 	mux.Handle("GET /static/", http.StripPrefix("/static/", http.FileServerFS(static)))
 	mux.HandleFunc("GET /{$}", c.serveStatus)
 	mux.HandleFunc("GET /users/{subject}", c.serveUser)
 	mux.HandleFunc("POST /users/{subject}/revoke", c.serveRevoke)
+	if opts.Enroll != nil {
+		mux.HandleFunc("GET /enroll", c.serveEnrollPage)
+		mux.HandleFunc("POST /enroll/begin", c.serveEnrollBegin)
+		mux.HandleFunc("POST /enroll/finish", c.serveEnrollFinish)
+	}
 	return admit(opts, secure(mux))
 }
 
-type console struct{ Options }
+type console struct {
+	Options
+
+	stepUps *stepUps
+}
 
 // view is what every page renders with.
 type view struct {
@@ -120,6 +134,10 @@ type view struct {
 	Users  []User
 	User   User
 	Grants []GrantRow
+	// Login prefills the enrollment form.
+	Login string
+	// Enroll is whether the console creates enrollment codes.
+	Enroll bool
 }
 
 // GrantRow is one active grant on a user's page.
@@ -132,6 +150,7 @@ type GrantRow struct {
 func (c console) render(w http.ResponseWriter, r *http.Request, name string, v view) {
 	v.Viewer, _ = auth.IdentityFrom(r.Context())
 	v.FQDN = c.FQDN
+	v.Enroll = c.Enroll != nil
 	v.Now = time.Now()
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
@@ -171,7 +190,7 @@ func (c console) serveUser(w http.ResponseWriter, r *http.Request) {
 // console's own origin, which keeps another site from submitting it through an
 // admin's browser.
 func (c console) serveRevoke(w http.ResponseWriter, r *http.Request) {
-	if origins := r.Header.Values("Origin"); len(origins) != 1 || origins[0] != "https://"+r.Host {
+	if origins := r.Header.Values("Origin"); len(origins) != 1 || origins[0] != c.Origin {
 		http.Error(w, "the form did not come from this page", http.StatusForbidden)
 		return
 	}
@@ -233,7 +252,7 @@ func admit(opts Options, next http.Handler) http.Handler {
 func secure(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		h := w.Header()
-		h.Set("Content-Security-Policy", "default-src 'none'; style-src 'self'; img-src 'self' data:; form-action 'self'; frame-ancestors 'none'; base-uri 'none'")
+		h.Set("Content-Security-Policy", "default-src 'none'; script-src 'self'; connect-src 'self'; style-src 'self'; img-src 'self' data:; form-action 'self'; frame-ancestors 'none'; base-uri 'none'")
 		h.Set("X-Content-Type-Options", "nosniff")
 		h.Set("Referrer-Policy", "no-referrer")
 		next.ServeHTTP(w, r)

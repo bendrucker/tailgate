@@ -213,7 +213,7 @@ Get the filled-in requirement from [`codesign -d -r -`](#installing). Any releas
 
 ## Admin Page
 
-An `admin` section serves a status page to the tailnet, where an admin can also revoke a user's grants:
+An `admin` section serves a status page to the tailnet, where an admin can also revoke a user's grants and create enrollment links:
 
 ```hujson
 "admin": {
@@ -225,6 +225,8 @@ An `admin` section serves a status page to the tailnet, where an admin can also 
 The page listens at `https://<node fqdn>:<port>` on a tailnet-only listener under the node's own certificate. The port must differ from `node.port`, which Funnel serves to the internet. Each request is resolved with `WhoIs`, and a tagged node or a login missing from `people` gets `403`. Tailnet ACLs still decide which devices can connect to the port.
 
 The page shows uptime, the consent profile, whether tokens are kept on disk, the last reload's outcome, each upstream with a reachability check, and the users holding passkeys or active grants. A user's page lists their active grants, and revoking one ends its tokens and any request open under them, as revoking from `/grants` does. A revocation form must come from the page's own origin, and each one is logged with the admin's login. An HTTP upstream is checked by opening a connection to it, and a stdio upstream by finding its command on the `PATH`. The check doesn't send a request or start an MCP session.
+
+An admin can create an enrollment link from the page, the same one `tailgate enroll` prints, after signing with their own tailgate passkey. A tailnet login identifies a device rather than the person at it. The passkey keeps the page from being an easier way to enroll than the host's shell. An admin with no passkey enrolls with `tailgate enroll` first, and so does an admin who lost theirs. Each link created is logged as a warning with the admin's login.
 
 The `admin` section is fixed for the life of the process, so a reload that changes it is refused.
 

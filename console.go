@@ -2,10 +2,10 @@ package main
 
 import (
 	"context"
-	"fmt"
 	"log/slog"
 	"net"
 	"runtime/debug"
+	"strconv"
 	"strings"
 	"time"
 
@@ -24,7 +24,7 @@ type tailnetListener interface {
 
 // serveConsole serves the admin console on the tailnet until the returned stop
 // runs.
-func serveConsole(logger *slog.Logger, in ingress, admin *config.Admin, status consoleStatus, urls *resource.URLs, identify authserver.Identify) (func(), error) {
+func serveConsole(logger *slog.Logger, in ingress, admin *config.Admin, status consoleStatus, urls *resource.URLs, authServer *authserver.Server, identify authserver.Identify) (func(), error) {
 	tailnet, ok := in.(tailnetListener)
 	if !ok {
 		return nil, adminui.ErrNoListener
@@ -42,12 +42,24 @@ func serveConsole(logger *slog.Logger, in ingress, admin *config.Admin, status c
 		UpstreamOf: func(res string) string {
 			return strings.TrimPrefix(res, urls.Origin()+"/mcp/")
 		},
+		Enroll: authServer,
+		Origin: consoleOrigin(status.fqdn, admin.Port),
 		FQDN:   status.fqdn,
 		Logger: logger,
 	}))
 	go func() { _ = server.Serve(ln) }()
-	logger.Info("admin console listening", "url", fmt.Sprintf("https://%s:%d", status.fqdn, admin.Port))
+	logger.Info("admin console listening", "url", consoleOrigin(status.fqdn, admin.Port))
 	return func() { _ = server.Close() }, nil
+}
+
+// consoleOrigin is the console's origin as a browser spells it, which leaves
+// out the default port.
+func consoleOrigin(fqdn string, port int) string {
+	host := strings.TrimSuffix(fqdn, ".")
+	if port == 443 {
+		return "https://" + host
+	}
+	return "https://" + net.JoinHostPort(host, strconv.Itoa(port))
 }
 
 // consoleStatus gathers what the admin console shows from the running process.

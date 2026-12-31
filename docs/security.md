@@ -11,7 +11,7 @@ tailgate is an internet-facing authorization boundary: a validation gap in its r
 | OAuth client | Codes sent to its own redirect URIs | Its `client_id` is an HTTPS URL serving a [Client ID Metadata Document](https://datatracker.ietf.org/doc/draft-ietf-oauth-client-id-metadata-document/). Those redirect URIs and PKCE bind a code to it. |
 | tailgate | Issuing and verifying every token | Tokens are opaque and verified by digest lookup, so nothing is signed. The one secret, the key protecting persisted grants, is in the macOS keychain. |
 | HTTP or stdio upstream | Request bodies, never credentials | Credentials are [stripped](#credential-stripping). stdio children are third-party code, running as tailgate's user unless given a `uid`, with every `TS_` and `TAILGATE_` variable scrubbed from their environment. |
-| Admin page viewer | Reading status and revoking any user's grants, never configuration | A tailnet-only listener Funnel never routes, and a `WhoIs` login listed in `admin.people`. See [Admin Page](deploying.md#admin-page). |
+| Admin page viewer | Reading status, revoking any user's grants, and creating enrollment codes, never configuration | A tailnet-only listener Funnel never routes, and a `WhoIs` login listed in `admin.people`. Creating a code also takes the admin's own passkey, signed at the page's origin. See [Admin Page](deploying.md#admin-page). |
 | Unix-socket upstream | Whatever listens at the path | The socket's directory must admit only the server's user, and the server can check tailgate's code signature. See [Unix-Socket Upstreams](deploying.md#unix-socket-upstreams). |
 
 The token endpoint and metadata are public, since a client's backend has no tailnet identity.
@@ -108,7 +108,7 @@ With a session, consent checks policy, fetches the client's document, and render
 
 ### Enrollment
 
-With `state_dir` set, a passkey enrolls only through a code the operator issues. `tailgate enroll <login>` asks the running process over `state_dir/admin.sock`, a `0600` socket in the owner-only directory, so issuing one takes tailgate's user on the host. The command prints `https://<origin>/enroll#<code>`:
+With `state_dir` set, a passkey enrolls only through a code the operator issues. `tailgate enroll <login>` asks the running process over `state_dir/admin.sock`, a `0600` socket in the owner-only directory, so issuing one takes tailgate's user on the host. The [admin page](deploying.md#admin-page) issues one too, for an admin in `admin.people` who signs with their own passkey at the page's origin, since a tailnet login alone identifies a device rather than the person at it. The command prints `https://<origin>/enroll#<code>`:
 
 - The code is 32 random bytes, stored as its digest, bound to one login, single use, and valid for fifteen minutes. At most 64 are outstanding.
 - It is in the URL fragment, which browsers never send in a request, and the page posts it to `/enroll`.

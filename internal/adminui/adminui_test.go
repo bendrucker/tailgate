@@ -58,6 +58,7 @@ func newOptions(identity auth.Identity, err error) Options {
 		Grants:     &fakeGrants{},
 		UpstreamOf: func(res string) string { return strings.TrimPrefix(res, "https://tailgate.example.ts.net/mcp/") },
 		FQDN:       "tailgate.example.ts.net",
+		Origin:     "https://tailgate.example.ts.net:8080",
 		Identify:   func(context.Context, netip.AddrPort) (auth.Identity, error) { return identity, err },
 		Admits:     (&config.Admin{People: []string{"you@example.com"}}).Admits,
 		Status:     func(context.Context) Status { return newStatus() },
