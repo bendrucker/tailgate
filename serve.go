@@ -135,7 +135,7 @@ func serve(ctx context.Context, logger *slog.Logger, in ingress, identify authse
 	}
 
 	if cfg.Node.StateDir != "" {
-		stopAdmin, err := serveAdmin(ctx, logger, admin.SocketPath(cfg.Node.StateDir), authServer)
+		stopAdmin, err := serveAdmin(ctx, logger, admin.SocketPath(cfg.Node.StateDir), authServer, routes)
 		if err != nil {
 			return err
 		}
@@ -200,12 +200,12 @@ func people(consent config.Consent) []auth.Identity {
 }
 
 // serveAdmin serves the control socket at path until the returned stop runs.
-func serveAdmin(ctx context.Context, logger *slog.Logger, path string, enroller admin.Enroller) (func(), error) {
+func serveAdmin(ctx context.Context, logger *slog.Logger, path string, enroller admin.Enroller, reloader admin.Reloader) (func(), error) {
 	ln, err := admin.Listen(ctx, path)
 	if err != nil {
 		return nil, err
 	}
-	server := admin.Server(enroller, logger)
+	server := admin.Server(enroller, reloader, logger)
 	go func() { _ = server.Serve(ln) }()
 	logger.Info("admin socket listening", "path", path)
 	return func() { _ = server.Close() }, nil

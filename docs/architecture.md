@@ -201,12 +201,12 @@ tailgate speaks every MCP revision from [2024-11-05](https://modelcontextprotoco
 2. Seed resource URLs from the joined FQDN.
 3. Build the token store and the authorization server over the node's `Identify`, which maps `WhoIs` to a person.
 4. Assemble the router.
-5. With `state_dir` set, bind `admin.sock` there for `tailgate enroll`.
+5. With `state_dir` set, bind `admin.sock` there for `tailgate enroll` and `tailgate reload`.
 6. Serve Funnel.
 
 ## Reload
 
-The router is the one piece a configuration change rebuilds. On `SIGHUP`:
+The router is the one piece a configuration change rebuilds. On `SIGHUP` or `tailgate reload`:
 
 1. Load the file again, refusing a changed `node` section.
 2. Run the same router assembly startup did.
