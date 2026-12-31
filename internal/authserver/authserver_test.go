@@ -1060,6 +1060,7 @@ func TestTokenRefusals(t *testing.T) {
 		form    func(f *fixture, code string) url.Values
 		headers map[string]string
 		advance time.Duration
+		status  int
 		want    string
 	}{
 		{
@@ -1075,6 +1076,7 @@ func TestTokenRefusals(t *testing.T) {
 			name:    "basic auth offered",
 			form:    func(f *fixture, code string) url.Values { return f.codeForm(code) },
 			headers: map[string]string{"Authorization": "Basic " + base64.StdEncoding.EncodeToString([]byte("id:secret"))},
+			status:  http.StatusUnauthorized,
 			want:    "invalid_client",
 		},
 		{
@@ -1120,13 +1122,22 @@ func TestTokenRefusals(t *testing.T) {
 			want: "invalid_grant",
 		},
 		{
-			name: "redirect uri omitted",
+			name: "client id repeated",
 			form: func(f *fixture, code string) url.Values {
 				form := f.codeForm(code)
-				form.Del("redirect_uri")
+				form.Add("client_id", "https://other.example.com/client")
 				return form
 			},
-			want: "invalid_grant",
+			want: "invalid_request",
+		},
+		{
+			name: "resource repeated",
+			form: func(f *fixture, code string) url.Values {
+				form := f.codeForm(code)
+				form["resource"] = []string{testResource, origin + "/mcp/other"}
+				return form
+			},
+			want: "invalid_request",
 		},
 		{
 			name: "wrong verifier",
@@ -1176,8 +1187,15 @@ func TestTokenRefusals(t *testing.T) {
 			rec := httptest.NewRecorder()
 			f.server.ServeHTTP(rec, req)
 
-			if rec.Code != http.StatusBadRequest {
-				t.Fatalf("status = %d, want 400: %s", rec.Code, rec.Body.String())
+			want := tc.status
+			if want == 0 {
+				want = http.StatusBadRequest
+			}
+			if rec.Code != want {
+				t.Fatalf("status = %d, want %d: %s", rec.Code, want, rec.Body.String())
+			}
+			if got := rec.Header().Get("WWW-Authenticate"); (got != "") != (rec.Code == http.StatusUnauthorized) {
+				t.Errorf("WWW-Authenticate = %q on a %d", got, rec.Code)
 			}
 			if got := oauthError(t, rec); got != tc.want {
 				t.Errorf("error = %q, want %q: %s", got, tc.want, rec.Body.String())
@@ -1251,6 +1269,30 @@ func TestRefreshRefusedForItsParametersKeepsTheToken(t *testing.T) {
 	form.Set("resource", testResource)
 	if refreshed := f.redeem(t, form); refreshed.RefreshToken == issued.RefreshToken {
 		t.Error("the retried refresh did not rotate the token")
+	}
+}
+
+// An OAuth 2.1 client sends no redirect_uri with its code, and a parameter with
+// no value counts as one that was not sent.
+func TestTokenRequestOmissions(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		edit func(form url.Values)
+	}{
+		{name: "no redirect uri", edit: func(form url.Values) { form.Del("redirect_uri") }},
+		{name: "empty redirect uri", edit: func(form url.Values) { form.Set("redirect_uri", "") }},
+		{name: "empty resource", edit: func(form url.Values) { form.Set("resource", "") }},
+		{name: "empty client secret", edit: func(form url.Values) { form.Set("client_secret", "") }},
+		{name: "unread parameter repeated", edit: func(form url.Values) { form["audience"] = []string{"a", "b"} }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFixture(t)
+			form := f.codeForm(f.authorize(t))
+			tc.edit(form)
+			if issued := f.redeem(t, form); issued.AccessToken == "" {
+				t.Error("token response carries no access token")
+			}
+		})
 	}
 }
 

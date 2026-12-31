@@ -149,6 +149,8 @@ Every authorization response, errors included, carries tailgate's issuer as `iss
 | Rotated refresh token presented again, or by another client | Refused, and the whole grant lineage is revoked ([Security BCP](https://www.rfc-editor.org/rfc/rfc9700#section-4.14.2)) |
 | Grant revoked, by any of the above or at `/grants` | Its tokens stop verifying, and every request and stream they have open ends |
 
+The token endpoint refuses a request that repeats a parameter it reads, and reads one with no value as absent. `redirect_uri` is optional there, since an [OAuth 2.1](https://datatracker.ietf.org/doc/html/draft-ietf-oauth-v2-1-13#section-10.2) client no longer sends it and the PKCE verifier already ties the code to whoever started the flow. One that is sent must match.
+
 An access token lasts one hour, and so does any request it opened: a stream still open at its token's expiry is closed, and the client refreshes and reopens it with nobody present. A stolen access token therefore holds a stream no longer than it verifies.
 
 A refresh token lasts thirty days, renewed by rotation up to ninety days from the code's redemption, after which the person consents again.

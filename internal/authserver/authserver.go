@@ -323,6 +323,10 @@ func (s *Server) upstreamFor(resourceURL string) (string, bool) {
 
 // writeOAuthError answers 400 with the RFC 6749 section 5.2 error object.
 func (s *Server) writeOAuthError(w http.ResponseWriter, code, description string) {
+	s.writeOAuthStatus(w, http.StatusBadRequest, code, description)
+}
+
+func (s *Server) writeOAuthStatus(w http.ResponseWriter, status int, code, description string) {
 	payload, err := json.Marshal(struct {
 		Error       string `json:"error"`
 		Description string `json:"error_description"`
@@ -335,7 +339,7 @@ func (s *Server) writeOAuthError(w http.ResponseWriter, code, description string
 	noStore(w.Header())
 	w.Header().Set("Content-Type", "application/json")
 	w.Header().Set("Content-Length", strconv.Itoa(len(payload)))
-	w.WriteHeader(http.StatusBadRequest)
+	w.WriteHeader(status)
 	w.Write(payload)
 }
 
