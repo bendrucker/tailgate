@@ -7,7 +7,7 @@ require (
 	github.com/go-webauthn/webauthn v0.18.2
 	github.com/google/go-cmp v0.7.0
 	github.com/tailscale/hujson v0.0.0-20261214173757-8cf2fc3ee7af
-	golang.org/x/crypto v0.61.0
+	golang.org/x/crypto v0.62.0
 	hegel.dev/go/hegel v0.11.5
 	tailscale.com v1.106.8
 )
