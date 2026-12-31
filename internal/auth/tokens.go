@@ -25,9 +25,12 @@ var (
 	ErrUnavailable = errors.New("auth: verification unavailable")
 	// ErrRefreshTokenLeaked means a refresh token was presented after it had
 	// been rotated, or by a client it was not issued to. Either way someone
-	// other than its owner holds it, and Redeem has revoked every token
+	// other than its owner holds it, and Refresh has revoked every token
 	// descended from its grant. It wraps ErrInvalidToken.
 	ErrRefreshTokenLeaked = fmt.Errorf("%w: refresh token leaked", ErrInvalidToken)
+	// ErrGrantNotFound means the grant is not a live grant of the subject
+	// named, whether it expired, was revoked, or belongs to someone else.
+	ErrGrantNotFound = errors.New("auth: grant not found")
 )
 
 const (
@@ -89,8 +92,10 @@ type Grant struct {
 	familyStart time.Time
 }
 
-// Redemption is a consumed refresh token's grant, ready to Issue again.
-type Redemption struct {
+// Refreshed is a rotated refresh token: the grant it carried and the pair
+// issued in its place.
+type Refreshed struct {
+	Issued
 	Grant Grant
 	// Untracked means the record of consumed refresh tokens had no room for
 	// this one, because the record or the grant's share of it was full, so a
@@ -389,14 +394,14 @@ func (t *Tokens) Issue(g Grant) (Issued, error) {
 
 	if _, revoked := t.revoked.get(g.family, now); revoked {
 		t.deleteFamily(g.family)
-		return Issued{}, fmt.Errorf("%w: the grant was revoked", ErrInvalidToken)
+		return Issued{}, fmt.Errorf("%w: %w", ErrInvalidToken, ErrGrantRevoked)
 	}
 	_ = t.persist()
 	return Issued{AccessToken: access, RefreshToken: refresh, ExpiresIn: DefaultAccessTokenTTL, family: g.family}, nil
 }
 
-// Redeem consumes a refresh token and returns the grant it carried, so the
-// caller can Issue a fresh pair. The token is single use, and a consumed one
+// Refresh rotates a refresh token, consuming it and issuing a fresh pair under
+// its grant. The token is single use, and a consumed one
 // is remembered until it would have expired. Presenting it again means two
 // parties hold it, and the Security BCP (RFC 9700 section 4.14.2) answers by
 // revoking the whole family, since tailgate cannot tell which of them is the
@@ -404,18 +409,30 @@ func (t *Tokens) Issue(g Grant) (Issued, error) {
 // consumed and its family revoked the same way, since RFC 6749 section 10.4
 // treats that as a leaked token. Both refusals wrap ErrRefreshTokenLeaked.
 //
-// A successful redemption is not written: the Issue that follows writes the
-// consumed token with the new pair. Were it written alone, a crash before that
-// Issue would leave the client holding only the old token and find it reused
-// after the restart.
+// The consumed token is written with the new pair, not before it. Were it
+// written alone, a crash in between would leave the client holding only the
+// old token and find it reused after the restart. A grant revoked between the
+// two is refused with an error wrapping ErrGrantRevoked.
 //
 // accept, when not nil, sees the grant before the token is consumed. An error
 // from it is returned as is and leaves the token in place, so a request the
 // caller refuses for its own parameters can be corrected and retried. Every
 // other refusal wraps ErrInvalidToken.
-func (t *Tokens) Redeem(refreshToken, clientID string, accept func(Grant) error) (Redemption, error) {
+func (t *Tokens) Refresh(refreshToken, clientID string, accept func(Grant) error) (Refreshed, error) {
+	redeemed, err := t.redeem(refreshToken, clientID, accept)
+	if err != nil {
+		return Refreshed{}, err
+	}
+	redeemed.Issued, err = t.Issue(redeemed.Grant)
+	if err != nil {
+		return Refreshed{}, err
+	}
+	return redeemed, nil
+}
+
+func (t *Tokens) redeem(refreshToken, clientID string, accept func(Grant) error) (Refreshed, error) {
 	if err := validateTokenSyntax(refreshToken); err != nil {
-		return Redemption{}, err
+		return Refreshed{}, err
 	}
 	key := t.tokenDigest(refreshToken)
 	now := t.now()
@@ -434,18 +451,18 @@ func (t *Tokens) Redeem(refreshToken, clientID string, accept func(Grant) error)
 	})
 	switch {
 	case refused != nil:
-		return Redemption{}, refused
+		return Refreshed{}, refused
 	case ok && entry.grant.ClientID != clientID:
 		_ = t.revokeFamily(entry.grant.family)
-		return Redemption{}, fmt.Errorf("%w: presented by a client it was not issued to", ErrRefreshTokenLeaked)
+		return Refreshed{}, fmt.Errorf("%w: presented by a client it was not issued to", ErrRefreshTokenLeaked)
 	case ok:
-		return Redemption{Grant: entry.grant, Untracked: !tracked}, nil
+		return Refreshed{Grant: entry.grant, Untracked: !tracked}, nil
 	}
 	if family, reused := t.consumed.family(key, now); reused {
 		_ = t.revokeFamily(family)
-		return Redemption{}, fmt.Errorf("%w: presented again after it was rotated", ErrRefreshTokenLeaked)
+		return Refreshed{}, fmt.Errorf("%w: presented again after it was rotated", ErrRefreshTokenLeaked)
 	}
-	return Redemption{}, fmt.Errorf("%w: unknown, expired, or already used", ErrInvalidToken)
+	return Refreshed{}, fmt.Errorf("%w: unknown, expired, or already used", ErrInvalidToken)
 }
 
 // RevokeGrant forgets every token issued under the grant id names, including
@@ -484,6 +501,19 @@ func (t *Tokens) deleteFamily(family string) {
 	t.access.deleteWhere(sameFamily)
 	t.refresh.deleteWhere(sameFamily)
 	t.inflight.revoke(family)
+}
+
+// RevokeOwned revokes the grant id names if it is one of subject's live
+// grants, and returns it. Any other id is ErrGrantNotFound, so a person can
+// revoke only their own grants. An error from saving the revocation comes back
+// with the grant, as from RevokeGrant.
+func (t *Tokens) RevokeOwned(subject, id string) (GrantInfo, error) {
+	grants := t.Grants(subject)
+	i := slices.IndexFunc(grants, func(g GrantInfo) bool { return g.ID == id })
+	if id == "" || i < 0 {
+		return GrantInfo{}, ErrGrantNotFound
+	}
+	return grants[i], t.revokeFamily(id)
 }
 
 // Grants lists the live grants issued to subject, newest approval first.

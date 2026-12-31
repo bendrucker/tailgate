@@ -74,7 +74,7 @@ func TestTokensStateSurvivesRestart(t *testing.T) {
 	before := stateTokens(t, path, clock, &log)
 	grant := testGrant()
 	first := mustIssue(t, before, grant)
-	redeemed, err := before.Redeem(first.RefreshToken, grant.ClientID, nil)
+	redeemed, err := before.redeem(first.RefreshToken, grant.ClientID, nil)
 	if err != nil {
 		t.Fatalf("Redeem: %v", err)
 	}
@@ -92,7 +92,7 @@ func TestTokensStateSurvivesRestart(t *testing.T) {
 	if identity.Subject != grant.Identity.Subject || identity.Claims["name"] != "A Person" {
 		t.Errorf("identity after restart = %+v", identity)
 	}
-	if _, err := after.Redeem(first.RefreshToken, grant.ClientID, nil); !errors.Is(err, ErrRefreshTokenLeaked) {
+	if _, err := after.redeem(first.RefreshToken, grant.ClientID, nil); !errors.Is(err, ErrRefreshTokenLeaked) {
 		t.Fatalf("rotated refresh token after restart: %v, want reuse", err)
 	}
 	if _, err := after.Verify(t.Context(), second.AccessToken, testResource); !errors.Is(err, ErrInvalidToken) {
@@ -136,7 +136,7 @@ func TestTokensRevocationSurvivesRestart(t *testing.T) {
 	before := stateTokens(t, path, clock, &log)
 	grant := testGrant()
 	issued := mustIssue(t, before, grant)
-	redeemed, err := before.Redeem(issued.RefreshToken, grant.ClientID, nil)
+	redeemed, err := before.redeem(issued.RefreshToken, grant.ClientID, nil)
 	if err != nil {
 		t.Fatalf("Redeem: %v", err)
 	}
@@ -228,7 +228,7 @@ func TestTokensStateDropsWhatExpiredWhileStopped(t *testing.T) {
 	if _, err := after.Verify(t.Context(), issued.AccessToken, testResource); !errors.Is(err, ErrInvalidToken) {
 		t.Errorf("expired access token verified after restart: %v", err)
 	}
-	if _, err := after.Redeem(issued.RefreshToken, grant.ClientID, nil); err != nil {
+	if _, err := after.redeem(issued.RefreshToken, grant.ClientID, nil); err != nil {
 		t.Errorf("live refresh token after restart: %v", err)
 	}
 }
@@ -268,7 +268,7 @@ func TestTokensFailedWriteKeepsPasskeysAndRevocation(t *testing.T) {
 	if len(log.errs) != 1 || !strings.Contains(log.errs[0].Error(), "older copy") {
 		t.Errorf("errors = %v, want the older file reported", log.errs)
 	}
-	if _, err := after.Redeem(issued.RefreshToken, grant.ClientID, nil); !errors.Is(err, ErrInvalidToken) {
+	if _, err := after.redeem(issued.RefreshToken, grant.ClientID, nil); !errors.Is(err, ErrInvalidToken) {
 		t.Errorf("refresh token of a revoked grant after restart: %v, want ErrInvalidToken", err)
 	}
 	if _, err := after.Verify(t.Context(), issued.AccessToken, testResource); !errors.Is(err, ErrInvalidToken) {
@@ -306,12 +306,12 @@ func TestTokensRefreshSurvivesCrashBeforeIssue(t *testing.T) {
 	before := stateTokens(t, path, clock, &log)
 	grant := testGrant()
 	issued := mustIssue(t, before, grant)
-	if _, err := before.Redeem(issued.RefreshToken, grant.ClientID, nil); err != nil {
+	if _, err := before.redeem(issued.RefreshToken, grant.ClientID, nil); err != nil {
 		t.Fatalf("Redeem: %v", err)
 	}
 
 	after := stateTokens(t, path, clock, &log)
-	if _, err := after.Redeem(issued.RefreshToken, grant.ClientID, nil); err != nil {
+	if _, err := after.redeem(issued.RefreshToken, grant.ClientID, nil); err != nil {
 		t.Errorf("refresh token redeemed before a crash, presented again after it: %v", err)
 	}
 }
@@ -459,7 +459,7 @@ func TestTokensStateFileRefusesOlderCopy(t *testing.T) {
 	if len(log.errs) != 1 || !strings.Contains(log.errs[0].Error(), "older copy") {
 		t.Fatalf("errors = %v, want a refusal of the older copy", log.errs)
 	}
-	if _, err := after.Redeem(issued.RefreshToken, grant.ClientID, nil); !errors.Is(err, ErrInvalidToken) {
+	if _, err := after.redeem(issued.RefreshToken, grant.ClientID, nil); !errors.Is(err, ErrInvalidToken) {
 		t.Errorf("revoked grant's refresh token after restoring a backup: %v, want ErrInvalidToken", err)
 	}
 	if _, err := after.Verify(t.Context(), issued.AccessToken, testResource); !errors.Is(err, ErrInvalidToken) {
@@ -516,7 +516,7 @@ func TestTokensGenerationRecordedOnSecondAttemptKeepsFile(t *testing.T) {
 	if len(log.errs) > 0 {
 		t.Fatalf("state errors: %v", log.errs)
 	}
-	if _, err := after.Redeem(issued.RefreshToken, grant.ClientID, nil); !errors.Is(err, ErrInvalidToken) {
+	if _, err := after.redeem(issued.RefreshToken, grant.ClientID, nil); !errors.Is(err, ErrInvalidToken) {
 		t.Errorf("refresh token of a revoked grant after restart: %v, want ErrInvalidToken", err)
 	}
 	if got := after.Passkeys("alice"); len(got) != 1 {

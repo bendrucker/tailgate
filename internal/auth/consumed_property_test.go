@@ -39,7 +39,7 @@ func TestRecordedRotationsAreAlwaysCaughtOnReplay(t *testing.T) {
 		held := make([]int, grants)
 		for _, g := range rotations {
 			spent := current[g].RefreshToken
-			redeemed, err := tokens.Redeem(spent, client, nil)
+			redeemed, err := tokens.redeem(spent, client, nil)
 			if err != nil {
 				ht.Fatalf("Redeem: %v", err)
 			}
@@ -63,7 +63,7 @@ func TestRecordedRotationsAreAlwaysCaughtOnReplay(t *testing.T) {
 			return err == nil
 		}
 		for _, spent := range unrecorded {
-			if _, err := tokens.Redeem(spent.token, client, nil); !errors.Is(err, ErrInvalidToken) || errors.Is(err, ErrRefreshTokenLeaked) {
+			if _, err := tokens.redeem(spent.token, client, nil); !errors.Is(err, ErrInvalidToken) || errors.Is(err, ErrRefreshTokenLeaked) {
 				ht.Fatalf("replay of an unrecorded token = %v, want a plain ErrInvalidToken", err)
 			}
 		}
@@ -71,7 +71,7 @@ func TestRecordedRotationsAreAlwaysCaughtOnReplay(t *testing.T) {
 			return
 		}
 		replayed := recorded[hegel.Draw(ht, hegel.Integers(0, len(recorded)-1))]
-		if _, err := tokens.Redeem(replayed.token, client, nil); !errors.Is(err, ErrRefreshTokenLeaked) {
+		if _, err := tokens.redeem(replayed.token, client, nil); !errors.Is(err, ErrRefreshTokenLeaked) {
 			ht.Fatalf("replay of a recorded token = %v, want ErrRefreshTokenLeaked", err)
 		}
 		for g := range current {

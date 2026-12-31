@@ -204,13 +204,9 @@ func TestTokenExpiryEndsAnOpenStream(t *testing.T) {
 
 	clock.Advance(auth.DefaultAccessTokenTTL - 500*time.Millisecond)
 	expiring := openStream(t, front, old.AccessToken)
-	redemption, err := tokens.Redeem(old.RefreshToken, "https://client.example.com/oauth/client", nil)
+	fresh, err := tokens.Refresh(old.RefreshToken, "https://client.example.com/oauth/client", nil)
 	if err != nil {
-		t.Fatalf("Redeem: %v", err)
-	}
-	fresh, err := tokens.Issue(redemption.Grant)
-	if err != nil {
-		t.Fatalf("Issue: %v", err)
+		t.Fatalf("Refresh: %v", err)
 	}
 	lasting := openStream(t, front, fresh.AccessToken)
 
