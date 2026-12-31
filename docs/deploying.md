@@ -141,7 +141,7 @@ tailgate reads a [HuJSON](https://github.com/tailscale/hujson) file, the same fo
     // "tags": ["tag:tailgate"],
   },
   "upstreams": [
-    { "name": "github", "transport": "http", "url": "http://127.0.0.1:9000/mcp" },
+    { "name": "rex", "transport": "http", "url": "http://127.0.0.1:7298/mcp" },
     {
       // The server checks each connection's peer against tailgate's designated
       // requirement: anchor apple generic and identifier "dev.bendrucker.tailgate" and
@@ -162,7 +162,7 @@ tailgate reads a [HuJSON](https://github.com/tailscale/hujson) file, the same fo
     },
   ],
   "policy": [
-    { "upstream": "github", "allow": [ { "email": "you@example.com" } ] },
+    { "upstream": "rex", "allow": [ { "email": "you@example.com" } ] },
     { "upstream": "files", "allow": [ { "sub": "12345" } ] },
   ],
 
@@ -194,7 +194,7 @@ tailgate reads a [HuJSON](https://github.com/tailscale/hujson) file, the same fo
 | `ingress.cert_file`, `ingress.key_file` | Under `tls`, a certificate and owner-only key. Without them tailgate uses ACME |
 | `ingress.acme_email` | Under `tls` with ACME, the contact address for the account |
 | `ingress.proxy_protocol` | Under `tls`, relay addresses or prefixes that send a PROXY protocol v2 header |
-| `upstreams[].name` | The path segment and the OAuth audience, so a token minted for `/mcp/github` can't be replayed against `/mcp/files` |
+| `upstreams[].name` | The path segment and the OAuth audience, so a token minted for `/mcp/rex` can't be replayed against `/mcp/files` |
 | `upstreams[].socket` | Dials an HTTP upstream over that Unix-domain socket. `url` then supplies only the request path and `Host` header. See [Unix-Socket Upstreams](#unix-socket-upstreams) |
 | `upstreams[].forward_identity` | Sends an HTTP upstream the caller's subject, email, and client ID in `X-Tailgate-` headers. See [Credential Stripping](security.md#credential-stripping) |
 | `upstreams[].uid`, `upstreams[].gid` | Run a stdio upstream's children as that user and group. Set both, and run tailgate with the privilege to change uid. See [Auth Before Spawn](security.md#auth-before-spawn) |
@@ -453,21 +453,21 @@ sequenceDiagram
   participant P as person's browser
   participant U as upstream
 
-  C->>T: POST /mcp/github, no token
+  C->>T: POST /mcp/rex, no token
   T-->>C: 401, WWW-Authenticate names the metadata
-  C->>T: GET /.well-known/oauth-protected-resource/mcp/github
+  C->>T: GET /.well-known/oauth-protected-resource/mcp/rex
   T-->>C: authorization server is tailgate's origin
   C->>T: GET /.well-known/oauth-authorization-server
   T-->>C: authorization server metadata
   Note over P,T: the browser must be on the tailnet
-  P->>T: GET /authorize with client_id=https://... and resource=.../mcp/github
+  P->>T: GET /authorize with client_id=https://... and resource=.../mcp/rex
   T->>T: identify the peer, then fetch the client's metadata document
   T-->>P: consent page
   P->>T: POST /authorize, approve, signed with the person's passkey
   T-->>P: 303 to the client's redirect URI with a code
   C->>T: POST /token with the code and PKCE verifier
-  T-->>C: access and refresh tokens, aud = .../mcp/github
-  C->>T: POST /mcp/github with Bearer token
+  T-->>C: access and refresh tokens, aud = .../mcp/rex
+  C->>T: POST /mcp/rex with Bearer token
   T->>T: lookup, audience, and policy checks
   T->>U: forward, token stripped
   U-->>T: response, JSON or SSE
