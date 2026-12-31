@@ -58,11 +58,11 @@ type Upstream struct {
 // User is someone consent knows: listed in consent.people, or holding a
 // passkey or an active grant.
 type User struct {
-	Subject  string
-	Login    string
-	Name     string
-	Passkeys int
-	Grants   int
+	Subject  string `json:"subject"`
+	Login    string `json:"login"`
+	Name     string `json:"name,omitempty"`
+	Passkeys int    `json:"passkeys"`
+	Grants   int    `json:"grants"`
 }
 
 // Grants lists and revokes a user's grants. *auth.Tokens implements it.

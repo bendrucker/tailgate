@@ -140,8 +140,12 @@ func serve(ctx context.Context, logger *slog.Logger, in ingress, identify authse
 		return err
 	}
 
+	status := consoleStatus{
+		fqdn: strings.TrimSuffix(fqdn, "."), started: time.Now(), persistent: len(stateFile) > 0,
+		routes: routes, tokens: tokens, tailnet: tailnetDirectory(in),
+	}
 	if cfg.Node.StateDir != "" {
-		stopAdmin, err := serveAdmin(ctx, logger, admin.SocketPath(cfg.Node.StateDir), authServer, routes)
+		stopAdmin, err := serveAdmin(ctx, logger, admin.SocketPath(cfg.Node.StateDir), authServer, routes, status.report)
 		if err != nil {
 			return err
 		}
@@ -168,10 +172,6 @@ func serve(ctx context.Context, logger *slog.Logger, in ingress, identify authse
 	defer signal.Stop(hup)
 	go reloadOnSignal(ctx, hup, routes)
 
-	status := consoleStatus{
-		fqdn: strings.TrimSuffix(fqdn, "."), started: time.Now(), persistent: len(stateFile) > 0,
-		routes: routes, tokens: tokens, tailnet: tailnetDirectory(in),
-	}
 	if cfg.Admin != nil {
 		stopConsole, err := serveConsole(logger, in, cfg.Admin, status, urls, authServer, identify)
 		if err != nil {
@@ -222,12 +222,12 @@ func people(consent config.Consent) []auth.Identity {
 }
 
 // serveAdmin serves the control socket at path until the returned stop runs.
-func serveAdmin(ctx context.Context, logger *slog.Logger, path string, enroller admin.Enroller, reloader admin.Reloader) (func(), error) {
+func serveAdmin(ctx context.Context, logger *slog.Logger, path string, enroller admin.Enroller, reloader admin.Reloader, status admin.StatusFunc) (func(), error) {
 	ln, err := admin.Listen(ctx, path)
 	if err != nil {
 		return nil, err
 	}
-	server := admin.Server(enroller, reloader, logger)
+	server := admin.Server(enroller, reloader, status, logger)
 	go func() { _ = server.Serve(ln) }()
 	logger.Info("admin socket listening", "path", path)
 	return func() { _ = server.Close() }, nil

@@ -366,6 +366,12 @@ A file that fails to load or routes that fail to build also refuse the reload. E
 
 To find a refusal before reloading, run `tailgate check --config <path>`. It loads the file, builds the ingress, which checks `state_dir` and loads certificate files, and builds the routes the way a start does. It binds no port and joins no tailnet, and exits nonzero with the reason. It can't compare `node`, `ingress`, and `consent` with the running process. `--json` prints `{path, valid, error, consent, upstreams}` for a script or an agent.
 
+## Status
+
+`tailgate status --config <path>` asks the running process over `state_dir/admin.sock` for what the [admin page](#admin-page) shows: version, host and port, consent profile, start time, whether grants persist, the latest reload and its refusal reason, each upstream's reachability, and each user's passkey and grant counts. The probe opens a connection to an HTTP upstream and looks up a stdio upstream's command. It doesn't send an MCP request or start a child. `--json` prints the report as one JSON object for a script or an agent.
+
+It exits 1 when an upstream fails its probe or the latest reload was refused, so a script can tell a running tailgate from a working one. The socket answers whether or not the admin page is configured.
+
 ## Startup Failures
 
 Nothing serves until every startup step succeeds, so a failure is downtime, never an unauthenticated window.
