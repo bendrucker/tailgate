@@ -58,7 +58,7 @@ openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -days 1 \
 chown tailgate:tailgate /etc/tailgate/key.pem /etc/tailgate/cert.pem
 chmod 0600 /etc/tailgate/key.pem /etc/tailgate/cert.pem
 
-install --mode=0600 --owner=tailgate --group=tailgate /dev/stdin /etc/tailgate.hujson <<'EOF'
+cat >/etc/tailgate.hujson <<'EOF'
 {
   "node": { "state_dir": "/var/lib/tailgate" },
   "ingress": {
@@ -76,6 +76,8 @@ install --mode=0600 --owner=tailgate --group=tailgate /dev/stdin /etc/tailgate.h
   "policy": [{ "upstream": "echo", "allow": [{ "sub": "1" }] }],
 }
 EOF
+chown tailgate:tailgate /etc/tailgate.hujson
+chmod 0600 /etc/tailgate.hujson
 
 mkdir --parents /etc/credstore.encrypted
 head --bytes=32 /dev/urandom | systemd-creds encrypt "${key_flags[@]}" --name=tailgate-token-key - "$credential"
