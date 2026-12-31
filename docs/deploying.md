@@ -282,7 +282,7 @@ Set `TS_AUTHKEY` for the first start so the node joins unattended. Later starts 
   <key>ProgramArguments</key>
   <array>
     <string>/usr/local/bin/tailgate</string>
-    <string>-config</string>
+    <string>--config</string>
     <string>/etc/tailgate.hujson</string>
   </array>
   <key>UserName</key><string>_tailgate</string>
@@ -303,7 +303,7 @@ systemd:
 
 ```ini
 [Service]
-ExecStart=/usr/local/bin/tailgate -config /etc/tailgate.hujson
+ExecStart=/usr/local/bin/tailgate --config /etc/tailgate.hujson
 ExecReload=/bin/kill -HUP $MAINPID
 User=tailgate
 UMask=0077
@@ -324,7 +324,7 @@ On `SIGINT` or `SIGTERM`, tailgate drains in-flight requests and SSE streams for
 `tailgate reload` reloads the config file without restarting the process. It asks over `state_dir/admin.sock`, which only tailgate's user on the host can open. When the reload is refused, it exits nonzero with the reason:
 
 ```sh
-tailgate reload -config /etc/tailgate.hujson
+tailgate reload --config /etc/tailgate.hujson
 ```
 
 Without `state_dir` there is no socket. `SIGHUP` does the same reload and reports only to the log:
@@ -345,7 +345,7 @@ launchctl kill SIGHUP system/com.bendrucker.tailgate
 
 A file that fails to load or routes that fail to build also refuse the reload. Every refusal is logged with its reason, and the running configuration keeps serving.
 
-To find a refusal before reloading, run `tailgate check -config <path>`. It loads the file, builds the ingress, which checks `state_dir` and loads certificate files, and builds the routes the way a start does. It binds no port and joins no tailnet, and exits nonzero with the reason. It can't compare `node`, `ingress`, and `consent` with the running process. `-json` prints `{path, valid, error, consent, upstreams}` for a script or an agent.
+To find a refusal before reloading, run `tailgate check --config <path>`. It loads the file, builds the ingress, which checks `state_dir` and loads certificate files, and builds the routes the way a start does. It binds no port and joins no tailnet, and exits nonzero with the reason. It can't compare `node`, `ingress`, and `consent` with the running process. `--json` prints `{path, valid, error, consent, upstreams}` for a script or an agent.
 
 ## Startup Failures
 
@@ -353,7 +353,7 @@ Nothing serves until every startup step succeeds, so a failure is downtime, neve
 
 | Symptom | Cause | Fix |
 | --- | --- | --- |
-| Exits after 90 seconds | no auth key and no saved state | set `TS_AUTHKEY`, or run once with `-open-login` on a machine with a browser (waits five minutes) |
+| Exits after 90 seconds | no auth key and no saved state | set `TS_AUTHKEY`, or run once with `--open-login` on a machine with a browser (waits five minutes) |
 | Refuses to serve after joining | the joined name doesn't match `node.tailnet`, usually because the control server suffixed a taken hostname | delete the stale node in the admin console and [rejoin](#node-key-rotation) |
 | Favicon error | the optional `favicon` path can't be read or is empty | fix the path or file |
 | Config refused for an unknown key | an `oidc` section from a release that used tsidp | delete it (`tailgate grant` and the tsidp client and ACL grant it wrote are no longer used) |
@@ -380,10 +380,10 @@ There is no registration or client secret: a client identifies itself with a [Cl
 Approving needs JavaScript and a passkey (iCloud Keychain, a password manager, or a security key) for tailgate's hostname. Denying needs none. With `state_dir` set, enroll one with a link from the running tailgate, on its host as its user:
 
 ```sh
-tailgate enroll -config tailgate.hujson you@example.com
+tailgate enroll --config tailgate.hujson you@example.com
 ```
 
-Open the link within fifteen minutes from a tailnet device signed in as that login. It works once. Approvals from any device the passkey syncs to then use it. Run it again for a second passkey, such as a security key, or pass `-replace` to drop the person's existing passkeys for a lost device. Grants stay as they are.
+Open the link within fifteen minutes from a tailnet device signed in as that login. It works once. Approvals from any device the passkey syncs to then use it. Run it again for a second passkey, such as a security key, or pass `--replace` to drop the person's existing passkeys for a lost device. Grants stay as they are.
 
 Without `state_dir`, the first approval creates the passkey instead, and a restart forgets it.
 
@@ -455,7 +455,7 @@ Rotation is a rejoin, in this order:
 
 1. Delete the node in the tailnet admin console.
 2. Delete `state_dir`. This also deletes `tokens.json`, so every client goes back through consent.
-3. Start tailgate with a fresh `TS_AUTHKEY`, or once with `-open-login`.
+3. Start tailgate with a fresh `TS_AUTHKEY`, or once with `--open-login`.
 
 Deleting the node first frees the hostname. A held name comes back suffixed, such as `tailgate-1`, which moves every audience away from the URL clients were given. With `node.tailnet` set, tailgate refuses to serve in that case. It can't name the stale node, so check the admin console.
 

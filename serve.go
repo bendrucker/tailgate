@@ -43,7 +43,7 @@ const (
 	// log, so an unbounded wait is a process launchd considers healthy while it
 	// serves nothing.
 	joinTimeout = 90 * time.Second
-	// interactiveJoinTimeout bounds a join that -open-login put in front of a
+	// interactiveJoinTimeout bounds a join that --open-login put in front of a
 	// person, whose approval takes longer than any network round trip.
 	interactiveJoinTimeout = 5 * time.Minute
 )
@@ -270,7 +270,7 @@ func openKeychainAnchor(node config.Node) (auth.Anchor, error) {
 
 // joinTimeoutFor reports how long tailgate waits for the join, which depends
 // on what it is waiting for: an unattended start has only the auth key it was
-// given, while -open-login is waiting on a person to approve a login in a
+// given, while --open-login is waiting on a person to approve a login in a
 // browser.
 func joinTimeoutFor(opts options) time.Duration {
 	if opts.OpenLoginURL {
@@ -297,7 +297,7 @@ func joinTailnet(ctx context.Context, in ingress, timeout time.Duration) (string
 	case ctx.Err() != nil:
 		return "", err
 	case errors.Is(err, context.DeadlineExceeded):
-		return "", fmt.Errorf("the node did not join within %s. Set TS_AUTHKEY to join unattended, or run once with -open-login on a machine with a browser to authorize interactively. The node key persists in the configured state_dir, so later starts do not log in again: %w", timeout, err)
+		return "", fmt.Errorf("the node did not join within %s. Set TS_AUTHKEY to join unattended, or run once with --open-login on a machine with a browser to authorize interactively. The node key persists in the configured state_dir, so later starts do not log in again: %w", timeout, err)
 	default:
 		return "", err
 	}

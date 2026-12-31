@@ -233,7 +233,7 @@ func (m *Match) unevaluable() (string, bool) {
 
 // Load reads, parses, and validates the config file at path.
 func Load(path string) (*Config, error) {
-	file, err := os.Open(path) //nolint:gosec // path is the operator's -config flag.
+	file, err := os.Open(path) //nolint:gosec // path is the operator's --config flag.
 	if err != nil {
 		return nil, err
 	}

@@ -2,10 +2,7 @@ package main
 
 import (
 	"encoding/json"
-	"errors"
-	"flag"
 	"fmt"
-	"io"
 	"log/slog"
 
 	"github.com/bendrucker/tailgate/internal/audit"
@@ -26,40 +23,28 @@ type checkResult struct {
 	Upstreams []string `json:"upstreams,omitempty"`
 }
 
-// check validates a config the way a start would before it joins the tailnet,
-// without joining, spawning a child, or dialing an upstream.
-func check(args []string, stdout, stderr io.Writer) int {
-	flags := flag.NewFlagSet("check", flag.ContinueOnError)
-	flags.SetOutput(stderr)
-	configPath := flags.String("config", "tailgate.hujson", "path to the tailgate config file")
-	asJSON := flags.Bool("json", false, "print the result as JSON on stdout")
-	if err := flags.Parse(args); err != nil {
-		if errors.Is(err, flag.ErrHelp) {
-			return 0
-		}
-		return 2
-	}
-	if flags.NArg() > 0 {
-		fmt.Fprintf(stderr, "tailgate check: unexpected argument %q\nRun 'tailgate -h' for usage.\n", flags.Arg(0))
-		return 2
-	}
+// checkCmd validates a config the way a start would before it joins the
+// tailnet, without joining, spawning a child, or dialing an upstream.
+type checkCmd struct {
+	JSON bool `name:"json" help:"Print the result as JSON on stdout."`
+}
 
-	result := checkConfig(*configPath)
+func (c *checkCmd) Run(root *cli, out *streams) error {
+	result := checkConfig(root.Config)
 	switch {
-	case *asJSON:
-		if err := json.NewEncoder(stdout).Encode(result); err != nil {
-			fmt.Fprintf(stderr, "tailgate check: %v\n", err)
-			return 1
+	case c.JSON:
+		if err := json.NewEncoder(out.stdout).Encode(result); err != nil {
+			return err
 		}
 	case result.Valid:
-		fmt.Fprintf(stdout, "%s is valid: consent %s, upstreams %v\n", result.Path, result.Consent, result.Upstreams)
+		fmt.Fprintf(out.stdout, "%s is valid: consent %s, upstreams %v\n", result.Path, result.Consent, result.Upstreams)
 	default:
-		fmt.Fprintf(stderr, "tailgate check: %s\n", result.Error)
+		fmt.Fprintf(out.stderr, "tailgate check: %s\n", result.Error)
 	}
 	if !result.Valid {
-		return 1
+		return errReported
 	}
-	return 0
+	return nil
 }
 
 func checkConfig(path string) checkResult {

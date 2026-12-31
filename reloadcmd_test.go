@@ -68,7 +68,7 @@ func TestReloadCommand(t *testing.T) {
 			}
 
 			var stdout, stderr bytes.Buffer
-			code := reloadCommand([]string{"-config", path}, &stdout, &stderr)
+			code := run([]string{"reload", "--config", path}, &stdout, &stderr)
 			if code != tc.code {
 				t.Errorf("exit code = %d, want %d\nstderr:\n%s", code, tc.code, stderr.String())
 			}
@@ -91,7 +91,7 @@ func TestReloadCommandWithoutStateDir(t *testing.T) {
 		t.Fatal(err)
 	}
 	var stdout, stderr bytes.Buffer
-	if code := reloadCommand([]string{"-config", path}, &stdout, &stderr); code != 1 {
+	if code := run([]string{"reload", "--config", path}, &stdout, &stderr); code != 1 {
 		t.Errorf("exit code = %d, want 1", code)
 	}
 	want := "tailgate reload: the config sets no node.state_dir, so tailgate has no admin socket: send it SIGHUP instead\n"

@@ -39,7 +39,7 @@ func TestCheck(t *testing.T) {
 		{
 			name:    "valid config as json",
 			raw:     valid,
-			args:    []string{"-json"},
+			args:    []string{"--json"},
 			jsonOut: &checkResult{Valid: true, Consent: "tailnet+passkey", Upstreams: []string{"files", "sqlite"}},
 		},
 		{
@@ -52,7 +52,7 @@ func TestCheck(t *testing.T) {
 			name:    "group readable file is refused as json",
 			raw:     valid,
 			mode:    0o640,
-			args:    []string{"-json"},
+			args:    []string{"--json"},
 			code:    1,
 			jsonOut: &checkResult{Error: "config: CONFIG is mode 0640, readable beyond its owner, and it holds every upstream's credentials"},
 		},
@@ -87,7 +87,7 @@ func TestCheck(t *testing.T) {
 			raw:    valid,
 			args:   []string{"extra"},
 			code:   2,
-			stderr: "tailgate check: unexpected argument \"extra\"\nRun 'tailgate -h' for usage.\n",
+			stderr: "tailgate check: unexpected argument extra\nRun 'tailgate check --help' for usage.\n",
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -105,7 +105,7 @@ func TestCheck(t *testing.T) {
 			}
 
 			var stdout, stderr bytes.Buffer
-			code := check(append([]string{"-config", path}, tc.args...), &stdout, &stderr)
+			code := run(append([]string{"check", "--config", path}, tc.args...), &stdout, &stderr)
 			if code != tc.code {
 				t.Errorf("exit code = %d, want %d\nstderr:\n%s", code, tc.code, stderr.String())
 			}
