@@ -327,7 +327,8 @@ func (f *fixture) redeem(t *testing.T, form url.Values) tokenBody {
 	return body
 }
 
-// redirectQuery checks the redirect went to redirectURI and returns its query.
+// redirectQuery checks the redirect went to redirectURI, naming the issuer, and
+// returns its query.
 func redirectQuery(t *testing.T, rec *httptest.ResponseRecorder, redirectURI string) url.Values {
 	t.Helper()
 	location, err := url.Parse(rec.Header().Get("Location"))
@@ -342,13 +343,23 @@ func redirectQuery(t *testing.T, rec *httptest.ResponseRecorder, redirectURI str
 	if got := rec.Header().Get("Cache-Control"); got != "no-store" {
 		t.Errorf("Cache-Control = %q, want no-store", got)
 	}
+	checkIssuer(t, location.Query())
 	return location.Query()
+}
+
+// checkIssuer holds every authorization response to RFC 9207: it names the
+// issuer once, spelled as the metadata spells it.
+func checkIssuer(t *testing.T, response url.Values) {
+	t.Helper()
+	if got := response["iss"]; len(got) != 1 || got[0] != origin {
+		t.Errorf("iss = %q, want %q once", got, origin)
+	}
 }
 
 var backLink = regexp.MustCompile(`<p class="back"><a href="([^"]+)"`)
 
-// returnLink checks an error page links to redirectURI and returns the
-// link's query.
+// returnLink checks an error page links to redirectURI, naming the issuer, and
+// returns the link's query.
 func returnLink(t *testing.T, rec *httptest.ResponseRecorder, redirectURI string) url.Values {
 	t.Helper()
 	match := backLink.FindStringSubmatch(rec.Body.String())
@@ -364,6 +375,7 @@ func returnLink(t *testing.T, rec *httptest.ResponseRecorder, redirectURI string
 	if base.String() != redirectURI {
 		t.Fatalf("link goes to %s, want %s", base.String(), redirectURI)
 	}
+	checkIssuer(t, location.Query())
 	return location.Query()
 }
 
@@ -715,10 +727,11 @@ func TestErrorLink(t *testing.T) {
 		want        string
 		to          string
 	}{
-		{name: "https", redirectURI: callback, want: callback + "?error=invalid_request&state=xyz", to: "client.example.com"},
-		{name: "registered query is kept", redirectURI: callback + "?app=1", want: callback + "?app=1&error=invalid_request&state=xyz", to: "client.example.com"},
-		{name: "loopback", redirectURI: "http://127.0.0.1:5000/cb", want: "http://127.0.0.1:5000/cb?error=invalid_request&state=xyz", to: "127.0.0.1:5000"},
-		{name: "custom app scheme", redirectURI: "com.example.app:/callback", want: "com.example.app:/callback?error=invalid_request&state=xyz", to: "the client"},
+		{name: "https", redirectURI: callback, want: callback + "?error=invalid_request&iss=https%3A%2F%2Ftailgate.example.ts.net&state=xyz", to: "client.example.com"},
+		{name: "registered query is kept", redirectURI: callback + "?app=1", want: callback + "?app=1&error=invalid_request&iss=https%3A%2F%2Ftailgate.example.ts.net&state=xyz", to: "client.example.com"},
+		{name: "registered iss is replaced", redirectURI: callback + "?iss=https%3A%2F%2Fevil.example", want: callback + "?error=invalid_request&iss=https%3A%2F%2Ftailgate.example.ts.net&state=xyz", to: "client.example.com"},
+		{name: "loopback", redirectURI: "http://127.0.0.1:5000/cb", want: "http://127.0.0.1:5000/cb?error=invalid_request&iss=https%3A%2F%2Ftailgate.example.ts.net&state=xyz", to: "127.0.0.1:5000"},
+		{name: "custom app scheme", redirectURI: "com.example.app:/callback", want: "com.example.app:/callback?error=invalid_request&iss=https%3A%2F%2Ftailgate.example.ts.net&state=xyz", to: "the client"},
 		{name: "javascript", redirectURI: "javascript:alert(1)//"},
 		{name: "javascript in another case", redirectURI: "JavaScript:alert(1)//"},
 		{name: "data", redirectURI: "data:text/html,<script>alert(1)</script>"},
@@ -728,7 +741,7 @@ func TestErrorLink(t *testing.T) {
 		{name: "unparseable", redirectURI: "https://client.example.com/%zz"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			link, to, ok := errorLink(tc.redirectURI, "xyz", "invalid_request", "")
+			link, to, ok := (&Server{origin: origin}).errorLink(tc.redirectURI, "xyz", "invalid_request", "")
 			if string(link) != tc.want || to != tc.to || ok != (tc.want != "") {
 				t.Errorf("errorLink(%q) = %q, %q, %v, want %q, %q", tc.redirectURI, link, to, ok, tc.want, tc.to)
 			}
@@ -1355,15 +1368,16 @@ func TestMetadata(t *testing.T) {
 				t.Fatalf("decode: %v", err)
 			}
 			want := map[string]any{
-				"issuer":                                origin,
-				"authorization_endpoint":                origin + AuthorizePath,
-				"token_endpoint":                        origin + TokenPath,
-				"response_types_supported":              []any{"code"},
-				"grant_types_supported":                 []any{"authorization_code", "refresh_token"},
-				"token_endpoint_auth_methods_supported": []any{"none"},
-				"code_challenge_methods_supported":      []any{"S256"},
-				"resource_indicators_supported":         true,
-				"client_id_metadata_document_supported": true,
+				"issuer":                                         origin,
+				"authorization_endpoint":                         origin + AuthorizePath,
+				"token_endpoint":                                 origin + TokenPath,
+				"response_types_supported":                       []any{"code"},
+				"grant_types_supported":                          []any{"authorization_code", "refresh_token"},
+				"token_endpoint_auth_methods_supported":          []any{"none"},
+				"code_challenge_methods_supported":               []any{"S256"},
+				"resource_indicators_supported":                  true,
+				"client_id_metadata_document_supported":          true,
+				"authorization_response_iss_parameter_supported": true,
 			}
 			if diff := cmp.Diff(want, got); diff != "" {
 				t.Errorf("metadata mismatch (-want +got):\n%s", diff)

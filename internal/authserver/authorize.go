@@ -227,34 +227,34 @@ func (s *Server) serveDecision(w http.ResponseWriter, r *http.Request) {
 
 	identity, err := s.profile.identify(r)
 	if err != nil {
-		redirectError(w, r, pending.redirectURI, pending.state, "access_denied", err.Error())
+		s.redirectError(w, r, pending.redirectURI, pending.state, "access_denied", err.Error())
 		return
 	}
 	if identity.Subject != pending.subject {
 		s.logger.Warn("refusing consent from a different person", "client_id", logValue(pending.clientID), "sub", identity.Subject, "expected", pending.subject)
-		redirectError(w, r, pending.redirectURI, pending.state, "access_denied", "the consent page was answered by a different person than it was shown to")
+		s.redirectError(w, r, pending.redirectURI, pending.state, "access_denied", "the consent page was answered by a different person than it was shown to")
 		return
 	}
 	if r.PostForm.Get("decision") != "approve" {
 		s.logger.Info("authorization declined", "client_id", logValue(pending.clientID), "upstream", logValue(pending.upstream), "sub", identity.Subject)
-		redirectError(w, r, pending.redirectURI, pending.state, "access_denied", "the person declined the request")
+		s.redirectError(w, r, pending.redirectURI, pending.state, "access_denied", "the person declined the request")
 		return
 	}
 	if decision := s.allows(identity, pending.clientID, pending.resource, pending.upstream); !decision.Allow {
 		s.logger.Warn("refusing an approval no policy would honor", "client_id", logValue(pending.clientID), "upstream", logValue(pending.upstream), "sub", identity.Subject, "reason", decision.Reason)
-		redirectError(w, r, pending.redirectURI, pending.state, "access_denied", "no policy rule lets the person reach this resource")
+		s.redirectError(w, r, pending.redirectURI, pending.state, "access_denied", "no policy rule lets the person reach this resource")
 		return
 	}
 	replaces, ok := pending.replacement(r.PostForm.Get("replace"))
 	if !ok {
 		s.logger.Warn("refusing an approval that names a grant the page did not offer", "client_id", logValue(pending.clientID), "sub", identity.Subject)
-		redirectError(w, r, pending.redirectURI, pending.state, "access_denied", "the consent form named a grant to replace that it did not offer")
+		s.redirectError(w, r, pending.redirectURI, pending.state, "access_denied", "the consent form named a grant to replace that it did not offer")
 		return
 	}
 	name, err := auth.ParseGrantName(r.PostForm.Get("name"))
 	if err != nil {
 		s.logger.Warn("refusing an approval with an invalid name", "client_id", logValue(pending.clientID), "sub", identity.Subject, "err", logError(err))
-		redirectError(w, r, pending.redirectURI, pending.state, "access_denied", "the consent form's name for the connection was not valid")
+		s.redirectError(w, r, pending.redirectURI, pending.state, "access_denied", "the consent form's name for the connection was not valid")
 		return
 	}
 	if name == "" && replaces != "" {
@@ -263,7 +263,7 @@ func (s *Server) serveDecision(w http.ResponseWriter, r *http.Request) {
 
 	if _, err := s.passkeys.finish(pending.passkey, r.PostForm.Get("credential")); err != nil {
 		s.logger.Warn("refusing an approval the person's passkey did not sign", "client_id", logValue(pending.clientID), "sub", identity.Subject, "enroll", pending.passkey.registers(), "err", logError(err))
-		redirectError(w, r, pending.redirectURI, pending.state, "access_denied", "the approval was not confirmed with the person's passkey")
+		s.redirectError(w, r, pending.redirectURI, pending.state, "access_denied", "the approval was not confirmed with the person's passkey")
 		return
 	}
 	if pending.passkey.kind == ceremonyFirstUse {
@@ -285,7 +285,7 @@ func (s *Server) serveDecision(w http.ResponseWriter, r *http.Request) {
 		replaces:    replaces,
 	})
 	if !ok {
-		redirectError(w, r, pending.redirectURI, pending.state, "temporarily_unavailable", "too many authorization codes are waiting to be redeemed")
+		s.redirectError(w, r, pending.redirectURI, pending.state, "temporarily_unavailable", "too many authorization codes are waiting to be redeemed")
 		return
 	}
 
@@ -294,7 +294,7 @@ func (s *Server) serveDecision(w http.ResponseWriter, r *http.Request) {
 	if pending.state != "" {
 		params.Set("state", pending.state)
 	}
-	redirectWith(w, r, pending.redirectURI, params)
+	s.redirectWith(w, r, pending.redirectURI, params)
 }
 
 // allows evaluates policy against the identity a token for this approval

@@ -106,12 +106,13 @@ func TestErrorLinkKeepsTheTargetAndRefusesUnsafeSchemes(t *testing.T) {
 		hegel.FromRegex(`http://(localhost|127\.0\.0\.1|\[::1\])(:[1-9][0-9]{0,3})?/[a-z]{0,8}`, true),
 		hegel.FromRegex(`com\.example\.[a-z]{1,8}:/[a-z]{1,8}`, true),
 	)
+	server := &Server{origin: origin}
 	unsafe := hegel.FromRegex(`(?i:javascript|data|vbscript|file|blob|about)`, true)
 
 	hegel.Test(t, func(ht *hegel.T) {
 		target := hegel.Draw(ht, targets)
 		state := hegel.Draw(ht, hegel.Text().MaxSize(12))
-		link, _, ok := errorLink(target, state, "invalid_request", "")
+		link, _, ok := server.errorLink(target, state, "invalid_request", "")
 		if !ok {
 			ht.Fatalf("errorLink(%q) offered no link", target)
 		}
@@ -120,8 +121,8 @@ func TestErrorLinkKeepsTheTargetAndRefusesUnsafeSchemes(t *testing.T) {
 			ht.Fatalf("errorLink(%q) = %q: %v", target, link, err)
 		}
 		query := parsed.Query()
-		if query.Get("error") != "invalid_request" || query.Get("state") != state {
-			ht.Fatalf("errorLink(%q) = %q, which does not carry the error and state %q", target, link, state)
+		if query.Get("error") != "invalid_request" || query.Get("state") != state || query.Get("iss") != origin {
+			ht.Fatalf("errorLink(%q) = %q, which does not carry the error, the issuer, and state %q", target, link, state)
 		}
 		before, _, _ := strings.Cut(target, "?")
 		if after, _, _ := strings.Cut(string(link), "?"); after != before {
@@ -130,7 +131,7 @@ func TestErrorLinkKeepsTheTargetAndRefusesUnsafeSchemes(t *testing.T) {
 
 		_, rest, _ := strings.Cut(target, ":")
 		twisted := hegel.Draw(ht, unsafe) + ":" + rest
-		if link, _, ok := errorLink(twisted, state, "invalid_request", ""); ok {
+		if link, _, ok := server.errorLink(twisted, state, "invalid_request", ""); ok {
 			ht.Fatalf("errorLink(%q) = %q", twisted, link)
 		}
 	})
