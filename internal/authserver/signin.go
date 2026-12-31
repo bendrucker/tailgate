@@ -1,8 +1,6 @@
 package authserver
 
 import (
-	"bytes"
-	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"html/template"
@@ -78,23 +76,13 @@ func (s *Server) personBySubject(subject string) (auth.Identity, bool) {
 // renderSignIn answers a request that needs a session with the sign-in page,
 // which reloads the same URL once the person has signed in.
 func (s *Server) renderSignIn(w http.ResponseWriter) {
-	challenge := make([]byte, 32)
-	rand.Read(challenge)
-	request, ok := s.signIns.put(challenge)
+	cer, options := s.passkeys.signIn(s.people)
+	request, ok := s.signIns.put(cer)
 	if !ok {
 		s.renderError(w, http.StatusServiceUnavailable, "Too many sign-ins", "Too many sign-ins are waiting on a passkey. Try again in a few minutes.")
 		return
 	}
-	ceremony, err := json.Marshal(map[string]any{
-		"request": request,
-		"publicKey": map[string]any{
-			"challenge":        b64.EncodeToString(challenge),
-			"rpId":             s.rp.id,
-			"allowCredentials": []any{},
-			"userVerification": "required",
-			"timeout":          passkeyTimeout.Milliseconds(),
-		},
-	})
+	ceremony, err := json.Marshal(map[string]any{"request": request, "publicKey": options})
 	if err != nil {
 		s.renderFailure(w, http.StatusInternalServerError, "Sign-in unavailable", "tailgate could not start the passkey check.", err)
 		return
@@ -126,12 +114,12 @@ func (s *Server) serveSignIn(w http.ResponseWriter, r *http.Request) {
 		jsonError(w, http.StatusBadRequest, "tailgate could not read the form.")
 		return
 	}
-	challenge, ok := s.signIns.take(r.PostForm.Get("request"))
+	cer, ok := s.signIns.take(r.PostForm.Get("request"))
 	if !ok {
 		jsonError(w, http.StatusBadRequest, "This sign-in expired. Reload the page to start again.")
 		return
 	}
-	person, err := s.verifySignIn(challenge, r.PostForm.Get("credential"))
+	person, err := s.passkeys.finish(cer, r.PostForm.Get("credential"))
 	if err != nil {
 		s.logger.Warn("refusing a sign-in", "err", logError(err))
 		jsonError(w, http.StatusForbidden, "tailgate does not know this passkey. Ask whoever runs tailgate for an enrollment link.")
@@ -156,33 +144,6 @@ func (s *Server) serveSignIn(w http.ResponseWriter, r *http.Request) {
 	})
 	noStore(w.Header())
 	w.WriteHeader(http.StatusNoContent)
-}
-
-// verifySignIn finds the person whose passkey answered the sign-in by its user
-// handle, then verifies the assertion against that person's passkeys alone.
-func (s *Server) verifySignIn(challenge []byte, posted string) (auth.Identity, error) {
-	response, _, _, err := decodeResponse(posted)
-	if err != nil {
-		return auth.Identity{}, err
-	}
-	handle, err := b64.DecodeString(response.Response.UserHandle)
-	if err != nil || len(handle) == 0 {
-		return auth.Identity{}, errors.New("the passkey named no user")
-	}
-	for _, person := range s.people {
-		if !bytes.Equal(userHandle(person), handle) {
-			continue
-		}
-		passkey, err := s.rp.verifyAssertion(challenge, posted, handle, s.tokens.Passkeys(person.Subject))
-		if err != nil {
-			return auth.Identity{}, err
-		}
-		if err := s.tokens.UpdatePasskey(person.Subject, passkey); err != nil {
-			return auth.Identity{}, err
-		}
-		return person, nil
-	}
-	return auth.Identity{}, errors.New("the passkey's user is nobody configured")
 }
 
 func jsonError(w http.ResponseWriter, status int, message string) {

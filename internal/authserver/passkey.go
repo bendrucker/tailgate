@@ -5,7 +5,6 @@ import (
 	"crypto/ecdh"
 	"crypto/ecdsa"
 	"crypto/elliptic"
-	"crypto/rand"
 	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/base64"
@@ -28,12 +27,6 @@ import (
 // the form. A passkey with user verification is only used by a browser, for
 // tailgate's own origin, after the person unlocks it, so a signature over the
 // pending request's challenge is the person's approval.
-//
-// A passkey is enrolled with a code the operator creates on the host, which
-// names the person it is for. Without node.state_dir there is no admin socket
-// to create one, so there a person's first approval enrolls the passkey
-// instead: nothing exists yet to prove it against, so that one ceremony is
-// trusted on first use, and a second first-use enrollment is refused.
 //
 // This is the part of WebAuthn tailgate needs and no more: one algorithm,
 // ES256, which every platform authenticator supports; no attestation, since
@@ -70,14 +63,6 @@ var cborDecoder = func() cbor.DecMode {
 	return mode
 }()
 
-// passkeyCeremony is the pending request's half of a ceremony: the challenge
-// the page was given, and whether it enrolls the person's first passkey or
-// uses the one they have.
-type passkeyCeremony struct {
-	challenge []byte
-	enroll    bool
-}
-
 // relyingParty is tailgate's origin as WebAuthn sees it.
 type relyingParty struct {
 	origin string
@@ -90,74 +75,6 @@ func newRelyingParty(origin string) (relyingParty, error) {
 		return relyingParty{}, err
 	}
 	return relyingParty{origin: origin, id: u.Hostname()}, nil
-}
-
-// userHandle names the person to the authenticator by a digest of the
-// subject, so the authenticator stores no tailnet ID.
-func userHandle(identity auth.Identity) []byte {
-	sum := sha256.Sum256([]byte(identity.Subject))
-	return sum[:]
-}
-
-// beginPasskey starts a ceremony for identity and returns the options the
-// consent page passes to navigator.credentials, as JSON.
-func (s *Server) beginPasskey(identity auth.Identity) (passkeyCeremony, []byte, error) {
-	challenge := make([]byte, 32)
-	rand.Read(challenge)
-	enrolled := s.tokens.Passkeys(identity.Subject)
-	timeout := passkeyTimeout.Milliseconds()
-
-	var options any
-	if len(enrolled) == 0 {
-		options = s.creationOptions(identity, challenge, nil)
-	} else {
-		allow := make([]map[string]string, len(enrolled))
-		for i, p := range enrolled {
-			allow[i] = map[string]string{"type": "public-key", "id": b64.EncodeToString(p.ID)}
-		}
-		options = map[string]any{
-			"challenge":        b64.EncodeToString(challenge),
-			"rpId":             s.rp.id,
-			"allowCredentials": allow,
-			"userVerification": "required",
-			"timeout":          timeout,
-		}
-	}
-	ceremony := passkeyCeremony{challenge: challenge, enroll: len(enrolled) == 0}
-	page, err := json.Marshal(map[string]any{"enroll": ceremony.enroll, "publicKey": options})
-	return ceremony, page, err
-}
-
-// creationOptions are the options for a ceremony that creates identity's
-// passkey, excluding the passkeys in exclude so an authenticator already
-// enrolled is not enrolled twice. The passkey must be discoverable, so a
-// later sign-in can find it without tailgate naming the person first.
-func (s *Server) creationOptions(identity auth.Identity, challenge []byte, exclude []auth.Passkey) map[string]any {
-	options := map[string]any{
-		"challenge": b64.EncodeToString(challenge),
-		"rp":        map[string]string{"id": s.rp.id, "name": "tailgate"},
-		"user": map[string]string{
-			"id":          b64.EncodeToString(userHandle(identity)),
-			"name":        identity.Email,
-			"displayName": displayName(identity),
-		},
-		"pubKeyCredParams": []map[string]any{{"type": "public-key", "alg": coseES256}},
-		"authenticatorSelection": map[string]any{
-			"residentKey":        "required",
-			"requireResidentKey": true,
-			"userVerification":   "required",
-		},
-		"attestation": "none",
-		"timeout":     passkeyTimeout.Milliseconds(),
-	}
-	if len(exclude) > 0 {
-		list := make([]map[string]string, len(exclude))
-		for i, p := range exclude {
-			list[i] = map[string]string{"type": "public-key", "id": b64.EncodeToString(p.ID)}
-		}
-		options["excludeCredentials"] = list
-	}
-	return options
 }
 
 // passkeyResponse is what the consent page's script posts: the browser's
@@ -173,24 +90,6 @@ type passkeyResponse struct {
 		Signature         string `json:"signature"`
 		UserHandle        string `json:"userHandle"`
 	} `json:"response"`
-}
-
-// finishPasskey verifies the passkey response the consent form carried and
-// records it: the passkey enrolled on the first approval, its counter on
-// every later one. Any error means the approval was not proven.
-func (s *Server) finishPasskey(identity auth.Identity, ceremony passkeyCeremony, posted string) error {
-	if ceremony.enroll {
-		passkey, err := s.rp.verifyEnrollment(ceremony.challenge, posted)
-		if err != nil {
-			return err
-		}
-		return s.tokens.EnrollPasskey(identity.Subject, passkey)
-	}
-	passkey, err := s.rp.verifyAssertion(ceremony.challenge, posted, userHandle(identity), s.tokens.Passkeys(identity.Subject))
-	if err != nil {
-		return err
-	}
-	return s.tokens.UpdatePasskey(identity.Subject, passkey)
 }
 
 // decodeResponse reads the parts of a posted credential that both ceremonies

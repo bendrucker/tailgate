@@ -133,7 +133,7 @@ type Options struct {
 // Server is the authorization server. It is safe for concurrent use.
 type Server struct {
 	origin      string
-	rp          relyingParty
+	passkeys    ceremonies
 	resources   *resource.URLs
 	hasUpstream func(name string) bool
 	authorize   func(id auth.Identity, upstream string) auth.Decision
@@ -156,7 +156,7 @@ type Server struct {
 	ceremonies  *table[enrollCeremony]
 	// signIns are the challenges sign-in pages are waiting to have signed,
 	// and sessions the people who signed in.
-	signIns  *table[[]byte]
+	signIns  *table[ceremony]
 	sessions *table[session]
 	// redeemed maps a redeemed code to the grant it was issued under, so a
 	// replay can revoke the grant without the table holding its tokens.
@@ -229,7 +229,7 @@ func New(opts Options) (*Server, error) {
 
 	return &Server{
 		origin:      origin,
-		rp:          rp,
+		passkeys:    ceremonies{rp: rp, tokens: opts.Tokens},
 		resources:   opts.Resources,
 		hasUpstream: opts.HasUpstream,
 		authorize:   opts.Authorize,
@@ -241,7 +241,7 @@ func New(opts Options) (*Server, error) {
 		document:    document,
 		firstUse:    opts.FirstUseEnrollment,
 		people:      opts.People,
-		signIns:     newTable[[]byte](maxPending, pendingTTL, now),
+		signIns:     newTable[ceremony](maxPending, pendingTTL, now),
 		sessions:    newTable[session](maxSessions, sessionTTL, now),
 		enrollments: newTable[enrollment](maxEnrollments, enrollmentTTL, now),
 		ceremonies:  newTable[enrollCeremony](maxPending, pendingTTL, now),

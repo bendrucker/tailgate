@@ -115,8 +115,8 @@ func TestPasskeyProfileSignsInBeforeTheClientFetch(t *testing.T) {
 	if !strings.Contains(rec.Header().Get("Content-Security-Policy"), signInScriptPolicy) {
 		t.Errorf("sign-in page policy %q does not allow its script", rec.Header().Get("Content-Security-Policy"))
 	}
-	if _, ceremony := signInCeremony(t, rec.Body.String()); ceremony.PublicKey.RPID != f.server.rp.id {
-		t.Errorf("sign-in rpId = %q, want %q", ceremony.PublicKey.RPID, f.server.rp.id)
+	if _, ceremony := signInCeremony(t, rec.Body.String()); ceremony.PublicKey.RPID != f.server.passkeys.rp.id {
+		t.Errorf("sign-in rpId = %q, want %q", ceremony.PublicKey.RPID, f.server.passkeys.rp.id)
 	}
 
 	cookie := f.signIn(t, rec, f.passkey)

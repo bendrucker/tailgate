@@ -1,6 +1,7 @@
 package authserver
 
 import (
+	"encoding/json"
 	"errors"
 	"net/http"
 	"net/netip"
@@ -23,7 +24,7 @@ type pendingAuthorization struct {
 	resource    string
 	subject     string
 	// passkey is the ceremony the page started, which the approval answers.
-	passkey passkeyCeremony
+	passkey ceremony
 	// replaceable are the person's live grants for this client and upstream
 	// that the page offered to replace.
 	replaceable []string
@@ -148,7 +149,8 @@ func (s *Server) serveConsent(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	passkey, options, err := s.beginPasskey(identity)
+	passkey, options := s.passkeys.approval(identity)
+	ceremony, err := json.Marshal(map[string]any{"enroll": passkey.creates(), "publicKey": options})
 	if err != nil {
 		s.logger.Error("starting the passkey ceremony", "sub", identity.Subject, "err", err)
 		s.renderClientError(w, http.StatusInternalServerError, redirectURI, state, "server_error", "tailgate could not start the passkey check",
@@ -174,7 +176,7 @@ func (s *Server) serveConsent(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	s.logger.Info("consent page shown", "client_id", logValue(clientID), "upstream", logValue(upstream), "sub", identity.Subject, "enroll", passkey.enroll)
+	s.logger.Info("consent page shown", "client_id", logValue(clientID), "upstream", logValue(upstream), "sub", identity.Subject, "enroll", passkey.creates())
 	s.renderConsent(w, consentPage{
 		Request:      handle,
 		ClientName:   client.ClientName,
@@ -185,8 +187,8 @@ func (s *Server) serveConsent(w http.ResponseWriter, r *http.Request) {
 		Resource:     resourceURL,
 		Person:       identity.Email,
 		PersonName:   displayName(identity),
-		Ceremony:     string(options),
-		Enroll:       passkey.enroll,
+		Ceremony:     string(ceremony),
+		Enroll:       passkey.creates(),
 		Existing:     existingRows(existing),
 	})
 }
@@ -257,12 +259,12 @@ func (s *Server) serveDecision(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if err := s.finishPasskey(identity, pending.passkey, r.PostForm.Get("credential")); err != nil {
-		s.logger.Warn("refusing an approval the person's passkey did not sign", "client_id", logValue(pending.clientID), "sub", identity.Subject, "enroll", pending.passkey.enroll, "err", logError(err))
+	if _, err := s.passkeys.finish(pending.passkey, r.PostForm.Get("credential")); err != nil {
+		s.logger.Warn("refusing an approval the person's passkey did not sign", "client_id", logValue(pending.clientID), "sub", identity.Subject, "enroll", pending.passkey.creates(), "err", logError(err))
 		redirectError(w, r, pending.redirectURI, pending.state, "access_denied", "the approval was not confirmed with the person's passkey")
 		return
 	}
-	if pending.passkey.enroll {
+	if pending.passkey.kind == ceremonyFirstUse {
 		// A warning every time, since nothing here can tell a person's first
 		// enrollment from one that follows a lost record, and the second is
 		// when someone else may have got there before them.

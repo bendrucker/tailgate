@@ -1,7 +1,6 @@
 package authserver
 
 import (
-	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -34,9 +33,9 @@ type enrollment struct {
 // enrollCeremony is a creation ceremony an enroll page started with a code,
 // bound to the person who started it and to the code's digest.
 type enrollCeremony struct {
-	subject   string
-	code      string
-	challenge []byte
+	subject  string
+	code     string
+	ceremony ceremony
 }
 
 // CreateEnrollment creates a single-use enrollment code for the person whose
@@ -156,18 +155,13 @@ func (s *Server) beginEnrollment(w http.ResponseWriter, identity auth.Identity, 
 		enrollError(w, http.StatusForbidden, "This enrollment link is for another person. Open it signed in to the tailnet as them.")
 		return
 	}
-	challenge := make([]byte, 32)
-	rand.Read(challenge)
-	var exclude []auth.Passkey
-	if !e.replace {
-		exclude = s.tokens.Passkeys(identity.Subject)
-	}
-	request, ok := s.ceremonies.put(enrollCeremony{subject: identity.Subject, code: digest(code), challenge: challenge})
+	cer, options := s.passkeys.enrollment(identity, e.replace)
+	request, ok := s.ceremonies.put(enrollCeremony{subject: identity.Subject, code: digest(code), ceremony: cer})
 	if !ok {
 		enrollError(w, http.StatusServiceUnavailable, "Too many enrollments are in progress. Try again in a few minutes.")
 		return
 	}
-	writeEnrollJSON(w, http.StatusOK, map[string]any{"request": request, "replace": e.replace, "publicKey": s.creationOptions(identity, challenge, exclude)})
+	writeEnrollJSON(w, http.StatusOK, map[string]any{"request": request, "replace": e.replace, "publicKey": options})
 }
 
 // finishEnrollment redeems the code with the credential the ceremony created.
@@ -183,11 +177,7 @@ func (s *Server) finishEnrollment(w http.ResponseWriter, identity auth.Identity,
 		enrollError(w, http.StatusBadRequest, "This enrollment link has expired or was already used. Ask for a new one.")
 		return
 	}
-	passkey, err := s.rp.verifyEnrollment(ceremony.challenge, credential)
-	if err == nil {
-		err = s.tokens.AddPasskey(identity.Subject, passkey, e.replace)
-	}
-	if err != nil {
+	if _, err := s.passkeys.finish(ceremony.ceremony, credential); err != nil {
 		s.logger.Warn("refusing a passkey enrollment", "sub", identity.Subject, "email", identity.Email, "err", logError(err))
 		enrollError(w, http.StatusBadRequest, "tailgate could not enroll this passkey, and the link is now used. Ask for a new one.")
 		return
