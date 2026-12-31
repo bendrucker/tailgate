@@ -117,7 +117,7 @@ func serve(ctx context.Context, logger *slog.Logger, in ingress, identify authse
 	// and the authorization server reaches the current one through the
 	// reloader for its upstream check, which is why the reloader is built
 	// before the router it will serve.
-	tokens := auth.NewTokens(tokenOptions(cfg.Node, logger, openKeychainAnchor)...)
+	tokens := auth.NewTokens(tokenOptions(cfg.Node, logger, openTokenAnchor)...)
 	routes := newReloader(opts.ConfigPath, cfg, opts.Level, logger)
 	defer routes.Close()
 
@@ -238,12 +238,13 @@ func reloadOnSignal(ctx context.Context, signals <-chan os.Signal, routes *reloa
 const tokenFileName = "tokens.json"
 
 // tokenOptions keeps the token tables in node.state_dir so they survive a
-// restart, under a key and generation that open reads from the keychain. With
-// no state_dir configured, tsnet picks its own directory and tailgate has
-// nowhere it is sure of to write, so the tables stay in memory. They stay in
-// memory too when the keychain is unavailable: on a build without it, or for
-// a binary the item's access list does not trust. That start logs why, and
-// the file is left for a start that can read it.
+// restart, under a key and generation that open reads from a systemd
+// credential or the keychain. With no state_dir configured, tsnet picks its
+// own directory and tailgate has nowhere it is sure of to write, so the tables
+// stay in memory. They stay in memory too when neither is available: on a
+// build without a keychain and no credential, or for a binary the item's
+// access list does not trust. That start logs why, and the file is left for a
+// start that can read it.
 func tokenOptions(node config.Node, logger *slog.Logger, open func(config.Node) (auth.Anchor, error)) []auth.TokensOption {
 	if node.StateDir == "" {
 		return nil
@@ -259,8 +260,12 @@ func tokenOptions(node config.Node, logger *slog.Logger, open func(config.Node) 
 	})}
 }
 
-// openKeychainAnchor opens the anchor in the keychain item for node.
-func openKeychainAnchor(node config.Node) (auth.Anchor, error) {
+// openTokenAnchor opens the anchor in the systemd credential when the unit
+// passed one, and in the keychain item for node otherwise.
+func openTokenAnchor(node config.Node) (auth.Anchor, error) {
+	if path, ok := credentialKeyPath(); ok {
+		return openCredentialAnchor(path, node.StateDir)
+	}
 	item, err := keychainItem(node)
 	if err != nil {
 		return nil, err
