@@ -74,7 +74,8 @@ func runDemo(logger *slog.Logger, level *slog.LevelVar) error {
 			return admin.Enroll(context.Background(), admin.SocketPath(cfg.Node.StateDir), admin.EnrollRequest{Email: login})
 		}),
 	})
-	return serve(context.Background(), logger, tailnet, tailnet.Identify, cfg, options{
+	in := funnel{endpoint: tailnet, node: cfg.Node, public: cfg.Ingress, timeout: joinTimeout}
+	return serve(context.Background(), logger, in, tailnet.Identify, cfg, options{
 		ConfigPath:     path,
 		Level:          level,
 		OpenAnchor:     func(config.Node) (auth.Anchor, error) { return openAnchor(new(fakeKeychain)) },
@@ -124,8 +125,9 @@ func promise(f func(string) (string, error)) js.Func {
 	})
 }
 
-// fakeTailnet is the ingress and the identity source. The page is on both ends
-// of every connection: request opens one, from the tailnet or the internet.
+// fakeTailnet is the Funnel endpoint and the identity source. The page is on
+// both ends of every connection: request opens one, from the tailnet or the
+// internet.
 type fakeTailnet struct {
 	fqdn   string
 	conns  chan net.Conn

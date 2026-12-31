@@ -13,10 +13,6 @@ import (
 	"github.com/bendrucker/tailgate/internal/resource"
 )
 
-// placeholderTailnet fills an unset node.tailnet, whose name tailgate learns
-// only by joining.
-const placeholderTailnet = "tailnet.invalid"
-
 type checkResult struct {
 	Path      string   `json:"path"`
 	Valid     bool     `json:"valid"`
