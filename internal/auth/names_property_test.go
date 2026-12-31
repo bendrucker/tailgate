@@ -12,9 +12,9 @@ import (
 // A name ParseGrantName accepts parses to itself, and one hostile twist to it,
 // a control character or a run past the limit, is refused.
 func TestParseGrantNameProperties(t *testing.T) {
-	// Letters, marks, numbers, punctuation, symbols, and spaces: what
-	// unicode.IsPrint accepts.
-	printable := hegel.Text().Categories([]string{"L", "M", "N", "P", "S", "Zs"}).MaxSize(MaxGrantNameLength)
+	// Letters, marks, numbers, punctuation, symbols, and the ASCII space: what
+	// unicode.IsPrint accepts. Other spaces, such as U+00A0, are refused.
+	printable := hegel.Text().Categories([]string{"L", "M", "N", "P", "S"}).IncludeCharacters(" ").MaxSize(MaxGrantNameLength)
 	hegel.Test(t, func(ht *hegel.T) {
 		raw := hegel.Draw(ht, printable)
 		name, err := ParseGrantName(raw)

@@ -208,7 +208,10 @@ func newIngress(cfg *config.Config, logger *slog.Logger, openLogin bool) (ingres
 			Relays:    cfg.Ingress.Relays(),
 			Logger:    logger,
 		})
-		return srv, nil, err
+		if err != nil {
+			return nil, nil, err
+		}
+		return tlsIngress{endpoint: srv, host: host, port: port}, nil, nil
 	}
 	node, err := tsnetserver.New(tsnetserver.Config{
 		Hostname:     cfg.Node.Hostname,
@@ -221,7 +224,8 @@ func newIngress(cfg *config.Config, logger *slog.Logger, openLogin bool) (ingres
 	if err != nil {
 		return nil, nil, err
 	}
-	return node, node.Identify, nil
+	in := funnel{endpoint: node, tailnet: node, node: cfg.Node, public: cfg.Ingress, timeout: joinTimeoutFor(options{OpenLoginURL: openLogin})}
+	return in, node.Identify, nil
 }
 
 // levelNames writes config.LevelTrace as TRACE, which slog would otherwise

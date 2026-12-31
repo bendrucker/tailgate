@@ -34,6 +34,8 @@ func (n *tailnetNode) ListenTailnet(int) (net.Listener, error) {
 	return ln, err
 }
 
+func (n *tailnetNode) Users(context.Context) ([]auth.Identity, error) { return nil, nil }
+
 func (n *tailnetNode) Identify(context.Context, netip.AddrPort) (auth.Identity, error) {
 	return auth.Identity{Subject: "1", Email: "you@example.com"}, nil
 }
@@ -43,7 +45,7 @@ func TestServeConsole(t *testing.T) {
 	writeConfig(t, path, "tailgate", "http://127.0.0.1:9000/mcp", "1")
 	for _, tc := range []struct {
 		name    string
-		node    ingress
+		node    endpoint
 		status  int
 		wantErr error
 		steps   []string
@@ -81,7 +83,9 @@ func TestServeConsole(t *testing.T) {
 			ctx, cancel := context.WithCancel(t.Context())
 			defer cancel()
 			served := make(chan error, 1)
-			go func() { served <- serve(ctx, discardLogger(), tc.node, identify, cfg, options{ConfigPath: path}) }()
+			node, _ := tc.node.(tailnet)
+			in := funnel{endpoint: tc.node, tailnet: node, node: cfg.Node, public: cfg.Ingress, timeout: joinTimeout}
+			go func() { served <- serve(ctx, discardLogger(), in, identify, cfg, options{ConfigPath: path}) }()
 
 			if tc.wantErr != nil {
 				if err := <-served; !errors.Is(err, tc.wantErr) {

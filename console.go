@@ -18,20 +18,14 @@ import (
 	"github.com/bendrucker/tailgate/internal/resource"
 )
 
-// tailnetListener is an ingress that can also listen on the tailnet alone,
-// which the admin console requires.
-type tailnetListener interface {
-	ListenTailnet(port int) (net.Listener, error)
-}
-
 // serveConsole serves the admin console on the tailnet until the returned stop
 // runs.
 func serveConsole(logger *slog.Logger, in ingress, admin *config.Admin, status consoleStatus, urls *resource.URLs, authServer *authserver.Server, identify authserver.Identify) (func(), error) {
-	tailnet, ok := in.(tailnetListener)
-	if !ok {
+	node := in.Tailnet()
+	if node == nil {
 		return nil, adminui.ErrNoListener
 	}
-	ln, err := tailnet.ListenTailnet(admin.Port)
+	ln, err := node.ListenTailnet(admin.Port)
 	if err != nil {
 		return nil, err
 	}
@@ -78,10 +72,8 @@ type consoleStatus struct {
 
 // tailnetDirectory is in's list of tailnet people, when it has one.
 func tailnetDirectory(in ingress) func(context.Context) ([]auth.Identity, error) {
-	if d, ok := in.(interface {
-		Users(ctx context.Context) ([]auth.Identity, error)
-	}); ok {
-		return d.Users
+	if node := in.Tailnet(); node != nil {
+		return node.Users
 	}
 	return nil
 }

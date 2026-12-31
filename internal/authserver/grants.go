@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
-	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -92,19 +91,17 @@ func (s *Server) serveGrantChange(w http.ResponseWriter, r *http.Request, identi
 		s.serveRename(w, r, identity)
 		return
 	}
-	id := r.PostForm.Get("grant")
-	grants := s.tokens.Grants(identity.Subject)
-	i := slices.IndexFunc(grants, func(g auth.GrantInfo) bool { return g.ID == id })
-	if id == "" || i < 0 {
+	grant, err := s.tokens.RevokeOwned(identity.Subject, r.PostForm.Get("grant"))
+	switch {
+	case errors.Is(err, auth.ErrGrantNotFound):
 		s.renderError(w, http.StatusNotFound, "Grant not found", "The grant has already expired or been revoked.")
 		return
-	}
-	if err := s.tokens.RevokeGrant(id); err != nil {
-		s.logger.Error("grant revoked by its person, but the revocation was not saved", "client_id", logValue(grants[i].ClientID), "resource", logValue(grants[i].Resource), "sub", identity.Subject, "err", err)
+	case err != nil:
+		s.logger.Error("grant revoked by its person, but the revocation was not saved", "client_id", logValue(grant.ClientID), "resource", logValue(grant.Resource), "sub", identity.Subject, "err", err)
 		s.renderFailure(w, http.StatusInternalServerError, "Revoked, but not saved", "The grant no longer works, but tailgate could not save the revocation.", err)
 		return
 	}
-	s.logger.Info("grant revoked by its person", "client_id", logValue(grants[i].ClientID), "resource", logValue(grants[i].Resource), "sub", identity.Subject)
+	s.logger.Info("grant revoked by its person", "client_id", logValue(grant.ClientID), "resource", logValue(grant.Resource), "sub", identity.Subject)
 	http.Redirect(w, r, GrantsPath, http.StatusSeeOther)
 }
 

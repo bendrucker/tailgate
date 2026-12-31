@@ -191,7 +191,7 @@ func (s *Server) replaceGrant(entry authorizationCode) {
 // rotation, or by another client, has leaked, and redeeming it revokes every
 // token its grant produced.
 func (s *Server) refresh(w http.ResponseWriter, form url.Values, clientID string) {
-	redemption, err := s.tokens.Redeem(form.Get("refresh_token"), clientID, func(grant auth.Grant) error {
+	refreshed, err := s.tokens.Refresh(form.Get("refresh_token"), clientID, func(grant auth.Grant) error {
 		if form.Has("resource") && form.Get("resource") != grant.Resource {
 			return &refusal{code: "invalid_target", description: "resource does not match the grant"}
 		}
@@ -202,26 +202,21 @@ func (s *Server) refresh(w http.ResponseWriter, form url.Values, clientID string
 	case errors.As(err, &refused):
 		s.writeOAuthError(w, refused.code, refused.description)
 		return
-	case err != nil:
-		if errors.Is(err, auth.ErrRefreshTokenLeaked) {
-			s.logger.Warn("refresh token leaked, revoking the tokens its grant issued", "client_id", logValue(clientID), "err", logError(err))
-		}
+	case errors.Is(err, auth.ErrRefreshTokenLeaked):
+		s.logger.Warn("refresh token leaked, revoking the tokens its grant issued", "client_id", logValue(clientID), "err", logError(err))
+	case errors.Is(err, auth.ErrGrantRevoked):
+		s.logger.Warn("refusing a refresh that raced its grant's revocation", "client_id", logValue(clientID), "err", logError(err))
+	}
+	if err != nil {
 		s.writeOAuthError(w, "invalid_grant", "the refresh token is unknown, expired, already used, or belongs to another client")
 		return
 	}
-	if redemption.Untracked {
+	if refreshed.Untracked {
 		s.logger.Warn("consumed refresh token record has no room for this grant, so a reuse of this token cannot revoke it", "client_id", logValue(clientID))
 	}
-	grant := redemption.Grant
-
-	issued, err := s.tokens.Issue(grant)
-	if err != nil {
-		s.logger.Warn("refusing a refresh that raced its grant's revocation", "client_id", logValue(clientID), "err", logError(err))
-		s.writeOAuthError(w, "invalid_grant", "the refresh token is unknown, expired, already used, or belongs to another client")
-		return
-	}
+	grant := refreshed.Grant
 	s.logger.Info("refreshed tokens", "client_id", logValue(clientID), "sub", grant.Identity.Subject, "resource", logValue(grant.Resource))
-	s.writeTokens(w, issued)
+	s.writeTokens(w, refreshed.Issued)
 }
 
 func (s *Server) writeTokens(w http.ResponseWriter, issued auth.Issued) {

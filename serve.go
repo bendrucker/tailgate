@@ -3,11 +3,8 @@ package main
 import (
 	"context"
 	"errors"
-	"fmt"
 	"log/slog"
-	"net"
 	"net/http"
-	"net/netip"
 	"os"
 	"os/signal"
 	"path/filepath"
@@ -22,7 +19,6 @@ import (
 	"github.com/bendrucker/tailgate/internal/config"
 	"github.com/bendrucker/tailgate/internal/resource"
 	"github.com/bendrucker/tailgate/internal/router"
-	"github.com/bendrucker/tailgate/internal/tlsingress"
 )
 
 const (
@@ -36,15 +32,6 @@ const (
 	// separate so a transport that spends the entire drain budget still leaves
 	// those connections a window to close cleanly rather than being severed.
 	closeTimeout = 10 * time.Second
-	// joinTimeout bounds an unattended join. A node with no auth key and no
-	// saved state cannot authenticate itself, and tsnet's fallback is to print
-	// a login URL every few seconds forever. Under launchd nobody reads that
-	// log, so an unbounded wait is a process launchd considers healthy while it
-	// serves nothing.
-	joinTimeout = 90 * time.Second
-	// interactiveJoinTimeout bounds a join that --open-login put in front of a
-	// person, whose approval takes longer than any network round trip.
-	interactiveJoinTimeout = 5 * time.Minute
 )
 
 // options carries the invocation's run-mode choices, which are the caller's
@@ -67,27 +54,13 @@ type options struct {
 	ClientMetadata *http.Client
 }
 
-// ingress is how tailgate is reached. Up brings it online and reports the host
-// every canonical URL is built from, Listen accepts its connections, and
-// Addresses reports where each came from. StopAccepting and Close are the two
-// shutdown steps the transport drain sits between. *tsnetserver.Server
-// implements it, and a test's stand-in lets the startup and shutdown sequence
-// run without a control server.
-type ingress interface {
-	Up(ctx context.Context) (string, error)
-	Listen() (net.Listener, error)
-	Addresses(c net.Conn) (client netip.Addr, peer netip.AddrPort, hasPeer bool)
-	StopAccepting() error
-	Close() error
-}
-
 // serve runs tailgate on in until ctx is canceled or the listener fails, with
 // identify resolving the person behind a consent page. The ingress is brought
 // up here rather than built here, so the whole sequence runs against a tailnet
 // or against a test's stand-in for one.
 //
 // The order is forced by what each step learns from the one before it: the
-// canonical resource URLs need the FQDN the join reports, the authorization
+// canonical resource URLs need the origin the ingress reports, the authorization
 // server needs those URLs and identify, and the router needs all of it.
 // Nothing serves until every one of them succeeds, so a startup failure is
 // downtime rather than an unauthenticated window.
@@ -97,21 +70,13 @@ func serve(ctx context.Context, logger *slog.Logger, in ingress, identify authse
 	// conflict.
 	defer in.Close()
 
-	fqdn, err := joinTailnet(ctx, in, joinTimeoutFor(opts))
+	public, err := in.Up(ctx)
 	if err != nil {
 		return err
 	}
-	logger.Info("ingress up", "mode", cfg.Ingress.ModeName(), "host", fqdn, "consent", cfg.Consent.Profile())
+	logger.Info("ingress up", "mode", cfg.Ingress.ModeName(), "host", public.host, "consent", cfg.Consent.Profile())
 
-	if err := expectedFQDN(cfg.Node, fqdn); err != nil {
-		return err
-	}
-	port, err := publicPort(cfg, fqdn)
-	if err != nil {
-		return err
-	}
-
-	urls, err := resource.NewURLs(fqdn, port)
+	urls, err := resource.NewURLs(public.host, public.port)
 	if err != nil {
 		return err
 	}
@@ -154,7 +119,7 @@ func serve(ctx context.Context, logger *slog.Logger, in ingress, identify authse
 	}
 
 	status := consoleStatus{
-		fqdn: strings.TrimSuffix(fqdn, "."), started: time.Now(), persistent: len(stateFile) > 0,
+		fqdn: strings.TrimSuffix(public.host, "."), started: time.Now(), persistent: len(stateFile) > 0,
 		routes: routes, tokens: tokens, tailnet: tailnetDirectory(in),
 	}
 	if cfg.Node.StateDir != "" {
@@ -198,11 +163,7 @@ func serve(ctx context.Context, logger *slog.Logger, in ingress, identify authse
 		return err
 	}
 
-	served := logRequests(logger, routes)
-	if cfg.Ingress.ModeName() == config.IngressTLS {
-		served = tlsingress.RequireHost(fqdn, port, served)
-	}
-	server := router.Server(served, in.Addresses)
+	server := router.Server(in.Wrap(logRequests(logger, routes)), in.Addresses)
 	serving := make(chan error, 1)
 	go func() { serving <- server.Serve(listener) }()
 
@@ -294,75 +255,6 @@ func openKeychainAnchor(node config.Node) (auth.Anchor, error) {
 	return openAnchor(item)
 }
 
-// joinTimeoutFor reports how long tailgate waits for the join, which depends
-// on what it is waiting for: an unattended start has only the auth key it was
-// given, while --open-login is waiting on a person to approve a login in a
-// browser.
-func joinTimeoutFor(opts options) time.Duration {
-	if opts.OpenLoginURL {
-		return interactiveJoinTimeout
-	}
-	return joinTimeout
-}
-
-// joinTailnet bounds the join, so a node that cannot authenticate is a startup
-// failure rather than a process that runs forever without serving.
-//
-// The error names both remedies, since the log it lands in is all a launchd
-// deployment leaves behind.
-func joinTailnet(ctx context.Context, in ingress, timeout time.Duration) (string, error) {
-	joining, cancel := context.WithTimeout(ctx, timeout)
-	defer cancel()
-
-	fqdn, err := in.Up(joining)
-	switch {
-	case err == nil:
-		return fqdn, nil
-	// A canceled parent is the signal that asked tailgate to stop, which main
-	// reports as the shutdown it is rather than a failure to join.
-	case ctx.Err() != nil:
-		return "", err
-	case errors.Is(err, context.DeadlineExceeded):
-		return "", fmt.Errorf("the node did not join within %s. Set TS_AUTHKEY to join unattended, or run once with --open-login on a machine with a browser to authorize interactively. The node key persists in the configured state_dir, so later starts do not log in again: %w", timeout, err)
-	default:
-		return "", err
-	}
-}
-
-// expectedFQDN checks the name the join reported against the one the config
-// names, when it names one.
-//
-// The control server decides the node's name: a hostname already taken comes
-// back with a suffix appended. Every canonical resource URI is built from that
-// name, so an unexpected one silently shifts every audience away from the URL
-// each client was configured with, and each request fails at the audience
-// check with nothing pointing at the cause. Refusing to serve reports it once,
-// at startup, against the name a reviewer can compare to the config.
-func expectedFQDN(node config.Node, joined string) error {
-	expected := node.FQDN()
-	if expected == "" {
-		return nil
-	}
-	if actual := strings.ToLower(strings.TrimSuffix(joined, ".")); actual != strings.ToLower(expected) {
-		return fmt.Errorf("joined the tailnet as %q, but the config expects %q: every resource URI would differ from the one clients were configured with", actual, expected)
-	}
-	return nil
-}
-
-// publicPort is the port every canonical URL names: the public URL's under
-// TLS ingress, and node.port under Funnel, where a configured public URL must
-// name the host the node joined as.
-func publicPort(cfg *config.Config, joined string) (int, error) {
-	host, port, ok := cfg.Ingress.Public()
-	if cfg.Ingress.ModeName() == config.IngressTLS {
-		return port, nil
-	}
-	if ok && host != strings.ToLower(strings.TrimSuffix(joined, ".")) {
-		return 0, fmt.Errorf("joined the tailnet as %q, but ingress.public_url names %q", joined, host)
-	}
-	return cfg.Node.Port, nil
-}
-
 // connections is the shutdown half of *http.Server. drain takes it as an
 // interface because a real http.Server that never served returns from Shutdown
 // before it has done anything, which leaves the end of the chain unobservable.
@@ -375,7 +267,7 @@ type connections interface {
 // anything down. Transports drain ahead of the HTTP server because the server
 // waits on handlers the transports are still holding open, and the ingress
 // closes last, once nothing it carries is still in flight.
-func drain(logger *slog.Logger, in ingress, server connections, rt served) error {
+func drain(logger *slog.Logger, in closer, server connections, rt served) error {
 	logger.Info("draining", "timeout", drainTimeout)
 
 	stopped := in.StopAccepting()

@@ -76,12 +76,11 @@ func buildOffline(cfg *config.Config) error {
 	}
 	defer in.Close()
 
-	host := offlineHost(cfg)
-	port, err := publicPort(cfg, host)
+	public, err := in.Offline()
 	if err != nil {
 		return err
 	}
-	urls, err := resource.NewURLs(host, port)
+	urls, err := resource.NewURLs(public.host, public.port)
 	if err != nil {
 		return err
 	}
@@ -90,20 +89,4 @@ func buildOffline(cfg *config.Config) error {
 		return err
 	}
 	return rt.Close()
-}
-
-// offlineHost is the host the ingress would report once up, or a stand-in
-// when only joining the tailnet can tell.
-func offlineHost(cfg *config.Config) string {
-	public, _, hasPublic := cfg.Ingress.Public()
-	switch {
-	case cfg.Ingress.ModeName() == config.IngressTLS:
-		return public
-	case cfg.Node.FQDN() != "":
-		return cfg.Node.FQDN()
-	case hasPublic:
-		return public
-	default:
-		return cfg.Node.Hostname + "." + placeholderTailnet
-	}
 }
