@@ -30,7 +30,7 @@ func (s *Server) servePasskeyFailure(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
-	identity, err := s.requester(r)
+	identity, err := s.profile.identify(r)
 	if err != nil || identity.Subject != pending.subject {
 		http.Error(w, "forbidden", http.StatusForbidden)
 		return
@@ -39,7 +39,7 @@ func (s *Server) servePasskeyFailure(w http.ResponseWriter, r *http.Request) {
 		"client_id", logValue(pending.clientID),
 		"upstream", logValue(pending.upstream),
 		"sub", identity.Subject,
-		"enroll", pending.passkey.enroll,
+		"enroll", pending.passkey.registers(),
 		"error", reportField(r.PostForm.Get("name")),
 		"message", reportField(r.PostForm.Get("message")),
 		"user_agent", reportField(r.UserAgent()),

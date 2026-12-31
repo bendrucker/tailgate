@@ -63,6 +63,13 @@ func (f *fakeIdentify) identify(_ context.Context, _ netip.AddrPort) (auth.Ident
 	return f.who, f.err
 }
 
+// set changes who the fake names from now on, or the error it refuses with.
+func (f *fakeIdentify) set(who auth.Identity, err error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.who, f.err = who, err
+}
+
 func (f *fakeIdentify) count() int {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -138,7 +145,7 @@ type fixture struct {
 	fetches    *atomic.Int64
 }
 
-func newFixture(t testing.TB) *fixture {
+func newFixture(t testing.TB, edits ...func(*Options)) *fixture {
 	t.Helper()
 	clock := &testClock{now: time.Unix(1_800_000_000, 0)}
 
@@ -166,7 +173,7 @@ func newFixture(t testing.TB) *fixture {
 	tokens := auth.NewTokens(auth.WithClock(clock.Now))
 	identify := &fakeIdentify{who: person()}
 	policy := &fakePolicy{}
-	server, err := New(Options{
+	opts := Options{
 		Resources:   urls,
 		HasUpstream: func(name string) bool { return name == testUpstream || name == "other" },
 		Authorize:   policy.authorize,
@@ -178,7 +185,11 @@ func newFixture(t testing.TB) *fixture {
 		// Most tests enroll the person's passkey on their first approval.
 		// The enrollment code tests turn it off.
 		FirstUseEnrollment: true,
-	})
+	}
+	for _, edit := range edits {
+		edit(&opts)
+	}
+	server, err := New(opts)
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}
@@ -748,7 +759,7 @@ func TestAuthorizeRefusesUnidentifiedPeersBeforeFetching(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newFixture(t)
-			f.server.identify = tc.identify.identify
+			f.identify.set(tc.identify.who, tc.identify.err)
 			rec := f.get(AuthorizePath, f.authorizeQuery(), true)
 			if rec.Code != http.StatusForbidden {
 				t.Fatalf("status = %d, want 403: %s", rec.Code, rec.Body.String())
@@ -997,7 +1008,7 @@ func TestDecisionRefusals(t *testing.T) {
 			f := newFixture(t)
 			request := f.consent(t, f.authorizeQuery())
 			if tc.identify != nil {
-				f.server.identify = tc.identify.identify
+				f.identify.set(tc.identify.who, tc.identify.err)
 			}
 			f.clock.Advance(tc.advance)
 			if tc.revoke {

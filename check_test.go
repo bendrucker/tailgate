@@ -22,14 +22,16 @@ func TestCheck(t *testing.T) {
 }`
 
 	for _, tc := range []struct {
-		name    string
-		raw     string
-		mode    os.FileMode
-		args    []string
-		code    int
-		stdout  string
-		stderr  string
-		jsonOut *checkResult
+		name string
+		raw  string
+		mode os.FileMode
+		// stateMode is the mode of the directory STATE names, 0700 when zero.
+		stateMode os.FileMode
+		args      []string
+		code      int
+		stdout    string
+		stderr    string
+		jsonOut   *checkResult
 	}{
 		{
 			name:   "valid config reports consent and upstreams",
@@ -83,6 +85,17 @@ func TestCheck(t *testing.T) {
 			stderr: "tailgate check: tlsingress: stat /nonexistent/cert.pem: no such file or directory\n",
 		},
 		{
+			name: "tls ingress with a state dir readable beyond its owner is refused",
+			raw: `{
+  "node": {"state_dir": "STATE"},
+  "ingress": {"mode": "tls", "public_url": "https://mcp.example.com", "listen": ":8443"},
+  "consent": {"identity": "passkey", "people": [{"id": "1", "email": "you@example.com"}]},
+}`,
+			stateMode: 0o755,
+			code:      1,
+			stderr:    "tailgate check: state dir STATE is mode 0755, readable beyond its owner, and it holds the token file, the admin socket, and the ACME account key\n",
+		},
+		{
 			name:   "unexpected argument is a usage error",
 			raw:    valid,
 			args:   []string{"extra"},
@@ -96,7 +109,15 @@ func TestCheck(t *testing.T) {
 			if mode == 0 {
 				mode = 0o600
 			}
-			raw := strings.ReplaceAll(tc.raw, "STATE", t.TempDir())
+			state := t.TempDir()
+			stateMode := tc.stateMode
+			if stateMode == 0 {
+				stateMode = 0o700
+			}
+			if err := os.Chmod(state, stateMode); err != nil {
+				t.Fatal(err)
+			}
+			raw := strings.ReplaceAll(tc.raw, "STATE", state)
 			if err := os.WriteFile(path, []byte(raw), 0o600); err != nil {
 				t.Fatal(err)
 			}
@@ -126,7 +147,7 @@ func TestCheck(t *testing.T) {
 			if diff := cmp.Diff(strings.ReplaceAll(tc.stdout, "CONFIG", path), stdout.String()); diff != "" {
 				t.Errorf("stdout differs:\n%s", diff)
 			}
-			if diff := cmp.Diff(strings.ReplaceAll(tc.stderr, "CONFIG", path), stderr.String()); diff != "" {
+			if diff := cmp.Diff(strings.NewReplacer("CONFIG", path, "STATE", state).Replace(tc.stderr), stderr.String()); diff != "" {
 				t.Errorf("stderr differs:\n%s", diff)
 			}
 		})

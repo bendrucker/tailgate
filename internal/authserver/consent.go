@@ -26,7 +26,7 @@ var consentScript string
 
 var consentScriptPolicy = scriptPolicy(consentScript)
 
-// enrollScript runs the creation ceremony on the enroll page, which allows it
+// enrollScript runs the registration ceremony on the enroll page, which allows it
 // by digest the same way.
 //
 //go:embed enroll.js
@@ -153,11 +153,10 @@ func (s *Server) renderClientError(w http.ResponseWriter, status int, redirectUR
 	s.renderPage(w, status, "error", page, "")
 }
 
-// renderNotOnTailnet answers a browser that reached /authorize over
-// Funnel. The connection carries no tailnet identity to resolve, so
-// identification is impossible there.
+// renderNotOnTailnet answers a request over Funnel under the tailnet profile,
+// whose connection doesn't carry a tailnet peer to resolve.
 func (s *Server) renderNotOnTailnet(w http.ResponseWriter) {
-	s.renderError(w, http.StatusForbidden, "Open this page from your tailnet", "Authorizing a client requires knowing who you are, and only a connection from a device on the tailnet carries that. Open the same URL from a device signed in to the tailnet.")
+	s.renderError(w, http.StatusForbidden, "Open this page from your tailnet", "This page needs to know who you are, and only a connection from a device on the tailnet tells tailgate that. Open the same URL from a device signed in to the tailnet.")
 }
 
 // renderPage writes a page under a policy that allows no script, unless

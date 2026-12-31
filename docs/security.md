@@ -108,7 +108,7 @@ With a session, consent checks policy, fetches the client's document, and render
 
 ### Enrollment
 
-With `state_dir` set, a passkey enrolls only through a code the operator issues. `tailgate enroll <login>` asks the running process over `state_dir/admin.sock`, a `0600` socket in the owner-only directory, so issuing one takes tailgate's user on the host. The command prints `https://<origin>/enroll#<code>`:
+With `state_dir` set, a passkey enrolls only through a code the operator issues. `tailgate enroll <login>` asks the running process over `state_dir/admin.sock`, a `0600` socket in the owner-only directory, so issuing one takes tailgate's user on the host. tailgate refuses to start, under either ingress, when `state_dir` already exists and is readable beyond its owner. The command prints `https://<origin>/enroll#<code>`:
 
 - The code is 32 random bytes, stored as its digest, bound to one login, single use, and valid for fifteen minutes. At most 64 are outstanding.
 - It is in the URL fragment, which browsers never send in a request, and the page posts it to `/enroll`.
