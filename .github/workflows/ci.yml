@@ -76,6 +76,29 @@ jobs:
         run: go test -race ./...
       - *go-cache-save
 
+  # The js build swaps a fake in for the tailnet, the keychain, and the servers
+  # around tailgate, so it breaks when one of them leaks past its interface.
+  wasm:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      - *go-cache-paths
+      - *go-cache-restore
+      - name: build
+        env:
+          GOOS: js
+          GOARCH: wasm
+        run: go build -o /dev/null .
+      - *go-cache-save
+
   # macOS runners are scarce, so a pull request that changes only docs or other
   # workflows skips darwin. A push to main repeats what its pull request ran, so
   # there darwin runs only to save a cache for new modules.
@@ -185,7 +208,7 @@ jobs:
   # builds on macOS before anything ships.
   build:
     if: always()
-    needs: [lint, test, modules, workflows]
+    needs: [lint, test, wasm, modules, workflows]
     runs-on: ubuntu-slim
     permissions: {}
     steps:
