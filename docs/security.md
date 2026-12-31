@@ -105,7 +105,7 @@ A request to `/authorize` or `/grants` with no session gets a sign-in page befor
 - The user handle picks the configured person, and the assertion is verified against that person's passkeys alone, with the same checks as approval.
 - Success sets `__Host-tailgate-session`: `Secure`, `HttpOnly`, `Path=/`, and `SameSite=Lax`, since a client sends the browser to `/authorize` with a cross-site navigation. The value is 32 random bytes, stored as its digest, valid for twelve hours. A person holds at most eight sessions, and the oldest gives way.
 
-With a session, consent checks policy, fetches the client's document, and renders the page as under the tailnet profile. The approval is still signed with a passkey over the page's own challenge, so a stolen session cookie lets its holder see a consent page and nothing more. The first approval in a session takes two passkey prompts, and later ones take one.
+With a session, consent checks policy, fetches the client's document, and renders the page as under the tailnet profile. The approval is still signed with a passkey over the page's own challenge, so a stolen session cookie can't approve a client. Until the session expires, its holder can see consent pages and use `/grants`, which needs no passkey, to list, rename, and revoke that person's grants. The first approval in a session takes two passkey prompts, and later ones take one.
 
 ### Enrollment
 
