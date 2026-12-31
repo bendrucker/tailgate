@@ -30,7 +30,7 @@ These come from research against pinned sources plus an end-to-end proxy test. D
 - **No shared secret.** `token_endpoint_auth_methods_supported`, if present, must include `none`, whatever `token_endpoint_auth_method` prefers. Without that list, `token_endpoint_auth_method` must be `none` or absent. ChatGPT lists `none` and prefers `private_key_jwt`. A `client_secret` or `client_secret_expires_at` in the document refuses it. A token request carrying `client_secret` gets `invalid_client`.
 - **Metadata advertises `client_id_metadata_document_supported: true`.**
 - **Fetching is an egress path.** Never a private, loopback, link-local, or tailnet target, checked after DNS resolution. No redirects. Bounded size, 16 KiB here. Cache within the document's `Cache-Control`, clamped to tailgate's own bounds, and never cache a failure.
-- **`redirect_uri` matches exactly**, with the one exception RFC 8252 §7.3 requires: when both URIs are `http` on `127.0.0.1`, `[::1]`, or `localhost`, the port is ignored. The consent page shows the client host and the redirect host, because a hosted client naming a `localhost` redirect is the impersonation case the draft calls out.
+- **`redirect_uri` matches exactly**, with the one exception RFC 8252 §7.3 requires: when both URIs are `http` on `127.0.0.1`, `[::1]`, or `localhost`, the port is ignored. The consent page shows the client host and the redirect host, both outside the folded details, because a hosted client naming a `localhost` redirect is the impersonation case the draft calls out.
 
 ### tsnet and Funnel, Pinned at `tailscale.com v1.106.8`
 

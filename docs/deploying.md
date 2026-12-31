@@ -392,12 +392,12 @@ There is no registration or client secret: a client identifies itself with a [Cl
 
 1. Give the client the upstream's URL, `https://<node>.<tailnet>.ts.net/mcp/<name>`. It discovers the authorization server from the `401`. If it asks for an authorization server URL, give tailgate's origin.
 2. Open the authorization link on a device on the tailnet. Consent identifies you by the connection, so a browser on the public internet is told to move.
-3. Check the client, the host publishing its metadata document, and the upstream. The page warns when the code will go to a different host, and shows the rest under Request details.
+3. Check the client, the host publishing its metadata document, where approving returns to, and the upstream. The page warns when that is not the client's own host, and shows the rest under Request details.
 4. Approve with a passkey. The token covers that one upstream, and the client refreshes it on its own for thirty days.
 
 <p align="center">
   <img src="images/not-on-tailnet.png" width="380" align="top" alt="The page a browser on the public internet gets at /authorize, telling the person to open the same URL from a device on the tailnet.">
-  <img src="images/consent-redirect-warning.png" width="380" align="top" alt="The consent page for a client whose redirect goes to localhost, warning that the code is sent to a different host than the one that published the client's metadata document.">
+  <img src="images/consent-redirect-warning.png" width="380" align="top" alt="The consent page for a client whose redirect goes to localhost, warning that the code goes to a program on the computer and that tailgate cannot tell which one.">
 </p>
 
 ### Passkeys

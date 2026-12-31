@@ -71,7 +71,7 @@ Fetching a stranger's URL is an egress path, so it waits until tailgate has iden
 - caps the document at 16 KiB and the response headers at 32 KiB
 - never caches a failure
 
-The `redirect_uri` must exactly match the document, except the loopback port [RFC 8252](https://www.rfc-editor.org/rfc/rfc8252#section-7.3) requires, and there the rest is compared as written with no userinfo on either side. The consent page shows the document's host beside the name the document claims, which is cut to 128 characters and stripped of control and bidirectional-override characters. It warns by name when the code goes elsewhere, since a hosted client naming a `localhost` redirect is the impersonation the draft warns about.
+The `redirect_uri` must exactly match the document, except the loopback port [RFC 8252](https://www.rfc-editor.org/rfc/rfc8252#section-7.3) requires, and there the rest is compared as written with no userinfo on either side. The consent page shows the document's host beside the name the document claims, which is cut to 128 characters and stripped of control and bidirectional-override characters. It always names where the code goes, and warns when that is not the client's own host. A `localhost` redirect or an app's own scheme gets a stronger warning: any program can listen on the port or claim the scheme, so the document proves nothing about which one receives the code.
 
 A document registering a redirect URI with a `javascript`, `data`, `vbscript`, `file`, `blob`, or `about` scheme is refused. A request that fails after its redirect URI validates and before a consent page is shown gets an error page with a link that carries the error to the client, never a redirect, so a request built to fail cannot send a tailnet visitor to a registered URI unasked ([RFC 9700](https://www.rfc-editor.org/rfc/rfc9700#section-4.11)). Once a person answers a consent page, errors redirect.
 
@@ -205,6 +205,18 @@ The OAuth endpoints answer in OAuth's grammar, since no client probes them for a
 - `WWW-Authenticate` values are reduced to printable ASCII with quotes and backslashes escaped, blocking header splitting.
 - Authorization-server forms cap at 64 KiB, and `/authorize` and `/token` answer `Cache-Control: no-store`.
 - `debug` logs header names. `trace` logs values, but `Authorization`, `Proxy-Authorization`, and `Cookie` show only a scheme or cookie name and a 12-digit SHA-256 fingerprint. Any other header is logged as sent, so a secret in a custom header shows at trace.
+
+## Departures From the Specs
+
+Each of these is a SHOULD or a MAY that tailgate reads differently, on purpose.
+
+| Spec | tailgate |
+| --- | --- |
+| Redirect automatically only to a trusted URI ([OAuth 2.1](https://datatracker.ietf.org/doc/html/draft-ietf-oauth-v2-1-13#section-7.12.2)) | Once a person answers the consent page, approving or denying redirects to the client. The page has already named where that goes, and a client that never hears of a denial waits for it. |
+| Refuse an app scheme with no period ([OAuth 2.1](https://datatracker.ietf.org/doc/html/draft-ietf-oauth-v2-1-13#section-2.3.1)) | Accepted. The consent page warns that tailgate cannot tell which app opens the link. |
+| Accept an uppercase scheme or host in `resource` (MCP) | Compared byte for byte, so no two spellings of a resource pass different checks. |
+| Authenticate a client that publishes a key ([CIMD](https://datatracker.ietf.org/doc/html/draft-ietf-oauth-client-id-metadata-document-00#section-6.2)) | A client whose document also lists `none` is served as a public client, bound by PKCE and refresh rotation. |
+| Keep a client document under 5 KB, and follow its cache headers (CIMD) | Up to 16 KiB, cached for at least a minute and at most a day whatever the headers say. |
 
 ## Known Limitations
 
