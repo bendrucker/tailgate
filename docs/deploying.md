@@ -45,6 +45,25 @@ Its access list trusts tailgate's designated requirement, and macOS binds it to 
 
 Deleting the item ends every persisted grant, because `tokens.json` no longer verifies and is moved aside. Deleting `tokens.json` alone does the same and keeps the key.
 
+#### Linux
+
+Linux doesn't offer a keychain that trusts one binary, so the boundary there is the user tailgate runs as. Give it a system user of its own and pass the key as a [systemd credential](https://systemd.io/CREDENTIALS/), encrypted under the host key, which only root can read. Create it once as root:
+
+```sh
+mkdir -p /etc/credstore.encrypted
+head -c 32 /dev/urandom | systemd-creds encrypt --with-key=host --name=tailgate-token-key - /etc/credstore.encrypted/tailgate-token-key
+```
+
+`LoadCredentialEncrypted=tailgate-token-key` in the unit, shown in [Running as a Service](#running-as-a-service), has systemd decrypt it on each start into the unit's `$CREDENTIALS_DIRECTORY`, readable by tailgate's user alone. When that file is present, tailgate reads the key from it instead of the keychain. The generation is in `state_dir/tokens.generation`, since a credential is read-only to the service.
+
+Compared with the keychain:
+
+- The host key is `/var/lib/systemd/credential.secret`, on the same machine. The encrypted file alone doesn't reveal the token key, but a disk image or a backup that includes both files does.
+- Any process running as tailgate's user, and root, can read the key. With a dedicated user, that is tailgate alone.
+- The generation file is protected by file permissions, not the keychain. Restoring `tokens.json` and `tokens.generation` together from a backup restores that backup's grants, where the keychain would refuse them. Doing that takes tailgate's user or root.
+
+A key that is missing, not 32 bytes, or readable by other users is logged and grants stay in memory for that run. Removing the credential and the unit line ends every persisted grant, as deleting the keychain item does.
+
 ### Gatekeeper
 
 The release binary is not notarized. Installed by mise it runs as is, since Gatekeeper assesses only binaries marked `com.apple.quarantine` and mise doesn't set it. A browser download is quarantined and refused. Verify the attestation, then clear the attribute:
@@ -291,7 +310,7 @@ Run tailgate as a user that exists for it and owns both paths. The process faces
 
 tailgate logs to stderr. launchd discards it unless the job names a `StandardErrorPath`, and with it the line saying the [token key](#the-token-key) was unavailable. The log names every caller and client, so create the file owner-only. systemd keeps stderr in the journal.
 
-[The Token Key](#the-token-key) covers a LaunchAgent and a root LaunchDaemon. Under any other arrangement, look for `token key unavailable` in the first start's log.
+[The Token Key](#the-token-key) covers a LaunchAgent, a root LaunchDaemon, and a systemd unit. Under any other arrangement, look for `token key unavailable` in the first start's log.
 
 Set `TS_AUTHKEY` for the first start so the node joins unattended. Later starts reuse the node key. launchd sketch, as a LaunchDaemon:
 
@@ -326,10 +345,19 @@ ExecStart=/usr/local/bin/tailgate --config /etc/tailgate.hujson
 ExecReload=/bin/kill -HUP $MAINPID
 User=tailgate
 UMask=0077
+StateDirectory=tailgate
+StateDirectoryMode=0700
+LoadCredentialEncrypted=tailgate-token-key
 EnvironmentFile=-/etc/tailgate.env
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
 Restart=always
 TimeoutStopSec=60
 ```
+
+`StateDirectory=tailgate` matches `"state_dir": "/var/lib/tailgate"`. `LoadCredentialEncrypted=` loads the [token key](#linux).
 
 A LaunchDaemon plist and a unit file are normally world-readable, and an auth key written in one is too. Either way of handling that works:
 
