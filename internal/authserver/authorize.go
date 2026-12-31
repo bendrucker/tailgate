@@ -183,7 +183,7 @@ func (s *Server) serveConsent(w http.ResponseWriter, r *http.Request) {
 		PersonName:   displayName(identity),
 		Ceremony:     string(ceremony),
 		Enroll:       passkey.registers(),
-		Existing:     existingRows(existing),
+		Existing:     existingRows(existing, s.now()),
 	})
 }
 
@@ -251,6 +251,15 @@ func (s *Server) serveDecision(w http.ResponseWriter, r *http.Request) {
 		redirectError(w, r, pending.redirectURI, pending.state, "access_denied", "the consent form named a grant to replace that it did not offer")
 		return
 	}
+	name, err := auth.ParseGrantName(r.PostForm.Get("name"))
+	if err != nil {
+		s.logger.Warn("refusing an approval with an invalid name", "client_id", logValue(pending.clientID), "sub", identity.Subject, "err", err)
+		redirectError(w, r, pending.redirectURI, pending.state, "access_denied", "the consent form's name for the connection was not valid")
+		return
+	}
+	if name == "" && replaces != "" {
+		name = s.grantName(identity.Subject, replaces)
+	}
 
 	if _, err := s.passkeys.finish(pending.passkey, r.PostForm.Get("credential")); err != nil {
 		s.logger.Warn("refusing an approval the person's passkey did not sign", "client_id", logValue(pending.clientID), "sub", identity.Subject, "enroll", pending.passkey.registers(), "err", logError(err))
@@ -269,6 +278,7 @@ func (s *Server) serveDecision(w http.ResponseWriter, r *http.Request) {
 			Identity: identity,
 			ClientID: pending.clientID,
 			Resource: pending.resource,
+			Name:     name,
 		},
 		redirectURI: pending.redirectURI,
 		challenge:   pending.challenge,
@@ -304,6 +314,17 @@ func (s *Server) existingGrants(subject, clientID, resourceURL string) []auth.Gr
 	return slices.DeleteFunc(s.tokens.Grants(subject), func(g auth.GrantInfo) bool {
 		return g.ClientID != clientID || g.Resource != resourceURL
 	})
+}
+
+// grantName is the name of the person's grant id, which an approval that
+// replaces it and names nothing carries forward.
+func (s *Server) grantName(subject, id string) string {
+	for _, g := range s.tokens.Grants(subject) {
+		if g.ID == id {
+			return g.Name
+		}
+	}
+	return ""
 }
 
 func grantIDs(grants []auth.GrantInfo) []string {

@@ -151,7 +151,7 @@ func TestConsentPageDescribesTheChoice(t *testing.T) {
 	f := newFixture(t)
 	f.redeem(t, f.codeForm(f.authorize(t)))
 	page := f.get(AuthorizePath, f.authorizeQuery(), true).Body.String()
-	for _, want := range []string{"Claude already has a token for docs", "Replace the one approved", "Last refreshed", "Keep both", "formnovalidate"} {
+	for _, want := range []string{"Claude already has a token for docs", "Replace the one approved", "Refreshed", "Keep both", `name="name"`, "formnovalidate"} {
 		if !strings.Contains(page, want) {
 			t.Errorf("consent page lacks %q", want)
 		}
