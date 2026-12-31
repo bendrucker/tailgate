@@ -27,6 +27,7 @@ Commands:
   serve     Serve the configured upstreams (the default).
   check     Validate the config without joining the tailnet.
   reload    Reload the running tailgate's config and report the outcome.
+  status    Report the running tailgate's status and upstream health.
   enroll    Print a link that enrolls a passkey for <login>.
 
 Run "tailgate <command> --help" for more information on a command.

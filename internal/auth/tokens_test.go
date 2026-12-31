@@ -784,3 +784,28 @@ func TestGrantCallerKeepsOnlyMatchableClaims(t *testing.T) {
 		t.Errorf("Caller mismatch (-want +got):\n%s", diff)
 	}
 }
+
+func TestTokensHolders(t *testing.T) {
+	clock := newTestClock()
+	tokens := NewTokens(WithClock(clock.Now))
+	grant := testGrant()
+	mustIssue(t, tokens, grant)
+	clock.Advance(time.Minute)
+	renamed := testGrant()
+	renamed.Identity.Claims["name"] = "Renamed"
+	mustIssue(t, tokens, renamed)
+	if err := tokens.EnrollPasskey(grant.Identity.Subject, testPasskey("one", 1)); err != nil {
+		t.Fatal(err)
+	}
+	if err := tokens.EnrollPasskey("777", testPasskey("two", 1)); err != nil {
+		t.Fatal(err)
+	}
+
+	want := []Holder{
+		{Subject: grant.Identity.Subject, Email: grant.Identity.Email, Name: "Renamed", Passkeys: 1, Grants: 2},
+		{Subject: "777", Passkeys: 1},
+	}
+	if diff := cmp.Diff(want, tokens.Holders()); diff != "" {
+		t.Errorf("Holders (-want +got):\n%s", diff)
+	}
+}

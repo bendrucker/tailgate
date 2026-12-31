@@ -724,3 +724,65 @@ func isTokenByte(c byte) bool {
 	}
 	return strings.IndexByte("-._~+/=", c) >= 0
 }
+
+// Holder is a person the tables hold passkeys or live grants for.
+type Holder struct {
+	Subject string
+	// Email and Name come from the person's newest grant, and are empty when
+	// they hold only passkeys.
+	Email    string
+	Name     string
+	Passkeys int
+	Grants   int
+}
+
+// Holders lists everyone holding a passkey or a live grant, ordered by
+// subject.
+func (t *Tokens) Holders() []Holder {
+	bySubject := map[string]*Holder{}
+	holder := func(subject string) *Holder {
+		h, ok := bySubject[subject]
+		if !ok {
+			h = &Holder{Subject: subject}
+			bySubject[subject] = h
+		}
+		return h
+	}
+
+	t.passkeys.mu.Lock()
+	for subject, keys := range t.passkeys.people {
+		if len(keys) > 0 {
+			holder(subject).Passkeys = len(keys)
+		}
+	}
+	t.passkeys.mu.Unlock()
+
+	families := map[string]bool{}
+	newest := map[string]time.Time{}
+	visit := func(_ string, e grantEntry, _ time.Time) {
+		id := e.grant.Identity
+		if e.grant.family == "" {
+			return
+		}
+		h := holder(id.Subject)
+		if !families[e.grant.family] {
+			families[e.grant.family] = true
+			h.Grants++
+		}
+		if e.issued.After(newest[id.Subject]) {
+			newest[id.Subject] = e.issued
+			h.Email = id.Email
+			h.Name, _ = id.Claims["name"].(string)
+		}
+	}
+	now := t.now()
+	t.access.each(now, visit)
+	t.refresh.each(now, visit)
+
+	holders := make([]Holder, 0, len(bySubject))
+	for _, h := range bySubject {
+		holders = append(holders, *h)
+	}
+	slices.SortFunc(holders, func(a, b Holder) int { return strings.Compare(a.Subject, b.Subject) })
+	return holders
+}

@@ -34,6 +34,7 @@ type cli struct {
 	Serve  serveCmd  `cmd:"" default:"withargs" help:"Serve the configured upstreams (the default)."`
 	Check  checkCmd  `cmd:"" help:"Validate the config without joining the tailnet."`
 	Reload reloadCmd `cmd:"" help:"Reload the running tailgate's config and report the outcome."`
+	Status statusCmd `cmd:"" help:"Report the running tailgate's status and upstream health."`
 	Enroll enrollCmd `cmd:"" help:"Print a link that enrolls a passkey for <login>."`
 }
 

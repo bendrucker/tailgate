@@ -239,6 +239,25 @@ anchor apple generic and identifier "dev.bendrucker.tailgate" and certificate le
 
 Get the filled-in requirement from [`codesign -d -r -`](#installing). Any release passes wherever it is installed, and a `go install` build fails. Record the requirement in a comment beside the upstream in the config.
 
+## Admin Page
+
+An `admin` section serves a status page to the tailnet, where an admin can also revoke a user's grants and register a user's passkey:
+
+```hujson
+"admin": {
+  "port": 8080,
+  "people": ["you@example.com"],
+},
+```
+
+The page listens at `https://<node fqdn>:<port>` on a tailnet-only listener under the node's own certificate. The port must differ from `node.port`, which Funnel serves to the internet. Each request is resolved with `WhoIs`, and a tagged node or a login missing from `people` gets `403`. Tailnet ACLs still decide which devices can connect to the port.
+
+The page shows uptime, the consent profile, whether tokens are kept on disk, the last reload's outcome, each upstream with a reachability check, and the users: everyone `consent.people` names or holding a passkey or an active grant, and under the `tailnet+passkey` profile everyone else on the tailnet. A user's page lists their active grants, and revoking one ends its tokens and any request open under them, as revoking from `/grants` does. A revocation form must come from the page's own origin, and each one is logged with the admin's login. An HTTP upstream is checked by opening a connection to it, and a stdio upstream by finding its command on the `PATH`. The check doesn't send a request or start an MCP session.
+
+An admin can register a passkey for a user from that user's page, with replace for a lost device. The admin first signs with their own tailgate passkey, then the browser creates the user's passkey on whatever authenticator is at hand, such as the user's phone over a QR code or a security key. A tailnet login identifies a device rather than the person at it. The admin's passkey keeps the page from being an easier way to enroll than the host's shell. An admin with no passkey enrolls with `tailgate enroll` first, and so does an admin who lost theirs. Each registration is logged as a warning with the admin's login and the user's.
+
+The `admin` section is fixed for the life of the process, so a reload that changes it is refused.
+
 ## Tailnet Prerequisites
 
 Grant the `funnel` node attribute to tailgate's node in the tailnet policy. Without it, Funnel fails at the public edge.
@@ -346,6 +365,12 @@ launchctl kill SIGHUP system/com.bendrucker.tailgate
 A file that fails to load or routes that fail to build also refuse the reload. Every refusal is logged with its reason, and the running configuration keeps serving.
 
 To find a refusal before reloading, run `tailgate check --config <path>`. It loads the file, builds the ingress, which checks `state_dir` and loads certificate files, and builds the routes the way a start does. It binds no port and joins no tailnet, and exits nonzero with the reason. It can't compare `node`, `ingress`, and `consent` with the running process. `--json` prints `{path, valid, error, consent, upstreams}` for a script or an agent.
+
+## Status
+
+`tailgate status --config <path>` asks the running process over `state_dir/admin.sock` for what the [admin page](#admin-page) shows: version, host and port, consent profile, start time, whether grants persist, the latest reload and its refusal reason, each upstream's reachability, and each user's passkey and grant counts. The probe opens a connection to an HTTP upstream and looks up a stdio upstream's command. It doesn't send an MCP request or start a child. `--json` prints the report as one JSON object for a script or an agent.
+
+It exits 1 when an upstream fails its probe or the latest reload was refused, so a script can tell a running tailgate from a working one. The socket answers whether or not the admin page is configured.
 
 ## Startup Failures
 

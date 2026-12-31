@@ -42,6 +42,7 @@ var ErrClosed = errors.New("tsnetserver: server closed")
 type tsnetServer interface {
 	Up(ctx context.Context) (*ipnstate.Status, error)
 	ListenFunnel(network, addr string, opts ...tsnet.FunnelOption) (net.Listener, error)
+	ListenTLS(network, addr string) (net.Listener, error)
 	LocalClient() (*local.Client, error)
 	Close() error
 }
@@ -210,6 +211,26 @@ func (s *Server) Listen() (net.Listener, error) {
 		return nil, fmt.Errorf("tsnetserver: listen funnel on %s: %w", s.addr, err)
 	}
 	s.listener = ln
+	return ln, nil
+}
+
+// ListenTailnet serves HTTPS on port to tailnet peers alone, under the node's
+// own certificate. Funnel never routes this listener: every connection it
+// accepts comes from a tailnet peer that WhoIs can resolve. The caller closes it.
+func (s *Server) ListenTailnet(port int) (net.Listener, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed {
+		return nil, ErrClosed
+	}
+	addr := net.JoinHostPort("", strconv.Itoa(port))
+	if addr == s.addr {
+		return nil, fmt.Errorf("tsnetserver: port %d is the Funnel listener's", port)
+	}
+	ln, err := s.node.ListenTLS("tcp", addr)
+	if err != nil {
+		return nil, fmt.Errorf("tsnetserver: listen tailnet on %s: %w", addr, err)
+	}
 	return ln, nil
 }
 

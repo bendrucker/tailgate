@@ -29,6 +29,7 @@ const (
 	ceremonyFirstUse
 	ceremonySignIn
 	ceremonyEnroll
+	ceremonyStepUp
 )
 
 // ceremony is tailgate's half of a passkey prompt, held until the browser
@@ -43,6 +44,9 @@ type ceremony struct {
 	people []auth.Identity
 	// replace makes an enrollment take the place of the person's passkeys.
 	replace bool
+	// origin is the admin page the ceremony ran on, or empty for tailgate's
+	// own origin.
+	origin string
 }
 
 // registers reports whether the ceremony creates a passkey.
@@ -83,13 +87,19 @@ func (c ceremonies) enrollment(person auth.Identity, replace bool) (ceremony, ma
 	return c.registration(ceremony{kind: ceremonyEnroll, person: person, replace: replace}, exclude)
 }
 
+// stepUp starts the ceremony an admin page asks of person, signed with a
+// passkey they already hold.
+func (c ceremonies) stepUp(person auth.Identity) (ceremony, map[string]any) {
+	return c.authentication(ceremony{kind: ceremonyStepUp, person: person}, c.tokens.Passkeys(person.Subject))
+}
+
 // finish verifies the browser's answer to cer and records the passkey it used
 // or created, returning the person it proved. Any error means nothing was
 // proven.
 func (c ceremonies) finish(cer ceremony, posted string) (auth.Identity, error) {
 	switch cer.kind {
 	case ceremonyFirstUse, ceremonyEnroll:
-		passkey, err := c.rp.verifyRegistration(cer.challenge, posted)
+		passkey, err := c.party(cer).verifyRegistration(cer.challenge, posted)
 		if err != nil {
 			return auth.Identity{}, err
 		}
@@ -104,21 +114,30 @@ func (c ceremonies) finish(cer ceremony, posted string) (auth.Identity, error) {
 		if err != nil {
 			return auth.Identity{}, err
 		}
-		return person, c.verify(cer.challenge, person, posted)
-	case ceremonyApprove:
-		return cer.person, c.verify(cer.challenge, cer.person, posted)
+		return person, c.verify(cer, person, posted)
+	case ceremonyApprove, ceremonyStepUp:
+		return cer.person, c.verify(cer, cer.person, posted)
 	}
 	return auth.Identity{}, fmt.Errorf("unknown passkey ceremony %d", cer.kind)
 }
 
 // verify checks an assertion against person's passkeys and records the
 // counter of the one that signed it.
-func (c ceremonies) verify(challenge []byte, person auth.Identity, posted string) error {
-	passkey, err := c.rp.verifyAssertion(challenge, posted, userHandle(person), c.tokens.Passkeys(person.Subject))
+func (c ceremonies) verify(cer ceremony, person auth.Identity, posted string) error {
+	passkey, err := c.party(cer).verifyAssertion(cer.challenge, posted, userHandle(person), c.tokens.Passkeys(person.Subject))
 	if err != nil {
 		return err
 	}
 	return c.tokens.UpdatePasskey(person.Subject, passkey)
+}
+
+// party is the relying party cer is verified as: tailgate's own, or the admin
+// page's origin under tailgate's relying party ID.
+func (c ceremonies) party(cer ceremony) relyingParty {
+	if cer.origin == "" {
+		return c.rp
+	}
+	return relyingParty{origin: cer.origin, id: c.rp.id}
 }
 
 // signer is the one of people named by the user handle in a sign-in answer.

@@ -62,6 +62,13 @@ func (f *fakeNode) ListenFunnel(network, addr string, _ ...tsnet.FunnelOption) (
 	return &recordingListener{Listener: ln, record: f.record}, nil
 }
 
+func (f *fakeNode) ListenTLS(network, addr string) (net.Listener, error) {
+	f.mu.Lock()
+	f.listenCalls = append(f.listenCalls, "tls "+network+" "+addr)
+	f.mu.Unlock()
+	return net.Listen(network, "127.0.0.1:0")
+}
+
 func (f *fakeNode) LocalClient() (*local.Client, error) { return f.local, f.localErr }
 
 func (f *fakeNode) Close() error {
@@ -604,6 +611,42 @@ func TestAfterClose(t *testing.T) {
 			}
 			if err := tc.call(srv); !errors.Is(err, ErrClosed) {
 				t.Errorf("call after Close = %v, want %v", err, ErrClosed)
+			}
+		})
+	}
+}
+
+func TestListenTailnet(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		port    int
+		closed  bool
+		calls   []string
+		wantErr string
+	}{
+		{name: "a port of its own", port: 8080, calls: []string{"tls tcp :8080"}},
+		{name: "the funnel port", port: 8443, wantErr: "Funnel listener's"},
+		{name: "after close", port: 8080, closed: true, wantErr: ErrClosed.Error()},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			node := &fakeNode{}
+			srv := newServer(node, 8443)
+			if tc.closed {
+				_ = srv.Close()
+			}
+			ln, err := srv.ListenTailnet(tc.port)
+			if tc.wantErr != "" {
+				if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+					t.Fatalf("ListenTailnet = %v, want an error naming %q", err, tc.wantErr)
+				}
+			} else {
+				if err != nil {
+					t.Fatalf("ListenTailnet = %v", err)
+				}
+				ln.Close()
+			}
+			if diff := cmp.Diff(tc.calls, node.listenCalls); diff != "" {
+				t.Errorf("listen calls (-want +got):\n%s", diff)
 			}
 		})
 	}

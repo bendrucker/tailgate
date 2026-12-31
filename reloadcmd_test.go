@@ -57,7 +57,7 @@ func TestReloadCommand(t *testing.T) {
 				t.Fatal(err)
 			}
 			reloader := &fakeReload{err: tc.refusal}
-			server := admin.Server(nil, reloader, slog.New(slog.DiscardHandler))
+			server := admin.Server(nil, reloader, nil, slog.New(slog.DiscardHandler))
 			go func() { _ = server.Serve(ln) }()
 			t.Cleanup(func() { server.Close() })
 
