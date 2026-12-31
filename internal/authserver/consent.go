@@ -149,7 +149,7 @@ func (s *Server) renderFailure(w http.ResponseWriter, status int, title, detail 
 // redirect URI unasked.
 func (s *Server) renderClientError(w http.ResponseWriter, status int, redirectURI, state, code, description, detail string) {
 	page := errorPage{Title: "Authorization request refused", Detail: detail, Technical: code + ": " + description}
-	if link, name, ok := errorLink(redirectURI, state, code, description); ok {
+	if link, name, ok := s.errorLink(redirectURI, state, code, description); ok {
 		page.Return, page.ReturnTo = link, name
 	}
 	s.renderPage(w, status, "error", page, "")

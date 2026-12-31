@@ -76,7 +76,7 @@ Without `state_dir`, the tables live in memory and a restart sends every client 
 
 | Endpoint | Does |
 |---|---|
-| `GET /.well-known/oauth-authorization-server` | [RFC 8414](https://www.rfc-editor.org/rfc/rfc8414) metadata: `code` response type, authorization-code and refresh-token grants, no client authentication, S256 PKCE, resource indicators, CIMD support. No OpenID discovery, since tailgate issues no ID tokens. |
+| `GET /.well-known/oauth-authorization-server` | [RFC 8414](https://www.rfc-editor.org/rfc/rfc8414) metadata: `code` response type, authorization-code and refresh-token grants, no client authentication, S256 PKCE, resource indicators, CIMD support, `iss` in authorization responses. No OpenID discovery, since tailgate issues no ID tokens. |
 | `GET /authorize` | Identifies the person before fetching the client's document, by a tailnet peer with `WhoIs` or, under the `passkey` profile, by a session, rendering a sign-in page when there is none. Then checks the request and policy, and renders the consent page with a passkey ceremony |
 | `POST /authorize` | Identifies the peer again, asks policy again, verifies the passkey response, and mints a code |
 | `POST /authorize/passkey-failure` | Logs a passkey ceremony the consent page saw fail in the browser, for the person the page was shown to |

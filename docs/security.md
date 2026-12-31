@@ -138,6 +138,8 @@ Under `tls` ingress tailgate terminates TLS on its own listener, so the boundary
 
 A code is bound to its client, redirect URI, PKCE challenge, resource, and identity. Only S256 is accepted.
 
+Every authorization response, errors included, carries tailgate's issuer as `iss`, and the metadata says so ([RFC 9207](https://www.rfc-editor.org/rfc/rfc9207)). A client that talks to several authorization servers checks it before redeeming, so a hostile one that sends the person to tailgate cannot collect tailgate's code.
+
 | Event | Result |
 | --- | --- |
 | Code redeemed twice | The tokens from the first redemption are revoked ([RFC 6749](https://www.rfc-editor.org/rfc/rfc6749#section-4.1.2)) |

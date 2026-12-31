@@ -23,9 +23,10 @@
 // # Discovery
 //
 // The RFC 8414 metadata names tailgate's own origin as the issuer and
-// advertises CIMD support, no client authentication, and S256. A client that
-// follows RFC 9728 discovery from a 401 and a client that assumes the
-// authorization server shares the MCP server's origin both land here.
+// advertises CIMD support, no client authentication, S256, and the iss
+// parameter on every authorization response. A client that follows RFC 9728
+// discovery from a 401 and a client that assumes the authorization server
+// shares the MCP server's origin both land here.
 package authserver
 
 import (
@@ -173,6 +174,7 @@ type metadata struct {
 	CodeChallengeMethodsSupported     []string `json:"code_challenge_methods_supported"`
 	ResourceIndicatorsSupported       bool     `json:"resource_indicators_supported"`
 	ClientIDMetadataDocumentSupported bool     `json:"client_id_metadata_document_supported"`
+	ResponseIssParameterSupported     bool     `json:"authorization_response_iss_parameter_supported"`
 }
 
 // New builds a Server. It fails on a missing collaborator, since each
@@ -214,6 +216,7 @@ func New(opts Options) (*Server, error) {
 		CodeChallengeMethodsSupported:     []string{"S256"},
 		ResourceIndicatorsSupported:       true,
 		ClientIDMetadataDocumentSupported: true,
+		ResponseIssParameterSupported:     true,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("authserver: encode metadata: %w", err)
