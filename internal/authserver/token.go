@@ -3,6 +3,7 @@ package authserver
 import (
 	"encoding/json"
 	"errors"
+	"maps"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -34,8 +35,19 @@ func (s *Server) serveToken(w http.ResponseWriter, r *http.Request) {
 		s.writeOAuthError(w, "invalid_request", "the request body is not a form")
 		return
 	}
-	form := r.PostForm
-	if _, _, ok := r.BasicAuth(); ok || form.Has("client_secret") {
+	form, repeated := tokenParams(r.PostForm)
+	if repeated != "" {
+		s.writeOAuthError(w, "invalid_request", "the request repeats the "+repeated+" parameter")
+		return
+	}
+	if _, _, ok := r.BasicAuth(); ok {
+		// OAuth 2.1 section 3.2.4 has a client that authenticated in the
+		// Authorization header told so with a 401 naming the same scheme.
+		w.Header().Set("WWW-Authenticate", `Basic realm="tailgate"`)
+		s.writeOAuthStatus(w, http.StatusUnauthorized, "invalid_client", "clients are public and no client authentication is accepted")
+		return
+	}
+	if form.Has("client_secret") {
 		s.writeOAuthError(w, "invalid_client", "clients are public and no client authentication is accepted")
 		return
 	}
@@ -55,6 +67,27 @@ func (s *Server) serveToken(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+// tokenParameters are the parameters the token endpoint reads.
+var tokenParameters = []string{"grant_type", "client_id", "client_secret", "code", "code_verifier", "redirect_uri", "refresh_token", "resource"}
+
+// tokenParams is form as OAuth 2.1 section 3.2 has the token endpoint read it.
+// A parameter sent without a value is omitted, and one sent twice is named in
+// repeated for the caller to refuse, since the two halves of a request that
+// disagree have no right reading. A parameter tailgate does not read is left
+// alone.
+func tokenParams(form url.Values) (params url.Values, repeated string) {
+	params = maps.Clone(form)
+	for _, name := range tokenParameters {
+		switch values := params[name]; {
+		case len(values) > 1:
+			return nil, name
+		case len(values) == 1 && values[0] == "":
+			params.Del(name)
+		}
+	}
+	return params, ""
+}
+
 // refusal is an OAuth error the token endpoint raises for a request's own
 // parameters.
 type refusal struct {
@@ -66,11 +99,14 @@ func (r *refusal) Error() string { return r.code + ": " + r.description }
 
 // check reports why a token request may not redeem the code, or nil when it is
 // from the client the code was issued to and proves it with the verifier.
+//
+// An OAuth 2.1 client sends no redirect_uri here, since the verifier already
+// does what repeating it was for (section 10.2). One that is sent must match.
 func (c authorizationCode) check(form url.Values, clientID string) *refusal {
 	switch {
 	case c.grant.ClientID != clientID:
 		return &refusal{"invalid_grant", "the authorization code was issued to another client"}
-	case form.Get("redirect_uri") != c.redirectURI:
+	case form.Has("redirect_uri") && form.Get("redirect_uri") != c.redirectURI:
 		return &refusal{"invalid_grant", "redirect_uri does not match the authorization request"}
 	case !verifyPKCE(c.challenge, form.Get("code_verifier")):
 		return &refusal{"invalid_grant", "code_verifier does not match the code_challenge"}
