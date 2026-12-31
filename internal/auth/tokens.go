@@ -420,9 +420,8 @@ func (t *Tokens) Issue(g Grant) (Issued, error) {
 }
 
 // Refresh rotates a refresh token, consuming it and issuing a fresh pair under
-// its grant. The token is single use, and a consumed one
-// is remembered until it would have expired. Presenting it again means two
-// parties hold it, and the Security BCP (RFC 9700 section 4.14.2) answers by
+// its grant. The token is single use, and a consumed one is remembered until
+// it would have expired. Presenting it again means two parties hold it, and the Security BCP (RFC 9700 section 4.14.2) answers by
 // revoking the whole family, since tailgate cannot tell which of them is the
 // owner. A token presented by a client other than the one it was issued to is
 // consumed and its family revoked the same way, since RFC 6749 section 10.4
@@ -449,6 +448,7 @@ func (t *Tokens) Refresh(refreshToken, clientID string, accept func(Grant) error
 	return redeemed, nil
 }
 
+// redeem is the half of Refresh that consumes the token.
 func (t *Tokens) redeem(refreshToken, clientID string, accept func(Grant) error) (Refreshed, error) {
 	if err := validateTokenSyntax(refreshToken); err != nil {
 		return Refreshed{}, err

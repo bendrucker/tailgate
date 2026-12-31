@@ -83,7 +83,7 @@ Without `state_dir`, the tables live in memory and a restart sends every client 
 | `POST /token` | Redeems a code against its PKCE verifier, or rotates a refresh token |
 | `GET /grants`, `POST /grants` | Lists the asking person's live grants, and renames or revokes one of them |
 | `POST /signin` | Under the `passkey` profile, verifies a discoverable passkey assertion and sets the session cookie consent and `/grants` identify the person by |
-| `GET /enroll`, `POST /enroll` | Renders the enrollment page for a tailnet peer, starts a passkey creation ceremony for the code's login, and adds the verified passkey |
+| `GET /enroll`, `POST /enroll` | Renders the enrollment page for a tailnet peer, starts a passkey registration ceremony for the code's login, and adds the verified passkey |
 
 `/register` is absent: CIMD is the registration mechanism. `internal/cimd` fetches a client's document through an egress-guarded client and caches it for the lifetime its origin asks for, clamped between a minute and a day. A failed fetch is never cached.
 
@@ -197,7 +197,7 @@ tailgate speaks every MCP revision from [2024-11-05](https://modelcontextprotoco
 
 ## Startup
 
-`main` loads the config and builds the ingress `ingress.mode` names: a tailnet node under `funnel`, or an `internal/tlsingress` server under `tls`. It hands that to `serve` as the listener, and under `funnel` also as the `Identify` function the authorization server resolves people with. Neither role names a Tailscale type, so the sequence runs without a control server in tests. `serve` runs in a forced order, and nothing serves until every step succeeds:
+`main` loads the config and builds the ingress `ingress.mode` names: a tailnet node under `funnel`, or an `internal/tlsingress` server under `tls`. It wraps that in the mode's adapter from `ingress.go`, `funnel` or `tlsIngress`, which returns the public origin, adds the mode's own checks to the handler, and gives the admin page its tailnet node. Under `funnel`, `serve` also gets the `Identify` function the authorization server resolves people with. Neither role names a Tailscale type, so the sequence runs without a control server in tests. `serve` runs in a forced order, and nothing serves until every step succeeds:
 
 1. Bring the ingress up. A tailnet node joins, bounded so an unauthenticated node fails instead of waiting forever (see [Startup Failures](deploying.md#startup-failures)). A TLS ingress loads its certificate or sets up ACME.
 2. Seed resource URLs from the public host: `ingress.public_url`, or the joined FQDN.
@@ -205,7 +205,7 @@ tailgate speaks every MCP revision from [2024-11-05](https://modelcontextprotoco
 4. Assemble the router.
 5. With `state_dir` set, bind `admin.sock` there for `tailgate enroll`, `tailgate reload`, and `tailgate status`.
 6. With `admin` set, serve the admin page (`internal/adminui`) on its tailnet-only listener.
-7. Serve on the ingress listener. With `tls`, the `Host` check wraps the router, and a connection from a listed relay is read for its PROXY protocol header before TLS.
+7. Serve on the ingress listener. With `tls`, the adapter wraps the router in the `Host` check, and a connection from a listed relay is read for its PROXY protocol header before TLS.
 
 ## Reload
 

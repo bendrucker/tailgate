@@ -69,17 +69,17 @@ func TestRevocationEndsHeldRequests(t *testing.T) {
 		},
 		"refresh token reused": func(t *testing.T, tokens *Tokens, issued Issued) {
 			t.Helper()
-			if _, err := tokens.redeem(issued.RefreshToken, testGrant().ClientID, nil); err != nil {
-				t.Fatalf("Redeem: %v", err)
+			if _, err := tokens.Refresh(issued.RefreshToken, testGrant().ClientID, nil); err != nil {
+				t.Fatalf("Refresh: %v", err)
 			}
-			if _, err := tokens.redeem(issued.RefreshToken, testGrant().ClientID, nil); !errors.Is(err, ErrRefreshTokenLeaked) {
-				t.Fatalf("second Redeem error = %v, want ErrRefreshTokenLeaked", err)
+			if _, err := tokens.Refresh(issued.RefreshToken, testGrant().ClientID, nil); !errors.Is(err, ErrRefreshTokenLeaked) {
+				t.Fatalf("second Refresh error = %v, want ErrRefreshTokenLeaked", err)
 			}
 		},
 		"refresh token presented by another client": func(t *testing.T, tokens *Tokens, issued Issued) {
 			t.Helper()
-			if _, err := tokens.redeem(issued.RefreshToken, "https://other.example.com/client", nil); !errors.Is(err, ErrRefreshTokenLeaked) {
-				t.Fatalf("Redeem error = %v, want ErrRefreshTokenLeaked", err)
+			if _, err := tokens.Refresh(issued.RefreshToken, "https://other.example.com/client", nil); !errors.Is(err, ErrRefreshTokenLeaked) {
+				t.Fatalf("Refresh error = %v, want ErrRefreshTokenLeaked", err)
 			}
 		},
 	} {
@@ -203,15 +203,14 @@ func TestHoldEndsWhenItsTokenExpires(t *testing.T) {
 
 	clock.Advance(DefaultAccessTokenTTL - 50*time.Millisecond)
 	expiring, _ := mustHold(t, tokens, old)
-	redemption, err := tokens.redeem(old.RefreshToken, testGrant().ClientID, nil)
+	fresh, err := tokens.Refresh(old.RefreshToken, testGrant().ClientID, nil)
 	if err != nil {
-		t.Fatalf("Redeem: %v", err)
+		t.Fatalf("Refresh: %v", err)
 	}
-	fresh := mustIssue(t, tokens, redemption.Grant)
 	if fresh.GrantID() != old.GrantID() {
 		t.Fatal("the refreshed pair belongs to another grant")
 	}
-	lasting, _ := mustHold(t, tokens, fresh)
+	lasting, _ := mustHold(t, tokens, fresh.Issued)
 
 	select {
 	case <-expiring.Done():

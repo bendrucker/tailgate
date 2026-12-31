@@ -136,7 +136,7 @@ func TestStateFileNeverRevivesAGrantOrInventsAPasskey(t *testing.T) {
 				if _, err := tokens.Verify(ht.Context(), issued.AccessToken, testResource); !errors.Is(err, ErrInvalidToken) {
 					ht.Fatalf("access token of a revoked grant: %v, want ErrInvalidToken", err)
 				}
-				if _, err := tokens.redeem(issued.RefreshToken, testGrant().ClientID, nil); !errors.Is(err, ErrInvalidToken) {
+				if _, err := tokens.Refresh(issued.RefreshToken, testGrant().ClientID, nil); !errors.Is(err, ErrInvalidToken) {
 					ht.Fatalf("refresh token of a revoked grant: %v, want ErrInvalidToken", err)
 				}
 			}
