@@ -6,7 +6,8 @@ tailgate is an internet-facing authorization boundary: a validation gap in its r
 
 | Party | Trusted with | Basis |
 | --- | --- | --- |
-| Internet caller | Nothing but its bearer token | TLS terminates inside tailgate, and a Funnel connection's remote address is the ingress relay, so it carries no tailnet identity. |
+| Internet caller | Nothing but its bearer token | TLS terminates inside tailgate, and a Funnel connection's remote address is the ingress relay, so it carries no tailnet identity. Under `tls` ingress no connection has a tailnet identity at all. |
+| TCP relay under `tls` ingress | Moving encrypted bytes, and naming the client's address when listed | It never sees plaintext or a key. Only a relay listed in `ingress.proxy_protocol` can name the client, in a PROXY protocol v2 header; see [TLS Ingress](#tls-ingress). |
 | Approving person | Authorizing a client | Under the default `tailnet+passkey` profile, `/authorize` answers only a tailnet peer, resolved to a user, and a public browser is told to use a tailnet device. Under the `passkey` profile, a passkey sign-in names one of the people the config lists. Either way the approval is signed with the person's passkey. |
 | OAuth client | Codes sent to its own redirect URIs | Its `client_id` is an HTTPS URL serving a [Client ID Metadata Document](https://datatracker.ietf.org/doc/draft-ietf-oauth-client-id-metadata-document/). Those redirect URIs and PKCE bind a code to it. |
 | tailgate | Issuing and verifying every token | Tokens are opaque and verified by digest lookup, so nothing is signed. The one secret, the key protecting persisted grants, is in the macOS keychain. |
@@ -123,6 +124,15 @@ Each code issued and each passkey enrolled is logged at warn with the login.
 Consent for a person with no passkey on record renders a refusal that gives the command, before policy or the client's document is consulted.
 
 Without `state_dir` there is no socket, and a person's first approval enrolls their passkey, trusted on first use. A second enrollment that way is refused. A program that enrolls first holds the person's approvals until reset. tailgate cannot tell a first enrollment from one that follows a lost record, so the consent page warns that approving registers this device's passkey as theirs, and the enrollment is logged at warn with the person, the peer address, and the client.
+
+### TLS Ingress
+
+Under `tls` ingress tailgate terminates TLS on its own listener, so the boundary is the same as Funnel's: whatever sits in front relays TCP and holds nothing it could use.
+
+- `ingress.public_url` is the only origin tailgate answers for. Every resource URL and audience comes from it, and a request whose `Host` names anything else gets `421 Misdirected Request` before routing. The check normalizes case, a trailing dot, and an explicit `:443`.
+- A connection from an address in `ingress.proxy_protocol` must open with a PROXY protocol v2 header within five seconds, or it is closed. The header's source address is the client's for logs; a `LOCAL` header, as a relay's health check sends, keeps the socket's. Version 1 headers and payloads over 1 KiB are refused. A connection from any other address is never parsed for a header, so a client cannot claim an address.
+- No HTTP header, `X-Forwarded-For` included, ever sets the client's address.
+- With `cert_file` and `key_file`, the key must be readable only by its owner. tailgate rereads the pair when the certificate file changes, at most once a minute, and keeps the previous pair when the new one fails to load. Without them, tailgate obtains a certificate for the `public_url` host alone through ACME TLS-ALPN-01, caching it under `state_dir/acme`.
 
 ### Code and Token Handling
 

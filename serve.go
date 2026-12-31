@@ -23,6 +23,7 @@ import (
 	"github.com/bendrucker/tailgate/internal/config"
 	"github.com/bendrucker/tailgate/internal/resource"
 	"github.com/bendrucker/tailgate/internal/router"
+	"github.com/bendrucker/tailgate/internal/tlsingress"
 )
 
 const (
@@ -42,7 +43,7 @@ const (
 	// log, so an unbounded wait is a process launchd considers healthy while it
 	// serves nothing.
 	joinTimeout = 90 * time.Second
-	// interactiveJoinTimeout bounds a join that -open-login put in front of a
+	// interactiveJoinTimeout bounds a join that --open-login put in front of a
 	// person, whose approval takes longer than any network round trip.
 	interactiveJoinTimeout = 5 * time.Minute
 )
@@ -95,13 +96,17 @@ func serve(ctx context.Context, logger *slog.Logger, in ingress, identify authse
 	if err != nil {
 		return err
 	}
-	logger.Info("joined tailnet", "fqdn", fqdn, "consent", cfg.Consent.Profile())
+	logger.Info("ingress up", "mode", cfg.Ingress.ModeName(), "host", fqdn, "consent", cfg.Consent.Profile())
 
 	if err := expectedFQDN(cfg.Node, fqdn); err != nil {
 		return err
 	}
+	port, err := publicPort(cfg, fqdn)
+	if err != nil {
+		return err
+	}
 
-	urls, err := resource.NewURLs(fqdn, cfg.Node.Port)
+	urls, err := resource.NewURLs(fqdn, port)
 	if err != nil {
 		return err
 	}
@@ -114,7 +119,7 @@ func serve(ctx context.Context, logger *slog.Logger, in ingress, identify authse
 	// before the router it will serve.
 	stateFile := tokenOptions(cfg.Node, logger, openKeychainAnchor)
 	tokens := auth.NewTokens(stateFile...)
-	routes := newReloader(opts.ConfigPath, cfg.Node, cfg.Consent, opts.Level, logger)
+	routes := newReloader(opts.ConfigPath, cfg, opts.Level, logger)
 	defer routes.Close()
 
 	authServer, err := authserver.New(authserver.Options{
@@ -136,7 +141,7 @@ func serve(ctx context.Context, logger *slog.Logger, in ingress, identify authse
 	}
 
 	if cfg.Node.StateDir != "" {
-		stopAdmin, err := serveAdmin(ctx, logger, admin.SocketPath(cfg.Node.StateDir), authServer)
+		stopAdmin, err := serveAdmin(ctx, logger, admin.SocketPath(cfg.Node.StateDir), authServer, routes)
 		if err != nil {
 			return err
 		}
@@ -180,7 +185,11 @@ func serve(ctx context.Context, logger *slog.Logger, in ingress, identify authse
 		return err
 	}
 
-	server := router.Server(logRequests(logger, routes), in.Addresses)
+	served := logRequests(logger, routes)
+	if cfg.Ingress.ModeName() == config.IngressTLS {
+		served = tlsingress.RequireHost(fqdn, port, served)
+	}
+	server := router.Server(served, in.Addresses)
 	serving := make(chan error, 1)
 	go func() { serving <- server.Serve(listener) }()
 
@@ -213,12 +222,12 @@ func people(consent config.Consent) []auth.Identity {
 }
 
 // serveAdmin serves the control socket at path until the returned stop runs.
-func serveAdmin(ctx context.Context, logger *slog.Logger, path string, enroller admin.Enroller) (func(), error) {
+func serveAdmin(ctx context.Context, logger *slog.Logger, path string, enroller admin.Enroller, reloader admin.Reloader) (func(), error) {
 	ln, err := admin.Listen(ctx, path)
 	if err != nil {
 		return nil, err
 	}
-	server := admin.Server(enroller, logger)
+	server := admin.Server(enroller, reloader, logger)
 	go func() { _ = server.Serve(ln) }()
 	logger.Info("admin socket listening", "path", path)
 	return func() { _ = server.Close() }, nil
@@ -274,7 +283,7 @@ func openKeychainAnchor(node config.Node) (auth.Anchor, error) {
 
 // joinTimeoutFor reports how long tailgate waits for the join, which depends
 // on what it is waiting for: an unattended start has only the auth key it was
-// given, while -open-login is waiting on a person to approve a login in a
+// given, while --open-login is waiting on a person to approve a login in a
 // browser.
 func joinTimeoutFor(opts options) time.Duration {
 	if opts.OpenLoginURL {
@@ -301,7 +310,7 @@ func joinTailnet(ctx context.Context, in ingress, timeout time.Duration) (string
 	case ctx.Err() != nil:
 		return "", err
 	case errors.Is(err, context.DeadlineExceeded):
-		return "", fmt.Errorf("the node did not join within %s. Set TS_AUTHKEY to join unattended, or run once with -open-login on a machine with a browser to authorize interactively. The node key persists in the configured state_dir, so later starts do not log in again: %w", timeout, err)
+		return "", fmt.Errorf("the node did not join within %s. Set TS_AUTHKEY to join unattended, or run once with --open-login on a machine with a browser to authorize interactively. The node key persists in the configured state_dir, so later starts do not log in again: %w", timeout, err)
 	default:
 		return "", err
 	}
@@ -325,6 +334,20 @@ func expectedFQDN(node config.Node, joined string) error {
 		return fmt.Errorf("joined the tailnet as %q, but the config expects %q: every resource URI would differ from the one clients were configured with", actual, expected)
 	}
 	return nil
+}
+
+// publicPort is the port every canonical URL names: the public URL's under
+// TLS ingress, and node.port under Funnel, where a configured public URL must
+// name the host the node joined as.
+func publicPort(cfg *config.Config, joined string) (int, error) {
+	host, port, ok := cfg.Ingress.Public()
+	if cfg.Ingress.ModeName() == config.IngressTLS {
+		return port, nil
+	}
+	if ok && host != strings.ToLower(strings.TrimSuffix(joined, ".")) {
+		return 0, fmt.Errorf("joined the tailnet as %q, but ingress.public_url names %q", joined, host)
+	}
+	return cfg.Node.Port, nil
 }
 
 // connections is the shutdown half of *http.Server. drain takes it as an

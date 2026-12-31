@@ -3,7 +3,8 @@
 //
 // The socket lives in node.state_dir, which tailgate requires to be readable
 // only by its owner, so reaching the socket at all is the authentication.
-// It carries one operation: creating a passkey enrollment code.
+// It carries two operations: creating a passkey enrollment code and reloading
+// the config file.
 package admin
 
 import (
@@ -28,8 +29,10 @@ const socketName = "admin.sock"
 // sun_path holds 104 bytes on macOS, including its terminator.
 const maxSocketPath = 103
 
-// enrollmentsPath creates an enrollment code.
-const enrollmentsPath = "/enrollments"
+const (
+	enrollmentsPath = "/enrollments"
+	reloadPath      = "/reload"
+)
 
 // SocketPath is the control socket inside stateDir.
 func SocketPath(stateDir string) string {
@@ -48,7 +51,7 @@ type EnrollRequest struct {
 	Replace bool   `json:"replace"`
 }
 
-type enrollResponse struct {
+type answer struct {
 	URL   string `json:"url,omitempty"`
 	Error string `json:"error,omitempty"`
 }
@@ -73,27 +76,40 @@ func Listen(ctx context.Context, path string) (net.Listener, error) {
 	return ln, nil
 }
 
-// Server serves the control API for enroller.
-func Server(enroller Enroller, logger *slog.Logger) *http.Server {
+// Reloader reloads the config file and reports why it refused, if it did.
+// *reloader in package main implements it.
+type Reloader interface {
+	Reload() error
+}
+
+// Server serves the control API.
+func Server(enroller Enroller, reloader Reloader, logger *slog.Logger) *http.Server {
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST "+enrollmentsPath, func(w http.ResponseWriter, r *http.Request) {
 		var req EnrollRequest
 		if err := json.NewDecoder(io.LimitReader(r.Body, 4096)).Decode(&req); err != nil {
-			writeJSON(w, http.StatusBadRequest, enrollResponse{Error: "malformed request"})
+			writeJSON(w, http.StatusBadRequest, answer{Error: "malformed request"})
 			return
 		}
 		url, err := enroller.CreateEnrollment(req.Email, req.Replace)
 		if err != nil {
 			logger.Warn("refusing an enrollment code", "err", err)
-			writeJSON(w, http.StatusBadRequest, enrollResponse{Error: err.Error()})
+			writeJSON(w, http.StatusBadRequest, answer{Error: err.Error()})
 			return
 		}
-		writeJSON(w, http.StatusOK, enrollResponse{URL: url})
+		writeJSON(w, http.StatusOK, answer{URL: url})
+	})
+	mux.HandleFunc("POST "+reloadPath, func(w http.ResponseWriter, _ *http.Request) {
+		if err := reloader.Reload(); err != nil {
+			writeJSON(w, http.StatusConflict, answer{Error: err.Error()})
+			return
+		}
+		writeJSON(w, http.StatusOK, answer{})
 	})
 	return &http.Server{Handler: mux, ReadHeaderTimeout: 5 * time.Second}
 }
 
-func writeJSON(w http.ResponseWriter, status int, body enrollResponse) {
+func writeJSON(w http.ResponseWriter, status int, body answer) {
 	encoded, err := json.Marshal(body)
 	if err != nil {
 		http.Error(w, "internal error", http.StatusInternalServerError)
@@ -107,31 +123,43 @@ func writeJSON(w http.ResponseWriter, status int, body enrollResponse) {
 // Enroll asks the tailgate serving on the socket at path for an enrollment
 // code and returns the link that redeems it.
 func Enroll(ctx context.Context, path string, req EnrollRequest) (string, error) {
+	body, err := json.Marshal(req)
+	if err != nil {
+		return "", err
+	}
+	got, err := post(ctx, path, enrollmentsPath, body)
+	return got.URL, err
+}
+
+// Reload asks the tailgate serving on the socket at path to reload its config
+// file, and returns the reason when it refuses.
+func Reload(ctx context.Context, path string) error {
+	_, err := post(ctx, path, reloadPath, nil)
+	return err
+}
+
+func post(ctx context.Context, path, endpoint string, body []byte) (answer, error) {
 	client := &http.Client{Transport: &http.Transport{
 		DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
 			return (&net.Dialer{}).DialContext(ctx, "unix", path)
 		},
 	}}
-	body, err := json.Marshal(req)
+	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://tailgate"+endpoint, bytes.NewReader(body))
 	if err != nil {
-		return "", err
-	}
-	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://tailgate"+enrollmentsPath, bytes.NewReader(body))
-	if err != nil {
-		return "", err
+		return answer{}, err
 	}
 	httpReq.Header.Set("Content-Type", "application/json")
 	resp, err := client.Do(httpReq)
 	if err != nil {
-		return "", fmt.Errorf("reach tailgate at %s (is it running with this node.state_dir?): %w", path, err)
+		return answer{}, fmt.Errorf("reach tailgate at %s (is it running with this node.state_dir?): %w", path, err)
 	}
 	defer resp.Body.Close()
-	var answer enrollResponse
-	if err := json.NewDecoder(io.LimitReader(resp.Body, 4096)).Decode(&answer); err != nil {
-		return "", fmt.Errorf("read tailgate's answer: %w", err)
+	var got answer
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 4096)).Decode(&got); err != nil {
+		return answer{}, fmt.Errorf("read tailgate's answer: %w", err)
 	}
-	if answer.Error != "" {
-		return "", errors.New(answer.Error)
+	if got.Error != "" {
+		return answer{}, errors.New(got.Error)
 	}
-	return answer.URL, nil
+	return got, nil
 }
