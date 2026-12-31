@@ -205,7 +205,7 @@ The OAuth endpoints answer in OAuth's grammar, since no client probes them for a
 ## Token and Log Handling
 
 - Token tables key on HMAC-SHA256 digests, and code and pending-authorization tables on SHA-256 digests.
-- Every authorization decision is logged, denials at warn so a warn-filtered operator still sees them. Each grant logs its client, subject, and resource. Claims, codes, and tokens are never logged.
+- Every authorization decision is logged, denials at warn so a warn-filtered operator still sees them. A refused token's reason says whether it was malformed, unknown, expired, revoked with its grant, or issued for another upstream. Its caller gets the same `401` for all five. Each grant logs its client, subject, and resource. Claims, codes, and tokens are never logged.
 - Every decision, and every request line the router writes before one (discovery, authorization server, site, and unrouted paths), carries `client_addr`: the public client's address over Funnel, the tailnet peer's otherwise, and an empty string when it could not be recovered. Those request lines repeat the method and path cut to 32 and 256 bytes, so the size of a line does not grow with the request.
 - `WWW-Authenticate` values are reduced to printable ASCII with quotes and backslashes escaped, blocking header splitting.
 - Authorization-server forms cap at 64 KiB, and `/authorize` and `/token` answer `Cache-Control: no-store`.

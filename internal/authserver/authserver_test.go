@@ -1,6 +1,7 @@
 package authserver
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/base64"
@@ -512,7 +513,8 @@ func TestCodeReplayRevokesIssuedTokens(t *testing.T) {
 // Identification is impossible over Funnel, so both halves of /authorize
 // answer a page telling the person where to go, and never ask WhoIs.
 func TestAuthorizeRefusesRequestsWithNoTailnetPeer(t *testing.T) {
-	f := newFixture(t)
+	var logs bytes.Buffer
+	f := newFixture(t, func(o *Options) { o.Logger = slog.New(slog.NewTextHandler(&logs, nil)) })
 	request := f.consent(t, f.authorizeQuery())
 	calls := f.identify.count()
 
@@ -531,6 +533,9 @@ func TestAuthorizeRefusesRequestsWithNoTailnetPeer(t *testing.T) {
 				t.Errorf("page does not say to use the tailnet:\n%s", tc.rec.Body.String())
 			}
 		})
+	}
+	if got := strings.Count(logs.String(), "from outside the tailnet"); got != 2 {
+		t.Errorf("logged %d refusals, want 2:\n%s", got, logs.String())
 	}
 	if got := f.identify.count(); got != calls {
 		t.Errorf("identify was called %d more times over Funnel", got-calls)

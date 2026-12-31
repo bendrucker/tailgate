@@ -94,18 +94,21 @@ func TestTokensVerifyRefusals(t *testing.T) {
 		resource string
 		advance  time.Duration
 		want     error
+		check    error
 	}{
 		{
 			name:     "unknown token",
 			token:    func(*Tokens, Issued) string { return newToken() },
 			resource: testResource,
 			want:     ErrInvalidToken,
+			check:    ErrUnknownToken,
 		},
 		{
 			name:     "refresh token as a bearer",
 			token:    func(_ *Tokens, issued Issued) string { return issued.RefreshToken },
 			resource: testResource,
 			want:     ErrInvalidToken,
+			check:    ErrUnknownToken,
 		},
 		{
 			name:     "expired access token",
@@ -113,42 +116,78 @@ func TestTokensVerifyRefusals(t *testing.T) {
 			resource: testResource,
 			advance:  DefaultAccessTokenTTL,
 			want:     ErrInvalidToken,
+			check:    ErrTokenExpired,
+		},
+		{
+			name:     "access token forgotten since it expired",
+			token:    func(_ *Tokens, issued Issued) string { return issued.AccessToken },
+			resource: testResource,
+			advance:  DefaultAccessTokenTTL + endedTokenMemory,
+			want:     ErrInvalidToken,
+			check:    ErrUnknownToken,
+		},
+		{
+			name: "token of a revoked grant",
+			token: func(tokens *Tokens, issued Issued) string {
+				_ = tokens.RevokeGrant(issued.GrantID())
+				return issued.AccessToken
+			},
+			resource: testResource,
+			want:     ErrInvalidToken,
+			check:    ErrGrantRevoked,
+		},
+		{
+			name: "expired token of a revoked grant",
+			token: func(tokens *Tokens, issued Issued) string {
+				_ = tokens.RevokeGrant(issued.GrantID())
+				return issued.AccessToken
+			},
+			resource: testResource,
+			advance:  DefaultAccessTokenTTL,
+			want:     ErrInvalidToken,
+			check:    ErrGrantRevoked,
 		},
 		{
 			name:     "another resource",
 			token:    func(_ *Tokens, issued Issued) string { return issued.AccessToken },
 			resource: "https://gate.example.ts.net/mcp/other",
 			want:     ErrInvalidToken,
+			check:    ErrWrongResource,
 		},
 		{
 			name:     "resource differing by trailing slash",
 			token:    func(_ *Tokens, issued Issued) string { return issued.AccessToken },
 			resource: testResource + "/",
 			want:     ErrInvalidToken,
+			check:    ErrWrongResource,
 		},
 		{
 			name:     "empty token",
 			token:    func(*Tokens, Issued) string { return "" },
 			resource: testResource,
 			want:     ErrInvalidToken,
+			check:    ErrMalformedToken,
 		},
 		{
 			name:     "token with a control byte",
 			token:    func(*Tokens, Issued) string { return "abc\ndef" },
 			resource: testResource,
 			want:     ErrInvalidToken,
+			check:    ErrMalformedToken,
 		},
 		{
 			name:     "token beyond the length limit",
 			token:    func(*Tokens, Issued) string { return strings.Repeat("a", maxTokenLength+1) },
 			resource: testResource,
 			want:     ErrInvalidToken,
+			check:    ErrMalformedToken,
 		},
 		{
 			name:     "no resource to check against",
 			token:    func(_ *Tokens, issued Issued) string { return issued.AccessToken },
 			resource: "",
 			want:     ErrUnavailable,
+			check:    ErrUnavailable,
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -158,8 +197,8 @@ func TestTokensVerifyRefusals(t *testing.T) {
 			clock.Advance(tc.advance)
 
 			_, err := tokens.Verify(t.Context(), tc.token(tokens, issued), tc.resource)
-			if !errors.Is(err, tc.want) {
-				t.Errorf("Verify error = %v, want %v", err, tc.want)
+			if !errors.Is(err, tc.want) || !errors.Is(err, tc.check) {
+				t.Errorf("Verify error = %v, want %v from %v", err, tc.want, tc.check)
 			}
 		})
 	}

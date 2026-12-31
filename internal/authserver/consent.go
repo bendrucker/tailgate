@@ -186,6 +186,7 @@ func (s *Server) renderClientError(w http.ResponseWriter, status int, redirectUR
 // renderNotOnTailnet answers a request over Funnel under the tailnet profile,
 // whose connection doesn't carry a tailnet peer to resolve.
 func (s *Server) renderNotOnTailnet(w http.ResponseWriter) {
+	s.logger.Warn("refusing a page to a connection from outside the tailnet")
 	s.renderError(w, http.StatusForbidden, "Open this page from your tailnet", "This page needs to know who you are, and only a connection from a device on the tailnet tells tailgate that. Open the same URL from a device signed in to the tailnet.")
 }
 

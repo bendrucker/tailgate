@@ -232,9 +232,10 @@ func TestEndingBeforeTheResponseAnswersUnauthorized(t *testing.T) {
 		name string
 		// end ends the request in flight, and cause is what its context
 		// reports afterwards.
-		end   func(t *testing.T, tokens *auth.Tokens, issued auth.Issued)
-		ttl   time.Duration
-		cause error
+		end    func(t *testing.T, tokens *auth.Tokens, issued auth.Issued)
+		ttl    time.Duration
+		cause  error
+		reason string
 	}{
 		{
 			name: "grant revoked",
@@ -244,14 +245,16 @@ func TestEndingBeforeTheResponseAnswersUnauthorized(t *testing.T) {
 					t.Errorf("RevokeGrant: %v", err)
 				}
 			},
-			ttl:   auth.DefaultAccessTokenTTL,
-			cause: auth.ErrGrantRevoked,
+			ttl:    auth.DefaultAccessTokenTTL,
+			cause:  auth.ErrGrantRevoked,
+			reason: ReasonGrantRevoked,
 		},
 		{
-			name:  "token expired",
-			end:   func(*testing.T, *auth.Tokens, auth.Issued) {},
-			ttl:   50 * time.Millisecond,
-			cause: auth.ErrTokenExpired,
+			name:   "token expired",
+			end:    func(*testing.T, *auth.Tokens, auth.Issued) {},
+			ttl:    50 * time.Millisecond,
+			cause:  auth.ErrTokenExpired,
+			reason: ReasonTokenExpired,
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -281,7 +284,7 @@ func TestEndingBeforeTheResponseAnswersUnauthorized(t *testing.T) {
 				t.Errorf("WWW-Authenticate = %q, want an invalid_token challenge", challenge)
 			}
 			decisions := h.audit.decisions()
-			want := auditRecord{Level: "WARN", Outcome: "deny", Subject: "42", Upstream: httpUpstream, Reason: ReasonInvalidToken}
+			want := auditRecord{Level: "WARN", Outcome: "deny", Subject: "42", Upstream: httpUpstream, Reason: tc.reason}
 			if diff := cmp.Diff(want, decisions[len(decisions)-1]); diff != "" {
 				t.Errorf("audit mismatch (-want +got):\n%s", diff)
 			}

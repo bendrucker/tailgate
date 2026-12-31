@@ -1,8 +1,8 @@
 package main
 
 import (
-	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/binary"
 	"encoding/json"
 	"errors"
@@ -11,7 +11,9 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"net/http/httputil"
 	"net/netip"
+	"net/url"
 	"os"
 	"strings"
 	"sync"
@@ -25,17 +27,16 @@ import (
 )
 
 // The WASM build runs serve in a browser or Node, with a fake for each thing
-// neither has: a tailnet, a keychain, and the client's and upstream's servers.
-// Every fake reports what it was asked and what it answered to the page's
+// neither has: a tailnet, a keychain, and a network. The page's tailgateServe
+// function is every server on that network, the upstream's and the client's.
+// Each fake here reports what it was asked and what it answered to the page's
 // tailgateEvent function, and so does the logger.
 
 // Example values the fakes answer with.
 const (
-	demoPerson    = "you@example.com"
-	demoPeer      = "100.101.102.103:52000"
-	demoInternet  = "203.0.113.7:44321"
-	demoClientID  = "https://claude.ai/oauth/mcp-oauth-client-metadata"
-	demoClientDoc = `{"client_id":"` + demoClientID + `","client_name":"Claude","client_uri":"https://claude.ai","redirect_uris":["https://claude.ai/api/mcp/auth_callback"],"token_endpoint_auth_method":"none"}`
+	demoPerson   = "you@example.com"
+	demoPeer     = "100.101.102.103:52000"
+	demoInternet = "203.0.113.7:44321"
 )
 
 // main serves the config file named by the first argument until the page goes
@@ -68,18 +69,25 @@ func runDemo(logger *slog.Logger, level *slog.LevelVar) error {
 		}
 	}
 	tailnet := &fakeTailnet{fqdn: cfg.Node.FQDN(), conns: make(chan net.Conn), closed: make(chan struct{})}
+	ctx, stop := context.WithCancel(context.Background())
+	defer stop()
 	js.Global().Set("tailgate", map[string]any{
+		"stop":    js.FuncOf(func(js.Value, []js.Value) any { stop(); return nil }),
 		"request": promise(tailnet.request),
-		"enroll": promise(func(login string) (string, error) {
-			return admin.Enroll(context.Background(), admin.SocketPath(cfg.Node.StateDir), admin.EnrollRequest{Email: login})
+		"enroll": promise(func(encoded string) (string, error) {
+			var req admin.EnrollRequest
+			if err := json.Unmarshal([]byte(encoded), &req); err != nil {
+				return "", err
+			}
+			return admin.Enroll(context.Background(), admin.SocketPath(cfg.Node.StateDir), req)
 		}),
 	})
 	in := funnel{endpoint: tailnet, node: cfg.Node, public: cfg.Ingress, timeout: joinTimeout}
-	return serve(context.Background(), logger, in, tailnet.Identify, cfg, options{
+	return serve(ctx, logger, in, tailnet.Identify, cfg, options{
 		ConfigPath:     path,
 		Level:          level,
-		OpenAnchor:     func(config.Node) (auth.Anchor, error) { return openAnchor(new(fakeKeychain)) },
-		ClientMetadata: &http.Client{Transport: fakeClientHost{}},
+		OpenAnchor:     func(config.Node) (auth.Anchor, error) { return openAnchor(fakeKeychain{}) },
+		ClientMetadata: &http.Client{Transport: pageNetwork{}},
 	})
 }
 
@@ -193,8 +201,10 @@ type fakeConn struct {
 
 func (c *fakeConn) RemoteAddr() net.Addr { return net.TCPAddrFromAddrPort(c.remote) }
 
-// message is an HTTP request or response as the page exchanges it.
+// message is an HTTP request or response as the page exchanges it. URL is set on
+// a request the page answers, and Path on one it sends.
 type message struct {
+	URL string `json:"url,omitempty"`
 	// Tailnet puts a request on a tailnet connection rather than Funnel's.
 	Tailnet bool        `json:"tailnet,omitempty"`
 	Method  string      `json:"method,omitempty"`
@@ -244,49 +254,101 @@ func (t *fakeTailnet) request(encoded string) (string, error) {
 	return string(out), err
 }
 
-// fakeKeychain is the token key's item, which lasts as long as the page.
-type fakeKeychain struct{ secret []byte }
+// fakeKeychain keeps the token key's item in the page's tailgateKeychain, a Map
+// that outlives this run, so the page can restart tailgate as an operator would.
+type fakeKeychain struct{}
 
-func (k *fakeKeychain) Read() ([]byte, error) {
-	if k.secret == nil {
+func (fakeKeychain) Read() ([]byte, error) {
+	item := js.Global().Get("tailgateKeychain").Call("get", keychainService)
+	if item.IsUndefined() {
 		faked("Keychain", "Read", keychainService, "not found")
 		return nil, keychain.ErrNotFound
 	}
-	return k.secret, nil
-}
-
-func (k *fakeKeychain) Add(label string, secret []byte) error {
-	faked("Keychain", "Add", label, "a new 32-byte key")
-	k.secret = bytes.Clone(secret)
-	return nil
-}
-
-func (k *fakeKeychain) Update(secret []byte) error {
-	faked("Keychain", "Update", keychainService, fmt.Sprintf("generation %d", binary.BigEndian.Uint64(secret[auth.AnchorKeySize:])))
-	k.secret = bytes.Clone(secret)
-	return nil
-}
-
-// fakeClientHost answers for the one client the page connects.
-type fakeClientHost struct{}
-
-func (fakeClientHost) RoundTrip(r *http.Request) (*http.Response, error) {
-	status, body := http.StatusNotFound, ""
-	if r.URL.String() == demoClientID {
-		status, body = http.StatusOK, demoClientDoc
+	secret, err := base64.StdEncoding.DecodeString(item.String())
+	if err != nil {
+		return nil, err
 	}
-	faked("Client host", "GET", r.URL.String(), http.StatusText(status))
+	faked("Keychain", "Read", keychainService, fmt.Sprintf("the key and generation %d", generationOf(secret)))
+	return secret, nil
+}
+
+func (k fakeKeychain) Add(label string, secret []byte) error {
+	faked("Keychain", "Add", label, "a new 32-byte key")
+	k.set(secret)
+	return nil
+}
+
+func (k fakeKeychain) Update(secret []byte) error {
+	faked("Keychain", "Update", keychainService, fmt.Sprintf("generation %d", generationOf(secret)))
+	k.set(secret)
+	return nil
+}
+
+func (fakeKeychain) set(secret []byte) {
+	js.Global().Get("tailgateKeychain").Call("set", keychainService, base64.StdEncoding.EncodeToString(secret))
+}
+
+func generationOf(secret []byte) uint64 {
+	return binary.BigEndian.Uint64(secret[auth.AnchorKeySize:])
+}
+
+// pageNetwork answers a request with what the page's tailgateServe function
+// resolves to.
+type pageNetwork struct{}
+
+func (pageNetwork) RoundTrip(r *http.Request) (*http.Response, error) {
+	var body []byte
+	if r.Body != nil {
+		defer r.Body.Close()
+		var err error
+		if body, err = io.ReadAll(r.Body); err != nil {
+			return nil, err
+		}
+	}
+	in, err := json.Marshal(message{Method: r.Method, URL: r.URL.String(), Headers: r.Header, Body: string(body)})
+	if err != nil {
+		return nil, err
+	}
+	answer, err := await(js.Global().Call("tailgateServe", string(in)))
+	if err != nil {
+		return nil, err
+	}
+	var out message
+	if err := json.Unmarshal([]byte(answer), &out); err != nil {
+		return nil, err
+	}
 	return &http.Response{
-		Status: http.StatusText(status), StatusCode: status, Request: r,
+		Status: http.StatusText(out.Status), StatusCode: out.Status, Request: r,
 		Proto: "HTTP/1.1", ProtoMajor: 1, ProtoMinor: 1,
-		Header:        http.Header{"Content-Type": {"application/json"}},
-		Body:          io.NopCloser(strings.NewReader(body)),
-		ContentLength: int64(len(body)),
+		Header:        out.Headers,
+		Body:          io.NopCloser(strings.NewReader(out.Body)),
+		ContentLength: int64(len(out.Body)),
 	}, nil
 }
 
-// serveUpstream answers as an MCP server at the upstream's own URL, on the
-// loopback Go fakes for js.
+// await blocks the calling goroutine until a promise of a string settles.
+func await(promise js.Value) (string, error) {
+	resolved, rejected := make(chan string, 1), make(chan string, 1)
+	settle := func(c chan string) js.Func {
+		return js.FuncOf(func(_ js.Value, args []js.Value) any {
+			c <- js.Global().Call("String", args[0]).String()
+			return nil
+		})
+	}
+	onResolve, onReject := settle(resolved), settle(rejected)
+	defer onResolve.Release()
+	defer onReject.Release()
+	promise.Call("then", onResolve, onReject)
+	select {
+	case out := <-resolved:
+		return out, nil
+	case reason := <-rejected:
+		return "", errors.New(reason)
+	}
+}
+
+// serveUpstream listens at the upstream's own URL, on the loopback Go fakes for
+// js, and forwards to the page.
 func serveUpstream(u config.Upstream) error {
 	if u.URL == nil {
 		return fmt.Errorf("upstream %q: only the http transport runs here", u.Name)
@@ -295,29 +357,10 @@ func serveUpstream(u config.Upstream) error {
 	if err != nil {
 		return err
 	}
-	server := &http.Server{ReadHeaderTimeout: time.Second, Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		var call struct {
-			ID     json.RawMessage `json:"id"`
-			Method string          `json:"method"`
-		}
-		if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&call); err != nil {
-			http.Error(w, "malformed request", http.StatusBadRequest)
-			return
-		}
-		credential := "no Authorization header"
-		if r.Header.Get("Authorization") != "" {
-			credential = "an Authorization header"
-		}
-		faked("Upstream "+u.Name, call.Method, credential, "a result")
-		w.Header().Set("Content-Type", "application/json")
-		fmt.Fprintf(w, `{"jsonrpc":"2.0","id":%s,"result":%s}`, call.ID, upstreamResults[call.Method])
-	})}
+	server := &http.Server{ReadHeaderTimeout: time.Second, Handler: &httputil.ReverseProxy{
+		Rewrite:   func(r *httputil.ProxyRequest) { r.SetURL(&url.URL{Scheme: "http", Host: u.URL.Host}) },
+		Transport: pageNetwork{},
+	}}
 	go func() { _ = server.Serve(ln) }()
 	return nil
-}
-
-var upstreamResults = map[string]string{
-	"initialize": `{"protocolVersion":"2025-11-25","capabilities":{"tools":{}},"serverInfo":{"name":"sqlite","version":"0.1.0"}}`,
-	"tools/list": `{"tools":[{"name":"query","description":"Run a read-only SQL query","inputSchema":{"type":"object","properties":{"sql":{"type":"string"}}}}]}`,
-	"tools/call": `{"content":[{"type":"text","text":"[{\"tasks\":12}]"}]}`,
 }

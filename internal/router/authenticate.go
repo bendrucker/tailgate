@@ -46,7 +46,7 @@ func (s authenticateStep) check(ex *exchange) *refusal {
 		ex.releaseGrant = release
 		return nil
 	case errors.Is(err, auth.ErrInvalidToken):
-		return s.challenge(ex.up, resource.ChallengeOptions{Error: "invalid_token"}, ReasonInvalidToken)
+		return s.challenge(ex.up, resource.ChallengeOptions{Error: "invalid_token"}, tokenReason(err))
 	default:
 		// auth.ErrUnavailable and anything unclassified: tailgate cannot prove
 		// the token either way, so it never challenges the client to
@@ -81,8 +81,25 @@ func endedInFlight(rt *Router, ex *exchange) *refusal {
 		return nil
 	}
 	return deny(http.StatusUnauthorized, "unauthorized",
-		denied(ex.identity, ex.up.name, ReasonInvalidToken)).
+		denied(ex.identity, ex.up.name, tokenReason(cause))).
 		withHeader("WWW-Authenticate", rt.resources.Challenge(ex.up.name, resource.ChallengeOptions{Error: "invalid_token"}))
+}
+
+// tokenReason names the check a token failed, for the audit log alone.
+func tokenReason(err error) string {
+	switch {
+	case errors.Is(err, auth.ErrMalformedToken):
+		return ReasonMalformedToken
+	case errors.Is(err, auth.ErrUnknownToken):
+		return ReasonUnknownToken
+	case errors.Is(err, auth.ErrTokenExpired):
+		return ReasonTokenExpired
+	case errors.Is(err, auth.ErrGrantRevoked):
+		return ReasonGrantRevoked
+	case errors.Is(err, auth.ErrWrongResource):
+		return ReasonWrongUpstream
+	}
+	return ReasonInvalidToken
 }
 
 // bearerToken extracts the RFC 6750 header credential. Repeated Authorization

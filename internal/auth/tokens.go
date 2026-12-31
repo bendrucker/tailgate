@@ -19,6 +19,17 @@ var (
 	// expired, or not issued for the requested resource. Handlers map it to
 	// 401 with a WWW-Authenticate challenge.
 	ErrInvalidToken = errors.New("auth: invalid token")
+	// ErrMalformedToken means the bearer could not be a token at all. Verify
+	// and Hold join it, ErrUnknownToken, ErrWrongResource, ErrGrantRevoked, or
+	// ErrTokenExpired to ErrInvalidToken to say which check failed. A handler
+	// may tell the caller only ErrInvalidToken: the rest is for the log.
+	ErrMalformedToken = errors.New("auth: malformed token")
+	// ErrUnknownToken means tailgate has no record of the token, either because
+	// it never issued it or because it has since forgotten it.
+	ErrUnknownToken = errors.New("auth: unknown token")
+	// ErrWrongResource means the token is live and was issued for a resource
+	// other than the one requested.
+	ErrWrongResource = errors.New("auth: token issued for another resource")
 	// ErrUnavailable means verification could not run at all: the caller's
 	// token may be fine, tailgate just cannot prove it. Handlers map it to
 	// 503, never to a 401 challenge and never to an allow.
@@ -60,6 +71,9 @@ const (
 	// clears the 720 of a client refreshing hourly, and leaves a grant
 	// rotating in a loop a sixty-fourth of the record to fill.
 	defaultConsumedPerGrant = 1024
+	// endedTokenMemory is how long after an access token's expiry Verify can
+	// still say that it expired, rather than that it is unknown.
+	endedTokenMemory = 24 * time.Hour
 	// defaultRevokedGrants bounds the record of revoked grants. A grant is
 	// revoked by a leak or by the person, both rare.
 	defaultRevokedGrants = 4096
@@ -140,6 +154,13 @@ type grantEntry struct {
 	expires time.Time
 }
 
+// mintedToken is what is remembered of an access token past its life, to say
+// why it no longer verifies.
+type mintedToken struct {
+	family  string
+	expires time.Time
+}
+
 // Tokens issues and verifies tailgate's own opaque bearer tokens. A token is 32
 // random bytes, and the tables key on its HMAC-SHA256 digest, so neither a heap
 // dump nor the state file yields a usable credential, and nobody without the
@@ -163,6 +184,10 @@ type Tokens struct {
 	// revoked holds each revoked grant until no token of it could still be
 	// issued, so an Issue racing the revocation removes its own pair.
 	revoked *tokenCache[struct{}]
+	// minted remembers each access token's digest for a day past its expiry.
+	// It only names the reason for a refusal the access table already made, so
+	// it is not persisted and may forget.
+	minted *tokenCache[mintedToken]
 	// inflight ends the requests a grant has open when the grant is revoked.
 	inflight inflight
 	// passkeys approve consent. They live here so the state file's
@@ -273,6 +298,7 @@ func NewTokens(opts ...TokensOption) *Tokens {
 		refresh:        newTokenCache[grantEntry](o.refreshTokens),
 		consumed:       newConsumedTokens(o.consumedRefreshTokens, o.consumedPerGrant),
 		revoked:        newTokenCache[struct{}](defaultRevokedGrants),
+		minted:         newTokenCache[mintedToken](o.accessTokens),
 		passkeys:       passkeys{people: map[string][]Passkey{}},
 		names:          grantNames{names: map[string]string{}},
 	}
@@ -312,6 +338,7 @@ func (t *Tokens) restore() {
 	}
 	restoreGrants(state.Access, t.access)
 	restoreGrants(state.Refresh, t.refresh)
+	t.access.each(now, func(digest string, e grantEntry, _ time.Time) { t.remember(digest, e, now) })
 	for _, record := range state.Consumed {
 		digest, err := decodeDigest(record.Digest)
 		if err != nil {
@@ -402,7 +429,9 @@ func (t *Tokens) Issue(g Grant) (Issued, error) {
 	g.Name = ""
 	entry := grantEntry{grant: cloneGrant(g), issued: now, expires: now.Add(DefaultAccessTokenTTL)}
 	access := newToken()
-	t.access.put(t.tokenDigest(access), entry, entry.expires, now)
+	digest := t.tokenDigest(access)
+	t.access.put(digest, entry, entry.expires, now)
+	t.remember(digest, entry, now)
 
 	entry.expires = now.Add(t.refreshTTL)
 	if end := g.familyStart.Add(t.familyLifetime); end.Before(entry.expires) {
@@ -602,8 +631,9 @@ func (t *Tokens) Grants(subject string) []GrantInfo {
 // audience comparison is byte-exact against what the client requested and
 // the person approved.
 //
-// Any verification failure returns ErrInvalidToken. A call with no resource to check against returns ErrUnavailable, since that
-// is a wiring fault rather than a bad credential.
+// Any verification failure returns ErrInvalidToken, joined to the check that
+// failed. A call with no resource to check against returns ErrUnavailable,
+// since that is a wiring fault rather than a bad credential.
 func (t *Tokens) Verify(_ context.Context, token, resourceURL string) (Identity, error) {
 	entry, err := t.liveAccess(token, resourceURL)
 	if err != nil {
@@ -649,14 +679,36 @@ func (t *Tokens) liveAccess(token, resourceURL string) (grantEntry, error) {
 	if resourceURL == "" {
 		return grantEntry{}, fmt.Errorf("%w: no audience to check the token against", ErrUnavailable)
 	}
-	entry, ok := t.access.get(t.tokenDigest(token), t.now())
+	digest, now := t.tokenDigest(token), t.now()
+	entry, ok := t.access.get(digest, now)
 	if !ok {
-		return grantEntry{}, fmt.Errorf("%w: unknown or expired", ErrInvalidToken)
+		return grantEntry{}, fmt.Errorf("%w: %w", ErrInvalidToken, t.whyEnded(digest, now))
 	}
 	if entry.grant.Resource != resourceURL {
-		return grantEntry{}, fmt.Errorf("%w: audience does not include %s", ErrInvalidToken, resourceURL)
+		return grantEntry{}, fmt.Errorf("%w: %w", ErrInvalidToken, ErrWrongResource)
 	}
 	return entry, nil
+}
+
+func (t *Tokens) remember(digest string, e grantEntry, now time.Time) {
+	t.minted.put(digest, mintedToken{family: e.grant.family, expires: e.expires}, e.expires.Add(endedTokenMemory), now)
+}
+
+// whyEnded says why no live access token has digest. It is asked only once the
+// access table has refused the token, so its answer never admits one. A token
+// tailgate issued and has since forgotten is ErrUnknownToken.
+func (t *Tokens) whyEnded(digest string, now time.Time) error {
+	token, ok := t.minted.get(digest, now)
+	if !ok {
+		return ErrUnknownToken
+	}
+	if _, revoked := t.revoked.get(token.family, now); revoked {
+		return ErrGrantRevoked
+	}
+	if !now.Before(token.expires) {
+		return ErrTokenExpired
+	}
+	return ErrUnknownToken
 }
 
 // Caller is the identity a token issued under g presents to policy, which
@@ -749,14 +801,14 @@ func randomKey() []byte {
 // tailgate's logs. Errors quote the offending offset and never the token.
 func validateTokenSyntax(token string) error {
 	if token == "" {
-		return fmt.Errorf("%w: empty", ErrInvalidToken)
+		return fmt.Errorf("%w: %w: empty", ErrInvalidToken, ErrMalformedToken)
 	}
 	if len(token) > maxTokenLength {
-		return fmt.Errorf("%w: %d bytes exceeds the %d byte limit", ErrInvalidToken, len(token), maxTokenLength)
+		return fmt.Errorf("%w: %w: %d bytes exceeds the %d byte limit", ErrInvalidToken, ErrMalformedToken, len(token), maxTokenLength)
 	}
 	for i := range len(token) {
 		if !isTokenByte(token[i]) {
-			return fmt.Errorf("%w: illegal byte at offset %d", ErrInvalidToken, i)
+			return fmt.Errorf("%w: %w: illegal byte at offset %d", ErrInvalidToken, ErrMalformedToken, i)
 		}
 	}
 	return nil
