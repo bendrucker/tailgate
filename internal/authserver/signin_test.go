@@ -17,10 +17,15 @@ import (
 // to ask, and passkeys enrolled only with codes.
 func passkeyFixture(t *testing.T) *fixture {
 	t.Helper()
-	f := codeFixture(t)
-	f.server.people = []auth.Identity{person(), tailnetIdentity("67890", "other@example.com", "Other")}
-	f.server.identify = nil
-	return f
+	return newFixture(t, func(o *Options) {
+		o.FirstUseEnrollment = false
+		o.People = []auth.Identity{person(), otherPerson()}
+		o.Identify = nil
+	})
+}
+
+func otherPerson() auth.Identity {
+	return tailnetIdentity("67890", "other@example.com", "Other")
 }
 
 // publicRequest is a request from the internet, with no tailnet peer, and with
@@ -115,8 +120,8 @@ func TestPasskeyProfileSignsInBeforeTheClientFetch(t *testing.T) {
 	if !strings.Contains(rec.Header().Get("Content-Security-Policy"), signInScriptPolicy) {
 		t.Errorf("sign-in page policy %q does not allow its script", rec.Header().Get("Content-Security-Policy"))
 	}
-	if _, ceremony := signInCeremony(t, rec.Body.String()); ceremony.PublicKey.RPID != f.server.rp.id {
-		t.Errorf("sign-in rpId = %q, want %q", ceremony.PublicKey.RPID, f.server.rp.id)
+	if _, ceremony := signInCeremony(t, rec.Body.String()); ceremony.PublicKey.RPID != f.server.passkeys.rp.id {
+		t.Errorf("sign-in rpId = %q, want %q", ceremony.PublicKey.RPID, f.server.passkeys.rp.id)
 	}
 
 	cookie := f.signIn(t, rec, f.passkey)
@@ -186,7 +191,7 @@ func TestSignInRefusals(t *testing.T) {
 			name: "passkey claiming another person's handle",
 			twist: func(t *testing.T, f *fixture, page string, form url.Values, _ *http.Request) {
 				t.Helper()
-				f.passkey.handle = userHandle(f.server.people[1])
+				f.passkey.handle = userHandle(otherPerson())
 				_, ceremony := signInCeremony(t, page)
 				form.Set("credential", f.passkey.answer(t, ceremony))
 			},

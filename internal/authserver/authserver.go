@@ -3,22 +3,22 @@
 // tailgate issues the tokens its own resources accept. A client identifies
 // itself with a Client ID Metadata Document, so there is no client registry
 // and no secret: the client is public, proves its request with PKCE, and is
-// bound to the redirect URIs its own origin publishes. The person authorizing
-// it is identified by the tailnet connection their browser arrives on, which
-// tsnet resolves to a user with WhoIs, and the approval itself is signed with
-// that person's passkey. Beyond the opaque tokens auth.Tokens mints, the only
-// credential here is that passkey's public key.
+// bound to the redirect URIs its own origin publishes. The approval itself is
+// signed with the person's passkey. Beyond the opaque tokens auth.Tokens
+// mints, the only credential here is that passkey's public key.
 //
-// # Reaching /authorize
+// # Identifying the Person
 //
-// The authorization endpoint answers only a connection that came from a
-// tailnet peer. The Funnel listener serves those alongside public traffic, and
-// the router marks a Funnel connection so it never carries a peer address:
-// its own remote address is the Tailscale ingress relay, and resolving that
-// would name the relay as the person. A browser on the public internet gets a
-// page saying to open the same URL from a tailnet device. The token endpoint
-// and the metadata are public, since the client's backend has no tailnet
-// identity and needs none.
+// A consent profile, chosen once in New, says who is asking. The tailnet
+// profile resolves the tailnet connection a browser arrives on with WhoIs. The
+// Funnel listener serves tailnet peers alongside public traffic, and the
+// router marks a Funnel connection so it never carries a peer address: its
+// own remote address is the Tailscale ingress relay, and resolving that would
+// name the relay as the person. A browser on the public internet gets a page
+// saying to open the same URL from a tailnet device. The passkey profile
+// resolves a session that a passkey sign-in started, for one of the people
+// configured. The token endpoint and the metadata are public under both,
+// since the client's backend needs no identity of its own.
 //
 // # Discovery
 //
@@ -133,30 +133,27 @@ type Options struct {
 // Server is the authorization server. It is safe for concurrent use.
 type Server struct {
 	origin      string
-	rp          relyingParty
+	passkeys    ceremonies
 	resources   *resource.URLs
 	hasUpstream func(name string) bool
 	authorize   func(id auth.Identity, upstream string) auth.Decision
 	tokens      *auth.Tokens
-	identify    Identify
+	profile     consentProfile
 	clients     *cimd.Fetcher
 	logger      *slog.Logger
 	now         func() time.Time
 	document    []byte
 	firstUse    bool
-	// people is the passkey profile's list of who may sign in, empty under
-	// the tailnet profile.
-	people []auth.Identity
 
 	pending *table[pendingAuthorization]
 	codes   *table[authorizationCode]
 	// enrollments are the enrollment codes the operator created, and
-	// ceremonies the creation ceremonies an enroll page started with one.
+	// ceremonies the registration ceremonies an enroll page started with one.
 	enrollments *table[enrollment]
 	ceremonies  *table[enrollCeremony]
 	// signIns are the challenges sign-in pages are waiting to have signed,
 	// and sessions the people who signed in.
-	signIns  *table[[]byte]
+	signIns  *table[ceremony]
 	sessions *table[session]
 	// redeemed maps a redeemed code to the grant it was issued under, so a
 	// replay can revoke the grant without the table holding its tokens.
@@ -227,28 +224,32 @@ func New(opts Options) (*Server, error) {
 		return nil, fmt.Errorf("authserver: passkey relying party: %w", err)
 	}
 
-	return &Server{
+	s := &Server{
 		origin:      origin,
-		rp:          rp,
+		passkeys:    ceremonies{rp: rp, tokens: opts.Tokens},
 		resources:   opts.Resources,
 		hasUpstream: opts.HasUpstream,
 		authorize:   opts.Authorize,
 		tokens:      opts.Tokens,
-		identify:    opts.Identify,
 		clients:     opts.Clients,
 		logger:      logger,
 		now:         now,
 		document:    document,
 		firstUse:    opts.FirstUseEnrollment,
-		people:      opts.People,
-		signIns:     newTable[[]byte](maxPending, pendingTTL, now),
+		signIns:     newTable[ceremony](maxPending, pendingTTL, now),
 		sessions:    newTable[session](maxSessions, sessionTTL, now),
 		enrollments: newTable[enrollment](maxEnrollments, enrollmentTTL, now),
 		ceremonies:  newTable[enrollCeremony](maxPending, pendingTTL, now),
 		pending:     newTable[pendingAuthorization](maxPending, pendingTTL, now),
 		codes:       newTable[authorizationCode](maxCodes, codeTTL, now),
 		redeemed:    newTable[string](maxRedeemed, redeemedTTL, now),
-	}, nil
+	}
+	if len(opts.People) > 0 {
+		s.profile = passkeyProfile{configured: opts.People, sessions: s.sessions, enrollments: s.enrollments}
+	} else {
+		s.profile = tailnetProfile{resolve: opts.Identify, logger: logger}
+	}
+	return s, nil
 }
 
 // Handles reports whether path is one of the authorization server's endpoints.
@@ -257,7 +258,7 @@ func (s *Server) Handles(path string) bool {
 	case AuthorizePath, PasskeyFailurePath, TokenPath, GrantsPath, EnrollPath, MetadataPath:
 		return true
 	case SignInPath:
-		return len(s.people) > 0
+		return len(s.profile.people()) > 0
 	}
 	name, ok := strings.CutPrefix(path, MetadataPath+upstreamPathPrefix)
 	return ok && s.hasUpstream(name)

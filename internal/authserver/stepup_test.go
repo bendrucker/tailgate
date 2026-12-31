@@ -85,11 +85,11 @@ func TestStepUpWithoutAPasskey(t *testing.T) {
 func TestStepUpSubject(t *testing.T) {
 	f := newFixture(t)
 	tailnet := person()
-	if got := f.server.subjectOf(tailnet); got != tailnet.Subject {
+	if got := f.server.subjectOf(tailnet).Subject; got != tailnet.Subject {
 		t.Errorf("tailnet profile subject = %q, want %q", got, tailnet.Subject)
 	}
-	f.server.people = []auth.Identity{{Subject: "configured", Email: strings.ToUpper(tailnet.Email)}}
-	if got := f.server.subjectOf(tailnet); got != "configured" {
+	f.server.profile = passkeyProfile{configured: []auth.Identity{{Subject: "configured", Email: strings.ToUpper(tailnet.Email)}}}
+	if got := f.server.subjectOf(tailnet).Subject; got != "configured" {
 		t.Errorf("passkey profile subject = %q, want the configured ID", got)
 	}
 }

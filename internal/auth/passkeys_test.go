@@ -100,6 +100,28 @@ func TestUpdatePasskey(t *testing.T) {
 			t.Errorf("UpdatePasskey(%s, %s) = %v, want ErrPasskeyUnknown", tc.subject, tc.id, err)
 		}
 	}
+	for _, count := range []uint32{2, 1} {
+		if err := tokens.UpdatePasskey("alice", testPasskey("one", count)); !errors.Is(err, ErrPasskeyCounter) {
+			t.Errorf("UpdatePasskey with counter %d after 2 = %v, want ErrPasskeyCounter", count, err)
+		}
+	}
+	if got := tokens.Passkeys("alice")[0].SignCount; got != 2 {
+		t.Errorf("counter after refused updates = %d, want 2", got)
+	}
+}
+
+// A synced passkey reports zero on every signature, which says nothing about
+// replay, so zero after zero is recorded.
+func TestUpdatePasskeyZeroCounter(t *testing.T) {
+	tokens := NewTokens()
+	if err := tokens.EnrollPasskey("alice", testPasskey("one", 0)); err != nil {
+		t.Fatalf("EnrollPasskey: %v", err)
+	}
+	for range 2 {
+		if err := tokens.UpdatePasskey("alice", testPasskey("one", 0)); err != nil {
+			t.Errorf("UpdatePasskey with a zero counter: %v", err)
+		}
+	}
 }
 
 // Passkeys share the state file with the grants, so they survive a restart

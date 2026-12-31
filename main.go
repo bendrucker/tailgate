@@ -187,6 +187,11 @@ func (s *serveCmd) Run(root *cli, out *streams) error {
 // when there is a tailnet: TLS ingress has none, and its config requires the
 // passkey profile, which needs none.
 func newIngress(cfg *config.Config, logger *slog.Logger, openLogin bool) (ingress, authserver.Identify, error) {
+	// The admin socket's only authentication is that this directory is
+	// tailgate's alone, whichever ingress serves.
+	if err := config.OwnerOnlyDir(cfg.Node.StateDir, "the token file, the admin socket, and the ACME account key"); err != nil {
+		return nil, nil, err
+	}
 	if cfg.Ingress.ModeName() == config.IngressTLS {
 		host, port, _ := cfg.Ingress.Public()
 		srv, err := tlsingress.New(tlsingress.Config{

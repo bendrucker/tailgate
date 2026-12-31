@@ -58,6 +58,27 @@ func OwnerOnly(name string, info fs.FileInfo, holds string) error {
 	return nil
 }
 
+// OwnerOnlyDir refuses an existing state directory, holding holds, that is
+// readable beyond its owner. Creating a directory never narrows the mode of
+// one an installer, a package, or a shell without a umask already made, so
+// only a missing or unset path is left for its creator to make 0700.
+func OwnerOnlyDir(dir, holds string) error {
+	if dir == "" {
+		return nil
+	}
+	info, err := os.Stat(dir)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("stat state dir %s: %w", dir, err)
+	}
+	if !info.IsDir() {
+		return fmt.Errorf("state dir %s is not a directory", dir)
+	}
+	return OwnerOnly("state dir "+dir, info, holds)
+}
+
 // Config is the parsed tailgate configuration.
 type Config struct {
 	Node    Node

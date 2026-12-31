@@ -469,12 +469,14 @@ func FuzzFinishPasskey(f *testing.F) {
 	identity := person()
 	_, page := fx.consentPage(f)
 	f.Add(fx.passkey.answer(f, page), true)
-	enrollCeremony, _, _ := fx.server.beginPasskey(identity)
+	approval, _ := fx.server.passkeys.approval(identity)
 	f.Add(`{"type":"public-key","rawId":"AA","response":{"clientDataJSON":"e30","attestationObject":"oA"}}`, true)
 	f.Add(`{"type":"public-key","rawId":"AA","response":{"clientDataJSON":"e30","authenticatorData":"AA","signature":"AA"}}`, false)
 	f.Fuzz(func(_ *testing.T, posted string, enroll bool) {
-		ceremony := enrollCeremony
-		ceremony.enroll = enroll
-		_ = fx.server.finishPasskey(identity, ceremony, posted)
+		cer := approval
+		if enroll {
+			cer.kind = ceremonyFirstUse
+		}
+		_, _ = fx.server.passkeys.finish(cer, posted)
 	})
 }
