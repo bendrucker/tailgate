@@ -12,7 +12,6 @@ import (
 	"os/signal"
 	"path/filepath"
 	"strings"
-	"syscall"
 	"time"
 
 	"github.com/bendrucker/tailgate/internal/admin"
@@ -60,6 +59,12 @@ type options struct {
 	// Level is the logger's level. The file's log_level sets it, so a reload
 	// applies a new one. Nil leaves the level where the caller put it.
 	Level *slog.LevelVar
+	// OpenAnchor opens the token file's key and generation. Nil opens the
+	// keychain item for the node.
+	OpenAnchor func(config.Node) (auth.Anchor, error)
+	// ClientMetadata fetches client metadata documents. Nil is
+	// cimd.NewClient, whose egress guard a stand-in goes without.
+	ClientMetadata *http.Client
 }
 
 // ingress is how tailgate is reached. Up brings it online and reports the host
@@ -117,18 +122,26 @@ func serve(ctx context.Context, logger *slog.Logger, in ingress, identify authse
 	// and the authorization server reaches the current one through the
 	// reloader for its upstream check, which is why the reloader is built
 	// before the router it will serve.
-	stateFile := tokenOptions(cfg.Node, logger, openKeychainAnchor)
+	openAnchor := opts.OpenAnchor
+	if openAnchor == nil {
+		openAnchor = openKeychainAnchor
+	}
+	stateFile := tokenOptions(cfg.Node, logger, openAnchor)
 	tokens := auth.NewTokens(stateFile...)
 	routes := newReloader(opts.ConfigPath, cfg, opts.Level, logger)
 	defer routes.Close()
 
+	metadata := opts.ClientMetadata
+	if metadata == nil {
+		metadata = cimd.NewClient()
+	}
 	authServer, err := authserver.New(authserver.Options{
 		Resources:   urls,
 		HasUpstream: routes.HasUpstream,
 		Authorize:   routes.Authorize,
 		Tokens:      tokens,
 		Identify:    identify,
-		Clients:     cimd.NewFetcher(cimd.NewClient()),
+		Clients:     cimd.NewFetcher(metadata),
 		Logger:      logger,
 		// Enrollment codes come from the admin socket in state_dir. Without
 		// one there is nowhere to create a code, so the first approval
@@ -168,7 +181,7 @@ func serve(ctx context.Context, logger *slog.Logger, in ingress, identify authse
 	// SIGHUP's default disposition ends the process, so the handler is in
 	// place before anything serves.
 	hup := make(chan os.Signal, 1)
-	signal.Notify(hup, syscall.SIGHUP)
+	notifyReload(hup)
 	defer signal.Stop(hup)
 	go reloadOnSignal(ctx, hup, routes)
 

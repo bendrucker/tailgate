@@ -1,3 +1,5 @@
+//go:build !js
+
 // Command tailgate fronts MCP servers behind Tailscale Funnel, issuing and
 // verifying its own OAuth tokens.
 package main
