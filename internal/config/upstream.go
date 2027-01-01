@@ -33,6 +33,9 @@ type Upstream struct {
 	// ForwardIdentity tells the upstream the caller's subject and email, and an
 	// HTTP upstream the client too.
 	ForwardIdentity bool
+	// GrantIdleLifetime is how long a grant for this upstream lasts without a
+	// refresh, or zero to take the consent section's.
+	GrantIdleLifetime time.Duration
 	// Socket is the absolute path of a Unix-domain socket an HTTP upstream
 	// listens on, or empty to dial URL's host over TCP. URL still supplies the
 	// request path and Host header.
@@ -80,6 +83,8 @@ type upstream struct {
 	ForwardUserID   bool `json:"forward_user_id,omitempty"`
 	ForwardIdentity bool `json:"forward_identity,omitempty"`
 
+	GrantIdleLifetime string `json:"grant_idle_lifetime,omitempty"`
+
 	// HTTP transport.
 	URL    string `json:"url,omitempty"`
 	Socket string `json:"socket,omitempty"`
@@ -114,6 +119,13 @@ func (u upstream) parse() (Upstream, error) {
 		Transport:       u.Transport,
 		ForwardUserID:   u.ForwardUserID,
 		ForwardIdentity: u.ForwardIdentity,
+	}
+	if u.GrantIdleLifetime != "" {
+		idle, err := parseGrantIdleLifetime(u.GrantIdleLifetime)
+		if err != nil {
+			return Upstream{}, fmt.Errorf("config: upstream %q: %w", u.Name, err)
+		}
+		parsed.GrantIdleLifetime = idle
 	}
 	switch u.Transport {
 	case TransportHTTP:

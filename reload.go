@@ -232,12 +232,14 @@ func (r *reloader) retire(previous served) {
 
 // consentChanged reports whether loaded asks consent to identify people
 // differently than running does, or to end grants at another age. Spelling out
-// a default is no change. Both are loaded configs, so neither lifetime fails to
+// a default is no change. Both are loaded configs, so no lifetime fails to
 // parse.
 func consentChanged(running, loaded config.Consent) bool {
 	was, _ := running.Lifetime()
 	now, _ := loaded.Lifetime()
-	return was != now || running.Profile() != loaded.Profile() || !slices.Equal(running.People, loaded.People)
+	wasIdle, _ := running.IdleLifetime()
+	nowIdle, _ := loaded.IdleLifetime()
+	return was != now || wasIdle != nowIdle || running.Profile() != loaded.Profile() || !slices.Equal(running.People, loaded.People)
 }
 
 // Shutdown drains the current router and waits for any replaced router still

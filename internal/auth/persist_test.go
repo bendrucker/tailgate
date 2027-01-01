@@ -667,3 +667,33 @@ func TestTokensRestartAppliesFamilyLifetime(t *testing.T) {
 		t.Errorf("state errors: %v", log.errs)
 	}
 }
+
+// An idle lifetime shortened across a restart applies to the tokens already
+// issued, each resource by its own.
+func TestTokensRestartAppliesIdleLifetime(t *testing.T) {
+	const day = 24 * time.Hour
+	path := filepath.Join(t.TempDir(), "tokens.json")
+	clock := newTestClock()
+	var log errorLog
+	tight, loose := testGrant(), testGrant()
+	loose.Resource += "-loose"
+	before := NewTokens(WithClock(clock.Now), WithStateFile(path, anchorFor(path), log.report))
+	idle, kept := mustIssue(t, before, tight), mustIssue(t, before, loose)
+
+	clock.Advance(2 * day)
+	after := NewTokens(WithClock(clock.Now), WithStateFile(path, anchorFor(path), log.report), WithRefreshTokenTTL(func(resource string) time.Duration {
+		if resource == loose.Resource {
+			return 7 * day
+		}
+		return day
+	}))
+	if _, err := after.Refresh(idle.RefreshToken, tight.ClientID, nil); !errors.Is(err, ErrInvalidToken) {
+		t.Errorf("Refresh after two idle days under a one-day lifetime = %v, want %v", err, ErrInvalidToken)
+	}
+	if _, err := after.Refresh(kept.RefreshToken, loose.ClientID, nil); err != nil {
+		t.Errorf("Refresh after two idle days under a seven-day lifetime: %v", err)
+	}
+	if len(log.errs) > 0 {
+		t.Errorf("state errors: %v", log.errs)
+	}
+}

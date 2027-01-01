@@ -153,7 +153,7 @@ The token endpoint refuses a request that repeats a parameter it reads, and read
 
 An access token lasts one hour, and so does any request it opened: a stream still open at its token's expiry is closed, and the client refreshes and reopens it with nobody present. A stolen access token therefore holds a stream no longer than it verifies.
 
-A refresh token lasts thirty days, and each rotation renews it. What ends a grant that stays in use depends on the consent profile:
+A refresh token lasts thirty days, or the `grant_idle_lifetime` of its upstream or of `consent`, and each rotation renews it. A client that stops refreshing for that long needs a new approval. What ends a grant that stays in use depends on the consent profile:
 
 | Profile | The grant ends |
 | --- | --- |

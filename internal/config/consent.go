@@ -29,6 +29,15 @@ const DefaultGrantLifetime = 30 * 24 * time.Hour
 // would not cut.
 const minGrantLifetime = time.Hour
 
+// DefaultGrantIdleLifetime is how long a grant lasts without a refresh. It is
+// also the longest that can be configured, since the token store's record of
+// rotated refresh tokens is sized for it.
+const DefaultGrantIdleLifetime = 30 * 24 * time.Hour
+
+// minGrantIdleLifetime leaves a client that refreshes only once its access
+// token has expired an hour to do it in.
+const minGrantIdleLifetime = 2 * time.Hour
+
 // Consent configures who may approve a client and how they prove it.
 type Consent struct {
 	// Identity names the profile. Empty is IdentityTailnet.
@@ -38,6 +47,9 @@ type Consent struct {
 	People []Person `json:"people,omitempty"`
 	// GrantLifetime overrides DefaultGrantLifetime, as a Go duration.
 	GrantLifetime string `json:"grant_lifetime,omitempty"`
+	// GrantIdleLifetime overrides DefaultGrantIdleLifetime, as a Go duration.
+	// An upstream's own setting overrides it in turn.
+	GrantIdleLifetime string `json:"grant_idle_lifetime,omitempty"`
 }
 
 // Person is someone who can sign in under IdentityPasskey. ID becomes the
@@ -79,7 +91,36 @@ func (c Consent) Lifetime() (time.Duration, error) {
 	return lifetime, nil
 }
 
+// IdleLifetime is how long a grant lasts without a refresh, on an upstream
+// without its own limit.
+func (c Consent) IdleLifetime() (time.Duration, error) {
+	if c.GrantIdleLifetime == "" {
+		return DefaultGrantIdleLifetime, nil
+	}
+	idle, err := parseGrantIdleLifetime(c.GrantIdleLifetime)
+	if err != nil {
+		return 0, fmt.Errorf("config: consent.%w", err)
+	}
+	return idle, nil
+}
+
+// parseGrantIdleLifetime reads a grant_idle_lifetime. Its errors start with the
+// key, for the caller to say whose it is.
+func parseGrantIdleLifetime(raw string) (time.Duration, error) {
+	idle, err := time.ParseDuration(raw)
+	if err != nil {
+		return 0, fmt.Errorf("grant_idle_lifetime: %w", err)
+	}
+	if idle < minGrantIdleLifetime || idle > DefaultGrantIdleLifetime {
+		return 0, fmt.Errorf("grant_idle_lifetime %q is not between %s and %s", raw, minGrantIdleLifetime, DefaultGrantIdleLifetime)
+	}
+	return idle, nil
+}
+
 func (c Consent) validate(node Node) error {
+	if _, err := c.IdleLifetime(); err != nil {
+		return err
+	}
 	switch c.Profile() {
 	case IdentityTailnet:
 		if len(c.People) > 0 {

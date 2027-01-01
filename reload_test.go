@@ -564,6 +564,8 @@ func TestConsentChanged(t *testing.T) {
 		{name: "person added", running: passkey, loaded: config.Consent{Identity: config.IdentityPasskey, People: []config.Person{you, {ID: "other", Email: "other@example.com"}}}, want: true},
 		{name: "person renamed", running: passkey, loaded: config.Consent{Identity: config.IdentityPasskey, People: []config.Person{{ID: "you", Email: "you@example.com", Name: "You"}}}, want: true},
 		{name: "grant lifetime changed", running: passkey, loaded: config.Consent{Identity: config.IdentityPasskey, People: passkey.People, GrantLifetime: "2160h"}, want: true},
+		{name: "idle lifetime changed", running: config.Consent{}, loaded: config.Consent{GrantIdleLifetime: "24h"}, want: true},
+		{name: "default idle lifetime spelled out", running: config.Consent{}, loaded: config.Consent{GrantIdleLifetime: "720h"}},
 		{name: "default grant lifetime spelled out", running: passkey, loaded: config.Consent{Identity: config.IdentityPasskey, People: passkey.People, GrantLifetime: "720h"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

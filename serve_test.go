@@ -21,6 +21,7 @@ import (
 	"github.com/bendrucker/tailgate/internal/auth"
 	"github.com/bendrucker/tailgate/internal/config"
 	"github.com/bendrucker/tailgate/internal/keychain"
+	"github.com/bendrucker/tailgate/internal/resource"
 )
 
 // recorder captures the order of the shutdown steps, which is the whole
@@ -573,4 +574,29 @@ func TestServeChecksTheHostUnderTLSIngress(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestIdleLifetimes(t *testing.T) {
+	urls, err := resource.NewURLs("tailgate.example.ts.net", 443)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := &config.Config{
+		Consent:   config.Consent{GrantIdleLifetime: "24h"},
+		Upstreams: []config.Upstream{{Name: "rex"}, {Name: "things", GrantIdleLifetime: 168 * time.Hour}},
+	}
+	idle := idleLifetimes(urls, func() *config.Config { return cfg })
+	check := func(upstream string, want time.Duration) {
+		t.Helper()
+		if got := idle(urls.ResourceURL(upstream)); got != want {
+			t.Errorf("idle lifetime of %s = %s, want %s", upstream, got, want)
+		}
+	}
+	check("things", 168*time.Hour)
+	check("rex", 24*time.Hour)
+	check("removed", 24*time.Hour)
+
+	cfg = &config.Config{Upstreams: []config.Upstream{{Name: "rex", GrantIdleLifetime: 48 * time.Hour}}}
+	check("rex", 48*time.Hour)
+	check("things", config.DefaultGrantIdleLifetime)
 }
