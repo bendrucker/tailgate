@@ -2,6 +2,8 @@
 
 Inbound MCP gateway server that makes it simple to proxy multiple MCP servers from your [tailnet](https://tailscale.com/docs/concepts/tailnet), with OAuth required, accessible from anywhere on the public internet. Most commonly: the Claude and ChatGPT web/mobile apps.
 
+The default setup needs nothing beyond Tailscale, which provides the public hostname, the TLS certificate, and the sign-in.
+
 <p align="center">
   <a href="docs/architecture.md">
     <img src="docs/images/overview.svg" width="640" alt="Claude, on a phone or the web, calls tools through Tailscale Funnel. The calls reach tailgate, which runs on your machine as a node on your tailnet, requires OAuth, and passes them to your MCP servers, such as files and sqlite. You approve Claude from a browser on the same tailnet.">
@@ -32,13 +34,13 @@ You need a tailnet with [MagicDNS and HTTPS](https://tailscale.com/docs/how-to/s
 
 ### Install
 
-On an Apple silicon Mac, install the [signed release](docs/deploying.md#installing). Anywhere else, build it:
+On an Apple silicon Mac, install the [signed release](docs/deploying.md#installing). Anywhere else, build it with Go:
 
 ```sh
 go install github.com/bendrucker/tailgate@latest
 ```
 
-Only the signed release saves approvals across restarts. A `go install` build keeps them in memory, so you'll approve each client again whenever it restarts.
+The signed release saves approvals across restarts and upgrades. A Linux build does too when it runs under systemd with a [token key](docs/deploying.md#linux). Without one, it keeps them in memory, so you'll approve each client again whenever it restarts. A Mac build from source saves them until you install a different build.
 
 ### Configure
 
@@ -91,6 +93,22 @@ The first run opens your browser to add the node to your tailnet. Later runs don
 
 To keep it running, see [Running as a Service](docs/deploying.md#running-as-a-service).
 
+### Enroll
+
+Approving a client takes a passkey, so create yours before you connect one. Leave Tailgate running, and in another terminal, from the same directory:
+
+```sh
+tailgate enroll you@example.com
+```
+
+Open the link it prints on a device on your tailnet. Save the passkey somewhere that syncs, like iCloud Keychain or 1Password, so you can approve from your other devices.
+
+<p align="center">
+  <img src="docs/images/enroll.png" width="380" align="top" alt="Tailgate's enrollment page, opened from the link tailgate enroll prints. It names the signed-in person and offers to create a passkey.">
+</p>
+
+A build that keeps approvals in memory forgets the passkey on a restart too, so enroll again after one.
+
 ### Connect
 
 In Claude, go to **Customize > Connectors**, click **Add custom connector**, and paste the server's URL:
@@ -99,18 +117,9 @@ In Claude, go to **Customize > Connectors**, click **Add custom connector**, and
 https://tailgate.example.ts.net/mcp/files
 ```
 
-Before you approve anything, create your passkey. With Tailgate running, from the same directory:
-
-```sh
-tailgate enroll you@example.com
-```
-
-Open the link it prints on a device on your tailnet. Save the passkey somewhere that syncs, like iCloud Keychain or 1Password, so you can approve from your other devices.
-
 When you connect the server, Claude opens Tailgate's approval page. Your phone works for this too, as long as Tailscale is on.
 
 <p align="center">
-  <img src="docs/images/enroll.png" width="380" align="top" alt="Tailgate's enrollment page, opened from the link tailgate enroll prints. It names the signed-in person and offers to create a passkey.">
   <img src="docs/images/consent.png" width="380" align="top" alt="Tailgate's approval page. It names the client, the host that published its metadata document, where approving returns to, and the server the client wants, and says approving asks for the passkey.">
 </p>
 
