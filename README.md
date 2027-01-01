@@ -40,7 +40,7 @@ On an Apple silicon Mac, install the [signed release](docs/deploying.md#installi
 go install github.com/bendrucker/tailgate@latest
 ```
 
-Only the signed release saves approvals across restarts. A `go install` build keeps them in memory, so you'll approve each client again whenever it restarts.
+The signed release saves approvals across restarts and upgrades. A Linux build does too when it runs under systemd with a [token key](docs/deploying.md#linux). Without one, it keeps them in memory, so you'll approve each client again whenever it restarts. A Mac build from source saves them until you install a different build.
 
 ### Configure
 
