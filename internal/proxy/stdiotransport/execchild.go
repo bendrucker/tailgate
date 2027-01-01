@@ -14,6 +14,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/bendrucker/tailgate/internal/auth"
 	"github.com/bendrucker/tailgate/internal/proxy"
 )
 
@@ -37,6 +38,14 @@ const maxStderrLineBytes = 4 << 10
 // whatever partially reached it is already broken.
 var errStdinBlocked = fmt.Errorf("%w: stdio child stopped reading stdin", proxy.ErrUpstreamTimeout)
 
+// Variables stating who a child's caller is. No child inherits their prefix
+// from tailgate's own environment.
+const (
+	UserIDEnv  = "TAILGATE_USER_ID"
+	SubjectEnv = "TAILGATE_SUBJECT"
+	EmailEnv   = "TAILGATE_EMAIL"
+)
+
 type execConfig struct {
 	Command string
 	Args    []string
@@ -46,6 +55,9 @@ type execConfig struct {
 	Dir string
 	UID int
 	GID int
+	// ForwardUserID and ForwardIdentity add the caller's variables to Env.
+	ForwardUserID   bool
+	ForwardIdentity bool
 	// Grace overrides DefaultShutdownGrace.
 	Grace time.Duration
 }
@@ -84,10 +96,10 @@ type execChild struct {
 	reaped bool
 }
 
-func (cfg execConfig) start(logger *slog.Logger) (_ Child, err error) {
+func (cfg execConfig) start(caller auth.Identity, logger *slog.Logger) (_ Child, err error) {
 	cmd := exec.Command(cfg.Command, cfg.Args...) //nolint:gosec,noctx // The command comes from the operator's config, and the reaper rather than a context ends the child.
 	cmd.Dir = cfg.Dir
-	cmd.Env = cfg.environ()
+	cmd.Env = cfg.environ(caller)
 	isolateProcessGroup(cmd)
 	if cfg.UID != 0 {
 		if err := runAs(cmd, cfg.UID, cfg.GID); err != nil {
@@ -324,8 +336,8 @@ var (
 	containedPrefixes = []string{"LC_"}
 )
 
-// environ is what the child starts with: some of tailgate's environment, then
-// the upstream's additions.
+// environ is what the child starts with: some of tailgate's environment, the
+// upstream's additions, then whatever the upstream is told about its caller.
 //
 // A child at tailgate's uid inherits everything but the scrubbed names, so it
 // gets PATH and HOME without every upstream restating them. That scrub is a
@@ -337,11 +349,12 @@ var (
 // It inherits an allowlist instead, which carries no credential tailgate's
 // own environment happens to hold for some other purpose.
 //
-// An upstream's own Env is appended last, which is also how it overrides an
+// An upstream's own Env comes after the inherited entries, which is also how it overrides an
 // inherited value: os/exec keeps the last occurrence of each name. An upstream
 // under its own uid names its HOME that way, and an operator who names a
-// scrubbed variable there is deliberately handing the child a value.
-func (cfg execConfig) environ() []string {
+// scrubbed variable there is deliberately handing the child a value. The
+// caller's variables come after Env, so an entry there cannot replace them.
+func (cfg execConfig) environ(caller auth.Identity) []string {
 	inherits := inheritedUncontained
 	if cfg.UID != 0 {
 		inherits = inheritedContained
@@ -353,7 +366,14 @@ func (cfg execConfig) environ() []string {
 			env = append(env, entry)
 		}
 	}
-	return append(env, cfg.Env...)
+	env = append(env, cfg.Env...)
+	if cfg.ForwardUserID {
+		env = append(env, UserIDEnv+"="+caller.UserID())
+	}
+	if cfg.ForwardIdentity {
+		env = append(env, SubjectEnv+"="+caller.Subject, EmailEnv+"="+caller.Email)
+	}
+	return env
 }
 
 func inheritedUncontained(name string) bool {

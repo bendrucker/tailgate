@@ -11,6 +11,8 @@ import (
 	"time"
 
 	"github.com/google/go-cmp/cmp"
+
+	"github.com/bendrucker/tailgate/internal/auth"
 )
 
 func testLogger() *slog.Logger {
@@ -141,6 +143,9 @@ func TestExecConfigEnviron(t *testing.T) {
 		t.Setenv(name, "parent-"+name)
 	}
 	t.Setenv("TAILGATE_TSNET_DEBUG", "1")
+	t.Setenv(UserIDEnv, "parent")
+	t.Setenv(SubjectEnv, "parent")
+	t.Setenv(EmailEnv, "parent")
 	t.Setenv("STDIO_TEST_HOME", "/parent")
 	t.Setenv("STDIO_TEST_SECRET", "parent-secret")
 	t.Setenv("PATH", "/parent/bin")
@@ -149,7 +154,8 @@ func TestExecConfigEnviron(t *testing.T) {
 	t.Setenv("TZ", "UTC")
 	t.Setenv("TMPDIR", "/parent/tmp")
 
-	scrubbed := append([]string{"TAILGATE_TSNET_DEBUG"}, tailnetCredentials...)
+	caller := auth.Identity{Subject: "12345", Email: "person@example.com"}
+	scrubbed := append([]string{"TAILGATE_TSNET_DEBUG", UserIDEnv, SubjectEnv, EmailEnv}, tailnetCredentials...)
 	allowlisted := map[string]string{
 		"PATH":   "/parent/bin",
 		"LANG":   "en_US.UTF-8",
@@ -162,6 +168,8 @@ func TestExecConfigEnviron(t *testing.T) {
 		name     string
 		uid      int
 		env      []string
+		userID   bool
+		identity bool
 		expected map[string]string
 		absent   []string
 	}{
@@ -203,9 +211,35 @@ func TestExecConfigEnviron(t *testing.T) {
 			expected: map[string]string{"HOME": "/child", "PATH": "/child/bin", "TS_AUTHKEY": "tskey-upstream", "TZ": "UTC"},
 			absent:   []string{"STDIO_TEST_SECRET", "TS_CLIENT_SECRET"},
 		},
+		{
+			name:     "the user ID alone withholds the subject and email",
+			userID:   true,
+			expected: map[string]string{UserIDEnv: caller.UserID()},
+			absent:   []string{SubjectEnv, EmailEnv},
+		},
+		{
+			name:     "the identity alone withholds the user ID",
+			identity: true,
+			expected: map[string]string{SubjectEnv: "12345", EmailEnv: "person@example.com"},
+			absent:   []string{UserIDEnv},
+		},
+		{
+			name:     "a child under its own uid gets both",
+			uid:      1234,
+			userID:   true,
+			identity: true,
+			expected: map[string]string{UserIDEnv: caller.UserID(), SubjectEnv: "12345", EmailEnv: "person@example.com"},
+		},
+		{
+			name:     "an upstream entry cannot replace the caller's",
+			env:      []string{"TAILGATE_USER_ID=forged", "TAILGATE_SUBJECT=forged", "TAILGATE_EMAIL=forged"},
+			userID:   true,
+			identity: true,
+			expected: map[string]string{UserIDEnv: caller.UserID(), SubjectEnv: "12345", EmailEnv: "person@example.com"},
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			env := execConfig{Env: tc.env, UID: tc.uid, GID: tc.uid}.environ()
+			env := execConfig{Env: tc.env, UID: tc.uid, GID: tc.uid, ForwardUserID: tc.userID, ForwardIdentity: tc.identity}.environ(caller)
 			for name, expected := range tc.expected {
 				value, ok := lastValue(env, name)
 				if !ok {

@@ -28,8 +28,10 @@ type Upstream struct {
 	// URL is the endpoint of an HTTP upstream, parsed and known to name an
 	// http or https host.
 	URL *url.URL
-	// ForwardIdentity sends the caller's subject, email, and client to an
-	// HTTP upstream in X-Tailgate- headers.
+	// ForwardUserID tells the upstream the caller's hashed user ID.
+	ForwardUserID bool
+	// ForwardIdentity tells the upstream the caller's subject and email, and an
+	// HTTP upstream the client too.
 	ForwardIdentity bool
 	// Socket is the absolute path of a Unix-domain socket an HTTP upstream
 	// listens on, or empty to dial URL's host over TCP. URL still supplies the
@@ -75,10 +77,12 @@ type upstream struct {
 	Name      string `json:"name"`
 	Transport string `json:"transport"`
 
+	ForwardUserID   bool `json:"forward_user_id,omitempty"`
+	ForwardIdentity bool `json:"forward_identity,omitempty"`
+
 	// HTTP transport.
-	URL             string `json:"url,omitempty"`
-	Socket          string `json:"socket,omitempty"`
-	ForwardIdentity bool   `json:"forward_identity,omitempty"`
+	URL    string `json:"url,omitempty"`
+	Socket string `json:"socket,omitempty"`
 
 	// Stdio transport.
 	Command          string   `json:"command,omitempty"`
@@ -105,7 +109,12 @@ func (u upstream) parse() (Upstream, error) {
 		return Upstream{}, fmt.Errorf("config: upstream name %q must match %s", u.Name, upstreamName)
 	}
 
-	parsed := Upstream{Name: u.Name, Transport: u.Transport}
+	parsed := Upstream{
+		Name:            u.Name,
+		Transport:       u.Transport,
+		ForwardUserID:   u.ForwardUserID,
+		ForwardIdentity: u.ForwardIdentity,
+	}
 	switch u.Transport {
 	case TransportHTTP:
 		target, err := u.endpoint()
@@ -118,14 +127,10 @@ func (u upstream) parse() (Upstream, error) {
 		}
 		parsed.URL = target
 		parsed.Socket = socket
-		parsed.ForwardIdentity = u.ForwardIdentity
 		if u.UID != 0 || u.GID != 0 {
 			return Upstream{}, fmt.Errorf("config: upstream %q: uid and gid apply only to the stdio transport", u.Name)
 		}
 	case TransportStdio:
-		if u.ForwardIdentity {
-			return Upstream{}, fmt.Errorf("config: upstream %q: forward_identity applies only to the http transport", u.Name)
-		}
 		if u.Socket != "" {
 			return Upstream{}, fmt.Errorf("config: upstream %q: socket applies only to the http transport", u.Name)
 		}

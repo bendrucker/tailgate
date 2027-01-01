@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/bendrucker/tailgate/internal/auth"
 	"github.com/bendrucker/tailgate/internal/proxy"
 )
 
@@ -32,7 +33,7 @@ func startShell(t *testing.T, cfg execConfig, script string) *runningChild {
 	cfg.Command = "/bin/sh"
 	cfg.Args = []string{"-c", script}
 
-	started, err := startExec(cfg)(testLogger())
+	started, err := startExec(cfg)(auth.Identity{}, testLogger())
 	if err != nil {
 		t.Fatalf("start the child: %v", err)
 	}
@@ -292,7 +293,7 @@ func TestStartRefusesAUIDTailgateCannotAssume(t *testing.T) {
 	// One uid this process is certainly not, since it already is not root.
 	const unassumable = 1
 
-	child, err := startExec(execConfig{Command: "/bin/sh", Args: []string{"-c", "exit 0"}, UID: unassumable, GID: unassumable})(testLogger())
+	child, err := startExec(execConfig{Command: "/bin/sh", Args: []string{"-c", "exit 0"}, UID: unassumable, GID: unassumable})(auth.Identity{}, testLogger())
 	if err == nil {
 		child.Kill()
 		t.Fatal("start ran a child tailgate could not drop privilege for")
@@ -316,7 +317,7 @@ func TestAFailedStartLeavesNoDescriptorsBehind(t *testing.T) {
 	cfg := execConfig{Command: filepath.Join(t.TempDir(), "no-such-command")}
 	mustFail := func() {
 		t.Helper()
-		child, err := cfg.start(testLogger())
+		child, err := cfg.start(auth.Identity{}, testLogger())
 		if err == nil {
 			child.Kill()
 			t.Fatal("a command that does not exist started a child")

@@ -210,7 +210,8 @@ tailgate reads a [HuJSON](https://github.com/tailscale/hujson) file, the same fo
 | `ingress.proxy_protocol` | Under `tls`, relay addresses or prefixes that send a PROXY protocol v2 header |
 | `upstreams[].name` | The path segment and the OAuth audience, so a token minted for `/mcp/rex` can't be replayed against `/mcp/files` |
 | `upstreams[].socket` | Dials an HTTP upstream over that Unix-domain socket. `url` then supplies only the request path and `Host` header. See [Unix-Socket Upstreams](#unix-socket-upstreams) |
-| `upstreams[].forward_identity` | Sends an HTTP upstream the caller's subject, email, and client ID in `X-Tailgate-` headers. See [Credential Stripping](security.md#credential-stripping) |
+| `upstreams[].forward_user_id` | Tells an upstream which user is calling, as a hashed ID. See [Per-User Data](#per-user-data) |
+| `upstreams[].forward_identity` | Tells an upstream the caller's subject and email. See [Per-User Data](#per-user-data) |
 | `upstreams[].uid`, `upstreams[].gid` | Run a stdio upstream's children as that user and group. Set both, and run tailgate with the privilege to change uid. See [Auth Before Spawn](security.md#auth-before-spawn) |
 | `consent.identity` | `tailnet+passkey`, the default, or `passkey`. See [Public Consent](#public-consent) |
 | `consent.people` | Under `passkey`, who can sign in. `id` becomes the token's `sub` |
@@ -252,6 +253,46 @@ anchor apple generic and identifier "dev.bendrucker.tailgate" and certificate le
 ```
 
 Get the filled-in requirement from [`codesign -d -r -`](#installing). Any release passes wherever it is installed, and a `go install` build fails. Record the requirement in a comment beside the upstream in the config.
+
+## Per-User Data
+
+An upstream can keep each user's data apart once it knows who is calling. These settings tell it. Each is off by default, works with either transport, and doesn't depend on the other:
+
+| Setting | HTTP header | stdio variable | Value |
+| --- | --- | --- | --- |
+| `forward_user_id` | `X-Tailgate-User-Id` | `TAILGATE_USER_ID` | tailgate's ID for the user, a hash |
+| `forward_identity` | `X-Tailgate-Subject` | `TAILGATE_SUBJECT` | the token's `sub` |
+| | `X-Tailgate-Email` | `TAILGATE_EMAIL` | the user's login |
+| | `X-Tailgate-Client-Id` | | the client's `client_id` |
+
+The headers are on every HTTP request. tailgate sets the variables when it starts a stdio process, which serves a single user. Several of that user's clients can share the process, which is why it doesn't get a client ID.
+
+Prefer `forward_user_id` unless the server needs to know who someone is. The server, or a wrapper that launches it, maps the ID to a directory or a database key:
+
+```hujson
+{
+  "name": "notes",
+  "transport": "stdio",
+  "forward_user_id": true,
+  "command": "/bin/sh",
+  "args": ["-c", "umask 077; mkdir -p \"/srv/notes/$TAILGATE_USER_ID\" && exec mcp-notes --dir \"/srv/notes/$TAILGATE_USER_ID\""],
+},
+```
+
+The ID separates data only as well as the server does. Every user's process for one upstream runs as the same uid, so a server that can be made to read outside its directory can read another user's. Launch it through a sandbox to enforce the split.
+
+### User ID Format
+
+The ID is 32 lowercase hex characters: the first 16 bytes of the SHA-256 of `tailgate-user-id:` followed by the user's `sub`. To compute one:
+
+```sh
+printf 'tailgate-user-id:%s' 12345 | sha256sum | cut -c1-32
+# 924d3125c1061b3fac01411a0d3a3e73
+```
+
+The format is stable, and changing it would be a breaking release. An ID is the same across upstreams, clients, restarts, and hosts, and a change of email doesn't affect it. It changes only when the user's `sub` does, so keep `consent.people` `id` values fixed, and [carry them over](#public-consent) when switching consent profiles.
+
+The hash doesn't use a secret key, since losing one would cut every user off from their stored data. It hides a `sub` from a server that doesn't already know it, but anyone who can guess a `sub` can confirm the guess. Under the `passkey` profile, don't use an email address as an `id`.
 
 ## Admin Page
 

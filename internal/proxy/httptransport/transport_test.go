@@ -845,13 +845,30 @@ func TestIdentityHeaders(t *testing.T) {
 			},
 		},
 		{
+			name:     "user ID alone withholds the rest",
+			options:  []Option{ForwardUserID()},
+			identity: &caller,
+			want:     http.Header{UserIDHeader: {caller.UserID()}},
+		},
+		{
+			name:     "user ID beside the identity",
+			options:  []Option{ForwardUserID(), ForwardIdentity()},
+			identity: &caller,
+			want: http.Header{
+				UserIDHeader:   {caller.UserID()},
+				SubjectHeader:  {"12345"},
+				EmailHeader:    {"person@example.com"},
+				ClientIDHeader: {"https://client.example/metadata.json"},
+			},
+		},
+		{
 			name:     "withheld when the upstream is not opted in",
 			identity: &caller,
 			want:     http.Header{},
 		},
 		{
 			name:    "absent without an identity in context",
-			options: []Option{ForwardIdentity()},
+			options: []Option{ForwardUserID(), ForwardIdentity()},
 			want:    http.Header{},
 		},
 	} {

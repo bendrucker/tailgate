@@ -38,6 +38,9 @@ func upstreamRoute(cfg config.Upstream, logger *slog.Logger, auditor *audit.Logg
 	switch cfg.Transport {
 	case config.TransportHTTP:
 		var options []httptransport.Option
+		if cfg.ForwardUserID {
+			options = append(options, httptransport.ForwardUserID())
+		}
 		if cfg.ForwardIdentity {
 			options = append(options, httptransport.ForwardIdentity())
 		}
@@ -56,6 +59,8 @@ func upstreamRoute(cfg config.Upstream, logger *slog.Logger, auditor *audit.Logg
 			Args:             cfg.Args,
 			Env:              cfg.Env,
 			Dir:              cfg.Dir,
+			ForwardUserID:    cfg.ForwardUserID,
+			ForwardIdentity:  cfg.ForwardIdentity,
 			MaxSessions:      cfg.MaxChildren,
 			MaxTotalChildren: cfg.MaxTotalChildren,
 			IdleTimeout:      cfg.IdleTimeout,

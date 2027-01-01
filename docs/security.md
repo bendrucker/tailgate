@@ -54,7 +54,7 @@ Any verification or authorization error denies the request.
 
 This is a denylist. Any other header reaches the upstream as the caller sent it, so an upstream must not take identity, a client address, or authorization from a header outside the `X-Tailgate-` set below.
 
-The caller's identity travels in the request context, which no caller can write. `forward_identity` sends it to an HTTP upstream as `X-Tailgate-Subject`, `X-Tailgate-Email`, and `X-Tailgate-Client-Id`, written after the strip. It is off by default so a third-party upstream does not learn every caller's tailnet login name.
+The caller's identity travels in the request context, which no caller can write. `forward_identity` sends it to an HTTP upstream as `X-Tailgate-Subject`, `X-Tailgate-Email`, and `X-Tailgate-Client-Id`, and `forward_user_id` sends a hashed ID as `X-Tailgate-User-Id`, all written after the strip. A stdio upstream gets [environment variables](deploying.md#per-user-data) instead, which its `env` can't override. Both are off by default so a third-party upstream does not learn every caller's tailnet login name. The hash is unkeyed: it withholds a `sub` but does not stop an upstream from confirming a guess.
 
 ### Audience Binding
 
@@ -171,9 +171,9 @@ A session binds to the identity that minted it. Anyone else gets the `404` an un
 
 Verification and policy gate session creation, so no stdio child spawns for an unauthorized caller. The child cap is per identity per upstream and counts live processes, so no caller can exceed it by churning sessions. A second cap bounds an upstream's children across all identities. It never evicts another identity's child, so many identities holding children can starve a late one until the idle reaper frees a slot.
 
-A child at tailgate's uid can read the node key, every upstream's credentials, and a live bearer token from tailgate's process, whatever its environment. A stdio upstream can instead take a `uid` and `gid`, set together and applied before exec, and the child drops tailgate's supplementary groups. A tailgate that cannot change uid fails the spawn rather than run it uncontained. Such a child inherits only `PATH`, `LANG`, `LC_*`, `TZ`, and `TMPDIR` from tailgate's environment, so set `HOME` and anything else it needs in `env`, whose entries come last and win.
+A child at tailgate's uid can read the node key, every upstream's credentials, and a live bearer token from tailgate's process, whatever its environment. A stdio upstream can instead take a `uid` and `gid`, set together and applied before exec, and the child drops tailgate's supplementary groups. A tailgate that cannot change uid fails the spawn rather than run it uncontained. Such a child inherits only `PATH`, `LANG`, `LC_*`, `TZ`, and `TMPDIR` from tailgate's environment, so set `HOME` and anything else it needs in `env`, whose entries override inherited ones.
 
-This is a uid boundary, not a sandbox. The child shares tailgate's network, filesystem, and process table, so it reaches the tailnet, reads anything world-readable, and sees other processes.
+This is a uid boundary, not a sandbox. The child shares tailgate's network, filesystem, and process table, so it reaches the tailnet, reads anything world-readable, and sees other processes. Users of one upstream share that uid, so the [user ID](deploying.md#per-user-data) a child gets tells it whose data to use and does not keep it from another user's.
 
 ### Resource Limits
 

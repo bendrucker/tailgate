@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/bendrucker/tailgate/internal/auth"
 	"github.com/bendrucker/tailgate/internal/proxy"
 )
 
@@ -243,7 +244,7 @@ func newChildScript(answer func(*scriptedChild, message)) *childScript {
 	return &childScript{answer: answer, nudge: make(chan struct{}, 1)}
 }
 
-func (s *childScript) start(logger *slog.Logger) (Child, error) {
+func (s *childScript) start(_ auth.Identity, logger *slog.Logger) (Child, error) {
 	if s.startErr != nil {
 		return nil, s.startErr
 	}

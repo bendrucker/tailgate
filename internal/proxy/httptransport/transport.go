@@ -32,6 +32,7 @@ type Transport struct {
 	dialer          *http.Transport
 	exchangeTimeout time.Duration
 	drain           proxy.Drain
+	forwardUserID   bool
 	forwardIdentity bool
 }
 
@@ -39,6 +40,11 @@ type exchangeTimerKey struct{}
 
 // Option configures a Transport at construction.
 type Option func(*Transport)
+
+// ForwardUserID sends the authorized caller's hashed user ID to the upstream.
+func ForwardUserID() Option {
+	return func(t *Transport) { t.forwardUserID = true }
+}
 
 // ForwardIdentity sends the authorized caller to the upstream in the identity
 // headers. An upstream may be a third party. The caller's login name reaches
@@ -63,6 +69,7 @@ func Socket(path string) Option {
 // from the identity the router verified, which keeps a caller from supplying
 // them.
 const (
+	UserIDHeader   = proxy.IdentityHeaderPrefix + "User-Id"
 	SubjectHeader  = proxy.IdentityHeaderPrefix + "Subject"
 	EmailHeader    = proxy.IdentityHeaderPrefix + "Email"
 	ClientIDHeader = proxy.IdentityHeaderPrefix + "Client-Id"
@@ -121,8 +128,11 @@ func New(target *url.URL, logger *slog.Logger, options ...Option) *Transport {
 			// re-set, so the full strip runs here as well as in the router: the
 			// no-token-passthrough invariant cannot depend on caller discipline.
 			proxy.StripRequest(r.Out)
-			if t.forwardIdentity {
-				if id, ok := auth.IdentityFrom(r.In.Context()); ok {
+			if id, ok := auth.IdentityFrom(r.In.Context()); ok {
+				if t.forwardUserID && id.Subject != "" {
+					r.Out.Header.Set(UserIDHeader, id.UserID())
+				}
+				if t.forwardIdentity {
 					setIdentity(r.Out, id)
 				}
 			}
