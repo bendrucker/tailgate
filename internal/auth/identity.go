@@ -8,6 +8,11 @@
 // through the ordinary 401 challenge.
 package auth
 
+import (
+	"crypto/sha256"
+	"encoding/hex"
+)
+
 // Identity is the person a token was issued to. Subject is the bare decimal
 // tailnet user ID and Email the tailnet login name. Claims carries both plus
 // the person's display name and the grant's client and audience, which a
@@ -16,6 +21,19 @@ type Identity struct {
 	Subject string
 	Email   string
 	Claims  map[string]any
+}
+
+// userIDSize is how many bytes of the digest a user ID keeps.
+const userIDSize = 16
+
+// UserID is the pseudonymous ID upstreams file a person's data under: 32
+// lowercase hex characters, a truncated SHA-256 of Subject. Upstreams store it,
+// so changing the derivation is a breaking change.
+//
+// It is unkeyed because losing a key would orphan that data.
+func (i Identity) UserID() string {
+	sum := sha256.Sum256([]byte("tailgate-user-id:" + i.Subject))
+	return hex.EncodeToString(sum[:userIDSize])
 }
 
 // UnidentifiedError is an identity source's refusal to put a person behind a

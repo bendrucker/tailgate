@@ -13,6 +13,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/bendrucker/tailgate/internal/auth"
 	"github.com/bendrucker/tailgate/internal/proxy"
 )
 
@@ -79,16 +80,16 @@ type outbound struct {
 
 // spawn starts the child and the goroutine draining its output. The caller owns
 // supervision: nothing reaps the child until the transport starts it.
-func (t *Transport) spawn(id string, subject string) (*session, error) {
-	logger := t.logger.With("session", id, "sub", subject)
-	child, err := t.options.StartChild(logger)
+func (t *Transport) spawn(id string, caller auth.Identity) (*session, error) {
+	logger := t.logger.With("session", id, "sub", caller.Subject)
+	child, err := t.options.StartChild(caller, logger)
 	if err != nil {
 		return nil, err
 	}
 
 	s := &session{
 		id:        id,
-		subject:   subject,
+		subject:   caller.Subject,
 		logger:    logger,
 		child:     child,
 		exited:    make(chan struct{}),

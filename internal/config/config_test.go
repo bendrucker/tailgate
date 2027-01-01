@@ -653,42 +653,33 @@ func TestParseLogLevel(t *testing.T) {
 	}
 }
 
-func TestParseForwardIdentity(t *testing.T) {
+func TestParseForwardedCaller(t *testing.T) {
+	type forwards struct{ UserID, Identity bool }
 	for _, tc := range []struct {
 		name     string
-		upstream upstream
-		expected bool
-		wantErr  bool
+		fields   string
+		expected forwards
 	}{
-		{
-			name:     "http upstream opted in",
-			upstream: upstream{Name: "rex", Transport: TransportHTTP, URL: "http://127.0.0.1:9000/mcp", ForwardIdentity: true},
-			expected: true,
-		},
-		{
-			name:     "http upstream by default",
-			upstream: upstream{Name: "rex", Transport: TransportHTTP, URL: "http://127.0.0.1:9000/mcp"},
-		},
-		{
-			name:     "stdio upstream opted in",
-			upstream: upstream{Name: "files", Transport: TransportStdio, Command: "mcp-files", ForwardIdentity: true},
-			wantErr:  true,
-		},
+		{name: "neither by default"},
+		{name: "user ID alone", fields: `, "forward_user_id": true`, expected: forwards{UserID: true}},
+		{name: "identity alone", fields: `, "forward_identity": true`, expected: forwards{Identity: true}},
+		{name: "both", fields: `, "forward_user_id": true, "forward_identity": true`, expected: forwards{UserID: true, Identity: true}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			d := document{
-				Node:      Node{Hostname: "tailgate", Port: 443},
-				Upstreams: []upstream{tc.upstream},
-			}
-			cfg, err := d.parse()
-			if (err != nil) != tc.wantErr {
-				t.Fatalf("parse error = %v, wantErr %v", err, tc.wantErr)
-			}
+			cfg, err := LoadReader(strings.NewReader(`{
+				"node": {"hostname": "tailgate", "port": 443},
+				"upstreams": [
+					{"name": "rex", "transport": "http", "url": "http://127.0.0.1:9000/mcp"` + tc.fields + `},
+					{"name": "files", "transport": "stdio", "command": "mcp-files"` + tc.fields + `},
+				],
+			}`))
 			if err != nil {
-				return
+				t.Fatalf("LoadReader: %v", err)
 			}
-			if got := cfg.Upstreams[0].ForwardIdentity; got != tc.expected {
-				t.Errorf("ForwardIdentity = %v, want %v", got, tc.expected)
+			for _, u := range cfg.Upstreams {
+				if got := (forwards{UserID: u.ForwardUserID, Identity: u.ForwardIdentity}); got != tc.expected {
+					t.Errorf("%s forwards %+v, want %+v", u.Name, got, tc.expected)
+				}
 			}
 		})
 	}

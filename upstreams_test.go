@@ -1,13 +1,19 @@
 package main
 
 import (
+	"context"
 	"fmt"
+	"io"
 	"log/slog"
+	"net/http"
+	"net/http/httptest"
 	"net/url"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/bendrucker/tailgate/internal/audit"
+	"github.com/bendrucker/tailgate/internal/auth"
 	"github.com/bendrucker/tailgate/internal/config"
 	"github.com/bendrucker/tailgate/internal/proxy/httptransport"
 	"github.com/bendrucker/tailgate/internal/proxy/stdiotransport"
@@ -131,4 +137,73 @@ func TestUpstreamsClosesOnFailure(t *testing.T) {
 	if routes != nil {
 		t.Errorf("expected no routes, got %d", len(routes))
 	}
+}
+
+// TestUpstreamsLearnTheirCaller runs each transport as configured and has the
+// server echo what it was told, for two people on one upstream.
+func TestUpstreamsLearnTheirCaller(t *testing.T) {
+	echo := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprintf(w, `{"id":[%q,%q,%q]}`, r.Header.Get("X-Tailgate-User-Id"), r.Header.Get("X-Tailgate-Subject"), r.Header.Get("X-Tailgate-Email"))
+	}))
+	defer echo.Close()
+	const script = `read -r line
+id=${line#*\"id\":\"}
+printf '{"jsonrpc":"2.0","id":"%s","result":{"id":["%s","%s","%s"]}}\n' "${id%%\"*}" "$TAILGATE_USER_ID" "$TAILGATE_SUBJECT" "$TAILGATE_EMAIL"
+cat >/dev/null`
+
+	people := []auth.Identity{
+		{Subject: "12345", Email: "you@example.com"},
+		{Subject: "67890", Email: "them@example.com"},
+	}
+	for _, transport := range []config.Upstream{
+		{Name: "http", Transport: config.TransportHTTP, URL: mustParseURL(t, echo.URL)},
+		{Name: "stdio", Transport: config.TransportStdio, Command: "/bin/sh", Args: []string{"-c", script}},
+	} {
+		for _, tc := range []struct {
+			name             string
+			userID, identity bool
+		}{
+			{name: "neither"},
+			{name: "user ID", userID: true},
+			{name: "identity", identity: true},
+			{name: "both", userID: true, identity: true},
+		} {
+			t.Run(transport.Name+" "+tc.name, func(t *testing.T) {
+				upstream := transport
+				upstream.ForwardUserID, upstream.ForwardIdentity = tc.userID, tc.identity
+				logger := discardLogger()
+				route, err := upstreamRoute(upstream, logger, audit.New(logger))
+				if err != nil {
+					t.Fatalf("upstreamRoute: %v", err)
+				}
+				defer route.Transport.Close()
+
+				for _, person := range people {
+					var id, subject, email string
+					if tc.userID {
+						id = person.UserID()
+					}
+					if tc.identity {
+						subject, email = person.Subject, person.Email
+					}
+					want := fmt.Sprintf(`"id":[%q,%q,%q]`, id, subject, email)
+					if got := initializeAs(t.Context(), route.Transport, person); !strings.Contains(got, want) {
+						t.Errorf("%s was told %s, want %s", person.Email, got, want)
+					}
+				}
+			})
+		}
+	}
+}
+
+func initializeAs(ctx context.Context, handler http.Handler, person auth.Identity) string {
+	body := strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25"}}`)
+	r := httptest.NewRequestWithContext(auth.WithIdentity(ctx, person), http.MethodPost, "/", body)
+	r.Header.Set("Content-Type", "application/json")
+	r.Header.Set("Accept", "application/json, text/event-stream")
+	w := httptest.NewRecorder()
+	handler.ServeHTTP(w, r)
+	got, _ := io.ReadAll(w.Result().Body)
+	return string(got)
 }

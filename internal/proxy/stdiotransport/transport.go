@@ -150,6 +150,11 @@ type Options struct {
 	Env []string
 	// Dir is the child's working directory, defaulting to tailgate's.
 	Dir string
+	// ForwardUserID gives the child its caller's hashed user ID in UserIDEnv.
+	ForwardUserID bool
+	// ForwardIdentity gives the child its caller's subject and email in
+	// SubjectEnv and EmailEnv.
+	ForwardIdentity bool
 	// UID and GID run the child under a different user and group than
 	// tailgate's own. Zero means unset, which leaves the child at tailgate's
 	// uid with no containment at all. Changing a child's uid is privileged, so
@@ -203,6 +208,9 @@ func (o Options) execConfig() execConfig {
 		Dir:     o.Dir,
 		UID:     o.UID,
 		GID:     o.GID,
+
+		ForwardUserID:   o.ForwardUserID,
+		ForwardIdentity: o.ForwardIdentity,
 	}
 }
 
@@ -588,7 +596,7 @@ func (t *Transport) newSession(ctx context.Context, identity auth.Identity) (*se
 	}
 
 	id := newSessionID()
-	s, err := t.spawn(id, identity.Subject)
+	s, err := t.spawn(id, identity)
 	if err != nil {
 		t.releaseSlot(identity.Subject)
 		return nil, fmt.Errorf("%w: start stdio child: %w", proxy.ErrUpstreamUnavailable, err)

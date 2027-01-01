@@ -3,6 +3,8 @@ package stdiotransport
 import (
 	"log/slog"
 	"time"
+
+	"github.com/bendrucker/tailgate/internal/auth"
 )
 
 // Child is one MCP server as this transport addresses it: newline-framed
@@ -48,7 +50,7 @@ type Child interface {
 	Pid() int
 }
 
-// StartChild starts the child serving one session. The logger it is handed
+// StartChild starts the child serving one session of caller's. The logger it is handed
 // already carries that session's own attributes, so the child's diagnostics are
 // attributable to the session and the caller that owns it.
-type StartChild func(logger *slog.Logger) (Child, error)
+type StartChild func(caller auth.Identity, logger *slog.Logger) (Child, error)
