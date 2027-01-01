@@ -8,6 +8,7 @@ import (
 	"regexp"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/bendrucker/tailgate/internal/auth"
 )
@@ -120,5 +121,32 @@ func TestGrantsListOnlyTheCallers(t *testing.T) {
 	f.identify.who = tailnetIdentity("999", "someone@example.com", "")
 	if ids := f.listedGrants(t); len(ids) != 0 {
 		t.Errorf("another person's grants listed: %v", ids)
+	}
+}
+
+func TestGrantsShowTheApprovingDevice(t *testing.T) {
+	const unrecorded = "Approving device not recorded"
+	for _, tc := range []struct {
+		name   string
+		device auth.Device
+		want   string
+		absent string
+	}{
+		{name: "device and when it was added", device: auth.Device{ID: "n1", Name: "laptop", Added: time.Unix(1_800_000_000, 0).Add(-2 * time.Hour)}, want: "From laptop · joined <time", absent: unrecorded},
+		{name: "device with no date", device: auth.Device{ID: "n1", Name: "laptop"}, want: "From laptop</span>", absent: unrecorded},
+		{name: "grant from before devices were recorded", want: unrecorded, absent: "From "},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFixture(t)
+			who := person()
+			who.Origin.Device = tc.device
+			f.identify.set(who, nil)
+			f.redeem(t, f.codeForm(f.authorize(t)))
+
+			page := f.get(GrantsPath, nil, true).Body.String()
+			if !strings.Contains(page, tc.want) || strings.Contains(page, tc.absent) {
+				t.Errorf("grants page lacks %q or shows %q:\n%s", tc.want, tc.absent, page)
+			}
+		})
 	}
 }

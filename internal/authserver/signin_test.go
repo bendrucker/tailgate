@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"net/url"
 	"strings"
 	"testing"
@@ -41,6 +42,10 @@ func (f *fixture) publicRequest(method, path string, form url.Values, cookie *ht
 	}
 	if cookie != nil {
 		req.AddCookie(cookie)
+	}
+	req.Header.Set("X-Forwarded-For", "198.51.100.9")
+	if f.publicAddr.IsValid() {
+		req = req.WithContext(auth.WithClientAddr(req.Context(), f.publicAddr))
 	}
 	rec := httptest.NewRecorder()
 	f.server.ServeHTTP(rec, req)
@@ -143,6 +148,34 @@ func TestPasskeyProfileSignsInBeforeTheClientFetch(t *testing.T) {
 	identity, err := f.tokens.Verify(t.Context(), tokens.AccessToken, testResource)
 	if err != nil || identity.Subject != person().Subject {
 		t.Errorf("token identity = %+v, %v, want the person who signed in", identity, err)
+	}
+}
+
+func TestPasskeyProfileGrantsShowWhereTheyWereApproved(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		addr netip.Addr
+		want string
+	}{
+		{name: "address the ingress recovered", addr: netip.MustParseAddr("203.0.113.7"), want: "Passkey only · from 203.0.113.7</span>"},
+		{name: "IPv4 address on a dual stack listener", addr: netip.MustParseAddr("::ffff:203.0.113.7"), want: "Passkey only · from 203.0.113.7</span>"},
+		{name: "address the ingress could not recover", want: "Passkey only</span>"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := passkeyFixture(t)
+			f.publicAddr = tc.addr
+			f.enrollPublicly(t, f.passkey, "you@example.com")
+			cookie := f.signIn(t, f.publicRequest(http.MethodGet, AuthorizePath, f.authorizeQuery(), nil), f.passkey)
+			page := f.publicRequest(http.MethodGet, AuthorizePath, f.authorizeQuery(), cookie).Body.String()
+			approval := url.Values{"request": {requestField.FindStringSubmatch(page)[1]}, "decision": {"approve"}, "credential": {f.passkey.answer(t, ceremonyOf(t, page))}}
+			rec := f.publicRequest(http.MethodPost, AuthorizePath, approval, cookie)
+			f.redeem(t, f.codeForm(redirectQuery(t, rec, callback).Get("code")))
+
+			grants := f.publicRequest(http.MethodGet, GrantsPath, nil, cookie).Body.String()
+			if !strings.Contains(grants, tc.want) {
+				t.Errorf("grants page lacks %q:\n%s", tc.want, grants)
+			}
+		})
 	}
 }
 

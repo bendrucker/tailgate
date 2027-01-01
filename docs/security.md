@@ -174,6 +174,24 @@ Under `tailnet+passkey`, every refresh looks in the node's network map for an un
 
 The person is matched by tailnet user ID, which the MAC on [`tokens.json`](#grants-persist-beside-the-node-key) covers. Membership is the coordination server's word, received over the node's authenticated connection to it, and says nothing about who is using the account.
 
+### Approval Origin
+
+Under `tailnet+passkey`, a grant records the device its approval came from: its machine name at the time, its stable node ID, and when it joined the tailnet. `/grants` shows the name and date. The record is for the person to read, so policy and upstreams never see it, and removing that device ends the grant only when no other device [counts](#tailnet-membership).
+
+A device reports the hostname its machine name comes from, so whoever runs it can pick a familiar one. Machine names are unique in a tailnet, so a copy of a name in use gets a suffix, as in `laptop-1`. The date comes from the coordination server. A device that joined shortly before an approval you don't remember is the one to look at.
+
+Under `passkey`, no tailnet device is behind an approval, so the grant is marked passkey only and records the address the browser connected from. `/grants` shows both. The address never comes from an HTTP header:
+
+| Ingress | Address |
+| --- | --- |
+| `funnel` | The client address Tailscale's relay reports to tailgate's node, or the tailnet address of a browser on the tailnet |
+| `tls` | The connection's own address |
+| `tls` behind a relay in `ingress.proxy_protocol` | The address in the relay's PROXY protocol v2 header |
+
+tailgate can't tell a relay that `ingress.proxy_protocol` leaves out from a browser, so an approval through one records the relay's address. When the address can't be recovered, the grant has only the mark. An address is a hint, since a phone's changes often and a VPN hides it.
+
+`/grants` says when a grant was approved before tailgate recorded its origin.
+
 ### Exact-Segment Routing
 
 `/mcp/<name>` matches only by exact membership in the configured upstream set. Percent-encoded and non-clean paths are rejected, not normalized, so `/mcp//x`, `/mcp/x/../y`, and `%2e%2e` never alias a route. The well-known metadata subtree never routes to an upstream.
