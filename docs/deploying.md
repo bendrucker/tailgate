@@ -215,6 +215,7 @@ tailgate reads a [HuJSON](https://github.com/tailscale/hujson) file, the same fo
 | `upstreams[].uid`, `upstreams[].gid` | Run a stdio upstream's children as that user and group. Set both, and run tailgate with the privilege to change uid. See [Auth Before Spawn](security.md#auth-before-spawn) |
 | `consent.identity` | `tailnet+passkey`, the default, or `passkey`. See [Public Consent](#public-consent) |
 | `consent.people` | Under `passkey`, who can sign in. `id` becomes the token's `sub` |
+| `consent.grant_lifetime` | Under `passkey`, how long after approval a client can refresh before the person approves it again, as a Go duration of at least `1h`. `720h` (30 days) by default. A client idle for 30 days needs a new approval whatever this is set to |
 | `policy` | Allow-only. An upstream with no rule is reachable by nobody, and every allow condition names a person by `sub` or `email`. See [Connecting Clients](#connecting-clients) |
 
 The struct in [`internal/config/config.go`](../internal/config/config.go) is the schema for everything else.
@@ -457,7 +458,7 @@ There is no registration or client secret: a client identifies itself with a [Cl
 1. Give the client the upstream's URL, `https://<node>.<tailnet>.ts.net/mcp/<name>`. It discovers the authorization server from the `401`. If it asks for an authorization server URL, give tailgate's origin.
 2. Open the authorization link on a device on the tailnet. Consent identifies you by the connection, so a browser on the public internet is told to move.
 3. Check the client, the host publishing its metadata document, where approving returns to, and the upstream. The page warns when that is not the client's own host, and shows the rest under Request details.
-4. Approve with a passkey. The token covers that one upstream, and the client refreshes it on its own for thirty days.
+4. Approve with a passkey. The token covers that one upstream, and the client refreshes it on its own while you [stay on the tailnet](security.md#tailnet-membership) and the client is never idle for thirty days. Under `passkey`, you approve again every thirty days by default.
 
 <p align="center">
   <img src="images/not-on-tailnet.png" width="380" align="top" alt="The page a browser on the public internet gets at /authorize, telling the person to open the same URL from a device on the tailnet.">

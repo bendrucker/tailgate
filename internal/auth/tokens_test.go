@@ -335,6 +335,28 @@ func TestTokensReuseRevokesTheFamily(t *testing.T) {
 	}
 }
 
+// With no family lifetime a grant lasts while its client keeps refreshing, and
+// an idle one still ends with its refresh token.
+func TestTokensWithoutFamilyLifetime(t *testing.T) {
+	const day = 24 * time.Hour
+	clock := newTestClock()
+	tokens := NewTokens(WithClock(clock.Now), WithRefreshTokenTTL(10*day), WithRefreshFamilyLifetime(0))
+	grant := testGrant()
+	issued := mustIssue(t, tokens, grant)
+	for range 50 {
+		clock.Advance(9 * day)
+		refreshed, err := tokens.Refresh(issued.RefreshToken, grant.ClientID, nil)
+		if err != nil {
+			t.Fatalf("Refresh: %v", err)
+		}
+		issued = refreshed.Issued
+	}
+	clock.Advance(10 * day)
+	if _, err := tokens.Refresh(issued.RefreshToken, grant.ClientID, nil); !errors.Is(err, ErrInvalidToken) {
+		t.Errorf("Refresh of an idle grant = %v, want %v", err, ErrInvalidToken)
+	}
+}
+
 // Rotation renews a refresh token's lifetime, but never past the family's.
 func TestTokensFamilyLifetimeCapsRotation(t *testing.T) {
 	const day = 24 * time.Hour
@@ -367,7 +389,7 @@ func TestTokensFamilyLifetimeCapsRotation(t *testing.T) {
 // which presenting it is an ordinary expired token and revokes nothing.
 func TestTokensForgetConsumedTokensAtTheirExpiry(t *testing.T) {
 	clock := newTestClock()
-	tokens := NewTokens(WithClock(clock.Now))
+	tokens := NewTokens(WithClock(clock.Now), WithRefreshFamilyLifetime(0))
 	grant := testGrant()
 	first := mustIssue(t, tokens, grant)
 
@@ -488,7 +510,7 @@ func TestTokensRotatingGrantCannotForgetItsOwnRecord(t *testing.T) {
 // expiry they would have had.
 func TestTokensConsumedShareFreesAtExpiry(t *testing.T) {
 	clock := newTestClock()
-	tokens := NewTokens(WithClock(clock.Now), withConsumedPerGrant(1))
+	tokens := NewTokens(WithClock(clock.Now), WithRefreshFamilyLifetime(0), withConsumedPerGrant(1))
 	issued := mustIssue(t, tokens, testGrant())
 
 	issued, redeemed := rotate(t, tokens, issued)
@@ -756,7 +778,7 @@ func TestTokensRevokeOwned(t *testing.T) {
 
 func TestTokensGrants(t *testing.T) {
 	clock := newTestClock()
-	tokens := NewTokens(WithClock(clock.Now))
+	tokens := NewTokens(WithClock(clock.Now), WithRefreshFamilyLifetime(0))
 	grant := testGrant()
 	first := mustIssue(t, tokens, grant)
 	clock.Advance(time.Minute)

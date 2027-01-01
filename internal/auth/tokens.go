@@ -56,7 +56,7 @@ const (
 	// DefaultRefreshFamilyLifetime is how long a grant can keep refreshing
 	// after its code was redeemed. Rotation renews the refresh lifetime each
 	// time, so without it a stolen lineage would refresh forever.
-	DefaultRefreshFamilyLifetime = 90 * 24 * time.Hour
+	DefaultRefreshFamilyLifetime = 30 * 24 * time.Hour
 	// defaultAccessTokens and defaultRefreshTokens bound the tables. Both are
 	// filled only by grants a person approved, so the bound is a memory
 	// ceiling.
@@ -104,9 +104,13 @@ type Grant struct {
 	// reaches the pairs a refresh rotated in after the code was redeemed.
 	family string
 	// familyStart is when Issue minted family. No refresh token in the family
-	// outlives it by more than the family lifetime.
+	// outlives it by more than the family lifetime, when there is one.
 	familyStart time.Time
 }
+
+// ID names the grant, which RevokeGrant takes. It is empty until Issue mints
+// the grant.
+func (g Grant) ID() string { return g.family }
 
 // Refreshed is a rotated refresh token: the grant it carried and the pair
 // issued in its place.
@@ -172,8 +176,9 @@ type Tokens struct {
 	now func() time.Time
 	// digestKey keys tokenDigest. It comes from the state file's anchor, or
 	// is random for tables that live in memory only.
-	digestKey      []byte
-	refreshTTL     time.Duration
+	digestKey  []byte
+	refreshTTL time.Duration
+	// familyLifetime is zero when grants have no fixed lifetime.
 	familyLifetime time.Duration
 	access         *tokenCache[grantEntry]
 	refresh        *tokenCache[grantEntry]
@@ -232,7 +237,8 @@ func WithRefreshTokenTTL(d time.Duration) TokensOption {
 }
 
 // WithRefreshFamilyLifetime caps how long after a code is redeemed the grant
-// can still be refreshed.
+// can still be refreshed. Zero leaves only the refresh token's own lifetime,
+// which each refresh renews.
 func WithRefreshFamilyLifetime(d time.Duration) TokensOption {
 	return func(o *tokensOptions) { o.familyLifetime = d }
 }
@@ -286,9 +292,6 @@ func NewTokens(opts ...TokensOption) *Tokens {
 	if o.refreshTTL <= 0 {
 		o.refreshTTL = DefaultRefreshTokenTTL
 	}
-	if o.familyLifetime <= 0 {
-		o.familyLifetime = DefaultRefreshFamilyLifetime
-	}
 	t := &Tokens{
 		now:            o.now,
 		digestKey:      randomKey(),
@@ -313,7 +316,8 @@ func NewTokens(opts ...TokensOption) *Tokens {
 // restore fills the tables from the store. Records go in oldest first, so the
 // eviction order after a restart matches the one before it, and a record that
 // expired while tailgate was stopped is dropped by the put that would store
-// it.
+// it. A lifetime shortened since the file was written applies to the refresh
+// tokens in it.
 func (t *Tokens) restore() {
 	if t.store == nil {
 		return
@@ -332,6 +336,9 @@ func (t *Tokens) restore() {
 			if err != nil {
 				t.store.report(err)
 				continue
+			}
+			if table == t.refresh {
+				entry.expires = t.capExpiry(entry.grant, entry.expires)
 			}
 			table.put(digest, entry, entry.expires, now)
 		}
@@ -433,10 +440,7 @@ func (t *Tokens) Issue(g Grant) (Issued, error) {
 	t.access.put(digest, entry, entry.expires, now)
 	t.remember(digest, entry, now)
 
-	entry.expires = now.Add(t.refreshTTL)
-	if end := g.familyStart.Add(t.familyLifetime); end.Before(entry.expires) {
-		entry.expires = end
-	}
+	entry.expires = t.capExpiry(g, now.Add(t.refreshTTL))
 	refresh := newToken()
 	t.refresh.put(t.tokenDigest(refresh), entry, entry.expires, now)
 
@@ -446,6 +450,31 @@ func (t *Tokens) Issue(g Grant) (Issued, error) {
 	}
 	_ = t.persist()
 	return Issued{AccessToken: access, RefreshToken: refresh, ExpiresIn: DefaultAccessTokenTTL, family: g.family}, nil
+}
+
+// capExpiry is expires, or the end of g's lifetime when that comes first.
+func (t *Tokens) capExpiry(g Grant, expires time.Time) time.Time {
+	if t.familyLifetime <= 0 {
+		return expires
+	}
+	if end := g.familyStart.Add(t.familyLifetime); end.Before(expires) {
+		return end
+	}
+	return expires
+}
+
+// PeekRefresh returns the grant of a live refresh token issued to clientID,
+// leaving the token in place. It admits nothing: Refresh makes every check
+// again, and answers a token this does not find.
+func (t *Tokens) PeekRefresh(refreshToken, clientID string) (Grant, bool) {
+	if validateTokenSyntax(refreshToken) != nil {
+		return Grant{}, false
+	}
+	entry, ok := t.refresh.get(t.tokenDigest(refreshToken), t.now())
+	if !ok || entry.grant.ClientID != clientID {
+		return Grant{}, false
+	}
+	return cloneGrant(entry.grant), true
 }
 
 // Refresh rotates a refresh token, consuming it and issuing a fresh pair under
@@ -533,10 +562,11 @@ func (t *Tokens) revokeFamily(family string) error {
 		return nil
 	}
 	now := t.now()
-	// No token of the grant is issued later than its family lifetime after
-	// now. When the record is full of live revocations, add refuses and the
-	// tokens still go: only an Issue racing this call can survive it.
-	t.revoked.add(family, struct{}{}, now.Add(t.familyLifetime), now)
+	// With its tokens deleted, only an Issue already racing this call can
+	// mint another, and no token that one leaves outlives the refresh TTL.
+	// When the record is full of live revocations, add refuses and the tokens
+	// still go.
+	t.revoked.add(family, struct{}{}, now.Add(t.refreshTTL), now)
 	t.deleteFamily(family)
 	return t.persist()
 }

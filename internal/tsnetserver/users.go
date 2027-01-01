@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"strings"
 
+	"tailscale.com/ipn"
 	"tailscale.com/ipn/ipnstate"
 	"tailscale.com/tailcfg"
 
@@ -16,6 +17,14 @@ import (
 // Users lists the people with an untagged device in the node's tailnet, by the
 // same subject and login Identify gives them.
 func (s *Server) Users(ctx context.Context) ([]auth.Identity, error) {
+	st, err := s.status(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return tailnetUsers(st), nil
+}
+
+func (s *Server) status(ctx context.Context) (*ipnstate.Status, error) {
 	lc, err := s.node.LocalClient()
 	if err != nil {
 		return nil, fmt.Errorf("tsnetserver: local client: %w", err)
@@ -24,7 +33,34 @@ func (s *Server) Users(ctx context.Context) ([]auth.Identity, error) {
 	if err != nil {
 		return nil, fmt.Errorf("tsnetserver: status: %w", err)
 	}
-	return tailnetUsers(st), nil
+	return st, nil
+}
+
+// Member reports whether the person with subject, as Identify gives it, still
+// has an untagged device in the node's network map.
+func (s *Server) Member(ctx context.Context, subject string) (bool, error) {
+	st, err := s.status(ctx)
+	if err != nil {
+		return false, err
+	}
+	return hasDevice(st, subject)
+}
+
+// hasDevice looks for subject's devices in st, and refuses to answer from a
+// node that is not running on a network map, where everyone would look gone.
+// It counts the devices a person could approve a client from, which includes
+// one the node is shared with and leaves out the node itself.
+func hasDevice(st *ipnstate.Status, subject string) (bool, error) {
+	if st.BackendState != ipn.Running.String() || st.CurrentTailnet == nil {
+		return false, fmt.Errorf("tsnetserver: no current network map, backend is %q", st.BackendState)
+	}
+	for _, peer := range st.Peer {
+		tagged := peer.Tags != nil && peer.Tags.Len() > 0
+		if !tagged && peer.UserID != 0 && strconv.FormatInt(int64(peer.UserID), 10) == subject {
+			return true, nil
+		}
+	}
+	return false, nil
 }
 
 // tailnetUsers reads the people behind the untagged devices in st. A node

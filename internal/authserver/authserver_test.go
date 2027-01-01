@@ -55,6 +55,21 @@ type fakeIdentify struct {
 	calls int
 	who   auth.Identity
 	err   error
+	// gone and memberErr are the membership lookup's answer.
+	gone      bool
+	memberErr error
+}
+
+func (f *fakeIdentify) member(_ context.Context, subject string) (bool, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return !f.gone && subject == f.who.Subject, f.memberErr
+}
+
+func (f *fakeIdentify) setMember(gone bool, err error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.gone, f.memberErr = gone, err
 }
 
 func (f *fakeIdentify) identify(_ context.Context, _ netip.AddrPort) (auth.Identity, error) {
@@ -180,6 +195,7 @@ func newFixture(t testing.TB, edits ...func(*Options)) *fixture {
 		Authorize:   policy.authorize,
 		Tokens:      tokens,
 		Identify:    identify.identify,
+		Member:      identify.member,
 		Clients:     cimd.NewFetcher(clientOrigin.Client(), cimd.WithClock(clock.Now)),
 		Logger:      slog.New(slog.DiscardHandler),
 		Clock:       clock.Now,
@@ -1277,6 +1293,62 @@ func TestRefreshRefusedForItsParametersKeepsTheToken(t *testing.T) {
 	}
 }
 
+// A departure from the tailnet ends the grant at its next refresh, and a failed
+// lookup leaves the grant for a retry.
+func TestRefreshChecksMembership(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		gone   bool
+		err    error
+		status int
+		code   string
+		// kept means the grant works again once the lookup finds the person.
+		kept bool
+	}{
+		{name: "person gone", gone: true, status: http.StatusBadRequest, code: "invalid_grant"},
+		{name: "lookup failed", gone: true, err: errors.New("no network map"), status: http.StatusServiceUnavailable, code: "temporarily_unavailable", kept: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFixture(t)
+			issued := f.redeem(t, f.codeForm(f.authorize(t)))
+			form := url.Values{"grant_type": {"refresh_token"}, "client_id": {f.clientID}, "refresh_token": {issued.RefreshToken}}
+
+			f.identify.setMember(tc.gone, tc.err)
+			rec := f.post(TokenPath, form, false)
+			if code := oauthError(t, rec); rec.Code != tc.status || code != tc.code {
+				t.Fatalf("refresh = %d %s, want %d %s", rec.Code, code, tc.status, tc.code)
+			}
+			if _, err := f.tokens.Verify(t.Context(), issued.AccessToken, testResource); (err == nil) != tc.kept {
+				t.Errorf("access token after the refusal: %v, want it kept: %v", err, tc.kept)
+			}
+
+			f.identify.setMember(false, nil)
+			want := http.StatusBadRequest
+			if tc.kept {
+				want = http.StatusOK
+			}
+			if rec := f.post(TokenPath, form, false); rec.Code != want {
+				t.Errorf("refresh once the person is found = %d, want %d", rec.Code, want)
+			}
+		})
+	}
+}
+
+// A refresh token the store would refuse anyway never reaches the tailnet, and
+// one from another client is still answered as a leak.
+func TestRefreshLeakPrecedesMembership(t *testing.T) {
+	f := newFixture(t)
+	issued := f.redeem(t, f.codeForm(f.authorize(t)))
+	f.identify.setMember(false, errors.New("no network map"))
+	rec := f.post(TokenPath, url.Values{"grant_type": {"refresh_token"}, "client_id": {"https://other.example.com/client"}, "refresh_token": {issued.RefreshToken}}, false)
+	if code := oauthError(t, rec); rec.Code != http.StatusBadRequest || code != "invalid_grant" {
+		t.Fatalf("refresh by another client = %d %s, want 400 invalid_grant", rec.Code, code)
+	}
+	if _, err := f.tokens.Verify(t.Context(), issued.AccessToken, testResource); !errors.Is(err, auth.ErrInvalidToken) {
+		t.Errorf("leaked grant still verifies: %v", err)
+	}
+}
+
 // An OAuth 2.1 client sends no redirect_uri with its code, and a parameter with
 // no value counts as one that was not sent.
 func TestTokenRequestOmissions(t *testing.T) {
@@ -1548,6 +1620,7 @@ func TestNewRequiresCollaborators(t *testing.T) {
 		Resources:   urls,
 		Tokens:      auth.NewTokens(),
 		Identify:    (&fakeIdentify{}).identify,
+		Member:      (&fakeIdentify{}).member,
 		Clients:     cimd.NewFetcher(http.DefaultClient),
 		HasUpstream: func(string) bool { return true },
 		Authorize:   (&fakePolicy{}).authorize,
@@ -1559,6 +1632,7 @@ func TestNewRequiresCollaborators(t *testing.T) {
 		{name: "resources", edit: func(o *Options) { o.Resources = nil }},
 		{name: "tokens", edit: func(o *Options) { o.Tokens = nil }},
 		{name: "identify", edit: func(o *Options) { o.Identify = nil }},
+		{name: "membership check", edit: func(o *Options) { o.Member = nil }},
 		{name: "clients", edit: func(o *Options) { o.Clients = nil }},
 		{name: "upstream check", edit: func(o *Options) { o.HasUpstream = nil }},
 		{name: "policy check", edit: func(o *Options) { o.Authorize = nil }},

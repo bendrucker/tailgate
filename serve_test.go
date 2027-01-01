@@ -108,6 +108,10 @@ func (n *fakeNode) Identify(context.Context, netip.AddrPort) (auth.Identity, err
 	return auth.Identity{}, errors.New("no tailnet in this test")
 }
 
+func (n *fakeNode) Member(context.Context, string) (bool, error) {
+	return false, errors.New("no tailnet in this test")
+}
+
 func (n *fakeNode) StopAccepting() error {
 	n.steps.record("stop")
 	n.mu.Lock()
@@ -318,7 +322,7 @@ func TestServe(t *testing.T) {
 			served := make(chan error, 1)
 			go func() {
 				in := funnel{endpoint: tc.node, node: cfg.Node, public: cfg.Ingress, timeout: joinTimeout}
-				served <- serve(ctx, discardLogger(), in, tc.node.Identify, cfg, options{ConfigPath: path})
+				served <- serve(ctx, discardLogger(), in, tc.node, cfg, options{ConfigPath: path})
 			}()
 
 			if tc.wantErr {

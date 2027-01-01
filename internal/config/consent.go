@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 )
 
 // The identity profiles consent can run under. Each one derives what an
@@ -20,6 +21,14 @@ const (
 	IdentityPasskey = "passkey"
 )
 
+// DefaultGrantLifetime is how long a grant under IdentityPasskey refreshes
+// before the person approves the client again.
+const DefaultGrantLifetime = 30 * 24 * time.Hour
+
+// minGrantLifetime is an access token's own lifetime, which a shorter grant
+// would not cut.
+const minGrantLifetime = time.Hour
+
 // Consent configures who may approve a client and how they prove it.
 type Consent struct {
 	// Identity names the profile. Empty is IdentityTailnet.
@@ -27,6 +36,8 @@ type Consent struct {
 	// People are the people who can sign in under IdentityPasskey, where no
 	// tailnet names them.
 	People []Person `json:"people,omitempty"`
+	// GrantLifetime overrides DefaultGrantLifetime, as a Go duration.
+	GrantLifetime string `json:"grant_lifetime,omitempty"`
 }
 
 // Person is someone who can sign in under IdentityPasskey. ID becomes the
@@ -46,13 +57,36 @@ func (c Consent) Profile() string {
 	return c.Identity
 }
 
+// Lifetime is how long after approval a grant can be refreshed, or zero under
+// IdentityTailnet, where tailnet membership ends a grant instead.
+func (c Consent) Lifetime() (time.Duration, error) {
+	if c.Profile() == IdentityTailnet {
+		if c.GrantLifetime != "" {
+			return 0, errors.New("config: consent.grant_lifetime is only read under consent.identity \"passkey\": under \"tailnet+passkey\" a grant lasts while the person is on the tailnet")
+		}
+		return 0, nil
+	}
+	if c.GrantLifetime == "" {
+		return DefaultGrantLifetime, nil
+	}
+	lifetime, err := time.ParseDuration(c.GrantLifetime)
+	if err != nil {
+		return 0, fmt.Errorf("config: consent.grant_lifetime: %w", err)
+	}
+	if lifetime < minGrantLifetime {
+		return 0, fmt.Errorf("config: consent.grant_lifetime %q is shorter than %s, the life of an access token", c.GrantLifetime, minGrantLifetime)
+	}
+	return lifetime, nil
+}
+
 func (c Consent) validate(node Node) error {
 	switch c.Profile() {
 	case IdentityTailnet:
 		if len(c.People) > 0 {
 			return errors.New("config: consent.people is only read under consent.identity \"passkey\": the tailnet names each person under \"tailnet+passkey\"")
 		}
-		return nil
+		_, err := c.Lifetime()
+		return err
 	case IdentityPasskey:
 	default:
 		return fmt.Errorf("config: consent.identity %q is not one of %q, %q", c.Identity, IdentityTailnet, IdentityPasskey)
@@ -81,5 +115,6 @@ func (c Consent) validate(node Node) error {
 		ids[p.ID] = true
 		emails[strings.ToLower(p.Email)] = true
 	}
-	return nil
+	_, err := c.Lifetime()
+	return err
 }

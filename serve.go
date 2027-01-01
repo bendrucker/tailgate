@@ -55,16 +55,16 @@ type options struct {
 }
 
 // serve runs tailgate on in until ctx is canceled or the listener fails, with
-// identify resolving the person behind a consent page. The ingress is brought
+// people resolving the person behind a consent page. The ingress is brought
 // up here rather than built here, so the whole sequence runs against a tailnet
 // or against a test's stand-in for one.
 //
 // The order is forced by what each step learns from the one before it: the
 // canonical resource URLs need the origin the ingress reports, the authorization
-// server needs those URLs and identify, and the router needs all of it.
+// server needs those URLs and people, and the router needs all of it.
 // Nothing serves until every one of them succeeds, so a startup failure is
 // downtime rather than an unauthenticated window.
-func serve(ctx context.Context, logger *slog.Logger, in ingress, identify authserver.Identify, cfg *config.Config, opts options) error {
+func serve(ctx context.Context, logger *slog.Logger, in ingress, people directory, cfg *config.Config, opts options) error {
 	// The ingress closes on every path out of here, including the one where
 	// the drain already closed it. Close is idempotent, so the two do not
 	// conflict.
@@ -92,7 +92,11 @@ func serve(ctx context.Context, logger *slog.Logger, in ingress, identify authse
 		openAnchor = openTokenAnchor
 	}
 	stateFile := tokenOptions(cfg.Node, logger, openAnchor)
-	tokens := auth.NewTokens(stateFile...)
+	lifetime, err := cfg.Consent.Lifetime()
+	if err != nil {
+		return err
+	}
+	tokens := auth.NewTokens(append(stateFile, auth.WithRefreshFamilyLifetime(lifetime))...)
 	routes := newReloader(opts.ConfigPath, cfg, opts.Level, logger)
 	defer routes.Close()
 
@@ -100,20 +104,23 @@ func serve(ctx context.Context, logger *slog.Logger, in ingress, identify authse
 	if metadata == nil {
 		metadata = cimd.NewClient()
 	}
-	authServer, err := authserver.New(authserver.Options{
+	authOptions := authserver.Options{
 		Resources:   urls,
 		HasUpstream: routes.HasUpstream,
 		Authorize:   routes.Authorize,
 		Tokens:      tokens,
-		Identify:    identify,
 		Clients:     cimd.NewFetcher(metadata),
 		Logger:      logger,
 		// Enrollment codes come from the admin socket in state_dir. Without
 		// one there is nowhere to create a code, so the first approval
 		// enrolls instead. Config refuses the passkey profile without one.
 		FirstUseEnrollment: cfg.Node.StateDir == "",
-		People:             people(cfg.Consent),
-	})
+		People:             consentPeople(cfg.Consent),
+	}
+	if people != nil {
+		authOptions.Identify, authOptions.Member = people.Identify, people.Member
+	}
+	authServer, err := authserver.New(authOptions)
 	if err != nil {
 		return err
 	}
@@ -151,7 +158,7 @@ func serve(ctx context.Context, logger *slog.Logger, in ingress, identify authse
 	go reloadOnSignal(ctx, hup, routes)
 
 	if cfg.Admin != nil {
-		stopConsole, err := serveConsole(logger, in, cfg.Admin, status, urls, authServer, identify)
+		stopConsole, err := serveConsole(logger, in, cfg.Admin, status, urls, authServer, authOptions.Identify)
 		if err != nil {
 			return err
 		}
@@ -182,9 +189,9 @@ func serve(ctx context.Context, logger *slog.Logger, in ingress, identify authse
 	}
 }
 
-// people are the identities the passkey profile signs in, or nil under the
+// consentPeople are the identities the passkey profile signs in, or nil under the
 // tailnet profile.
-func people(consent config.Consent) []auth.Identity {
+func consentPeople(consent config.Consent) []auth.Identity {
 	if consent.Profile() != config.IdentityPasskey {
 		return nil
 	}

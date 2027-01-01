@@ -18,7 +18,6 @@ import (
 
 	"github.com/alecthomas/kong"
 
-	"github.com/bendrucker/tailgate/internal/authserver"
 	"github.com/bendrucker/tailgate/internal/config"
 	"github.com/bendrucker/tailgate/internal/tlsingress"
 	"github.com/bendrucker/tailgate/internal/tsnetserver"
@@ -167,14 +166,14 @@ func (s *serveCmd) Run(root *cli, out *streams) error {
 
 	// The ingress is built here and handed to serve, which owns its
 	// lifecycle from bringing it up through the shutdown that closes it.
-	in, identify, err := newIngress(cfg, logger, s.OpenLogin)
+	in, people, err := newIngress(cfg, logger, s.OpenLogin)
 	if err != nil {
 		logger.Error("configure ingress", "mode", cfg.Ingress.ModeName(), "err", err)
 		return errReported
 	}
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	err = serve(ctx, logger, in, identify, cfg, options{OpenLoginURL: s.OpenLogin, ConfigPath: root.Config, Level: level})
+	err = serve(ctx, logger, in, people, cfg, options{OpenLoginURL: s.OpenLogin, ConfigPath: root.Config, Level: level})
 	stop()
 	// A canceled context is the signal that asked tailgate to stop, so it
 	// reports the shutdown it completed rather than a failure.
@@ -186,10 +185,10 @@ func (s *serveCmd) Run(root *cli, out *streams) error {
 	return nil
 }
 
-// newIngress builds the configured ingress, and the tailnet identity source
+// newIngress builds the configured ingress, and the tailnet directory
 // when there is a tailnet: TLS ingress has none, and its config requires the
 // passkey profile, which needs none.
-func newIngress(cfg *config.Config, logger *slog.Logger, openLogin bool) (ingress, authserver.Identify, error) {
+func newIngress(cfg *config.Config, logger *slog.Logger, openLogin bool) (ingress, directory, error) {
 	// The admin socket's only authentication is that this directory is
 	// tailgate's alone, whichever ingress serves.
 	if err := config.OwnerOnlyDir(cfg.Node.StateDir, "the token file, the admin socket, and the ACME account key"); err != nil {
@@ -225,7 +224,7 @@ func newIngress(cfg *config.Config, logger *slog.Logger, openLogin bool) (ingres
 		return nil, nil, err
 	}
 	in := funnel{endpoint: node, tailnet: node, node: cfg.Node, public: cfg.Ingress, timeout: joinTimeoutFor(options{OpenLoginURL: openLogin})}
-	return in, node.Identify, nil
+	return in, node, nil
 }
 
 // levelNames writes config.LevelTrace as TRACE, which slog would otherwise

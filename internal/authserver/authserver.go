@@ -97,6 +97,11 @@ const (
 // lookup. (*tsnetserver.Server).Identify implements it.
 type Identify func(ctx context.Context, peer netip.AddrPort) (auth.Identity, error)
 
+// Member reports whether the person Identify gave subject to is still on the
+// tailnet. An error means the tailnet could not answer, which says nothing
+// about the person. (*tsnetserver.Server).Member implements it.
+type Member func(ctx context.Context, subject string) (bool, error)
+
 // Options configures [New].
 type Options struct {
 	// Resources mints the origin every endpoint lives on and the canonical
@@ -115,6 +120,9 @@ type Options struct {
 	Tokens *auth.Tokens
 	// Identify resolves the person behind a tailnet connection.
 	Identify Identify
+	// Member reports whether a person is still on the tailnet, which every
+	// refresh asks.
+	Member Member
 	// Clients resolves client IDs to their metadata documents.
 	Clients *cimd.Fetcher
 	// Logger receives authorization events. Nil uses slog.Default.
@@ -127,7 +135,7 @@ type Options struct {
 	FirstUseEnrollment bool
 	// People selects the passkey profile when set: these are the only people
 	// who can sign in, a passkey sign-in identifies them in place of the
-	// tailnet, and Identify is not consulted.
+	// tailnet, and Identify and Member are not consulted.
 	People []auth.Identity
 }
 
@@ -188,6 +196,8 @@ func New(opts Options) (*Server, error) {
 		return nil, errors.New("authserver: nil token store")
 	case opts.Identify == nil && len(opts.People) == 0:
 		return nil, errors.New("authserver: nil identify")
+	case opts.Member == nil && len(opts.People) == 0:
+		return nil, errors.New("authserver: nil membership check")
 	case len(opts.People) > 0 && opts.FirstUseEnrollment:
 		return nil, errors.New("authserver: the passkey profile enrolls only with codes")
 	case opts.Clients == nil:
@@ -251,7 +261,7 @@ func New(opts Options) (*Server, error) {
 	if len(opts.People) > 0 {
 		s.profile = passkeyProfile{configured: opts.People, sessions: s.sessions, enrollments: s.enrollments}
 	} else {
-		s.profile = tailnetProfile{resolve: opts.Identify, logger: logger}
+		s.profile = tailnetProfile{resolve: opts.Identify, member: opts.Member, logger: logger}
 	}
 	return s, nil
 }

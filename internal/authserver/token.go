@@ -61,7 +61,7 @@ func (s *Server) serveToken(w http.ResponseWriter, r *http.Request) {
 	case "authorization_code":
 		s.redeemCode(w, form, clientID)
 	case "refresh_token":
-		s.refresh(w, form, clientID)
+		s.refresh(w, r, form, clientID)
 	default:
 		s.writeOAuthError(w, "unsupported_grant_type", "grant_type must be authorization_code or refresh_token")
 	}
@@ -190,7 +190,13 @@ func (s *Server) replaceGrant(entry authorizationCode) {
 // is ignored, as RFC 6749 section 3.3 allows. A token presented again after
 // rotation, or by another client, has leaked, and redeeming it revokes every
 // token its grant produced.
-func (s *Server) refresh(w http.ResponseWriter, form url.Values, clientID string) {
+//
+// The membership lookup runs before Refresh, whose check holds the token table
+// locked.
+func (s *Server) refresh(w http.ResponseWriter, r *http.Request, form url.Values, clientID string) {
+	if grant, ok := s.tokens.PeekRefresh(form.Get("refresh_token"), clientID); ok && !s.checkPresent(w, r, grant) {
+		return
+	}
 	refreshed, err := s.tokens.Refresh(form.Get("refresh_token"), clientID, func(grant auth.Grant) error {
 		if form.Has("resource") && form.Get("resource") != grant.Resource {
 			return &refusal{code: "invalid_target", description: "resource does not match the grant"}
@@ -217,6 +223,29 @@ func (s *Server) refresh(w http.ResponseWriter, form url.Values, clientID string
 	grant := refreshed.Grant
 	s.logger.Info("refreshed tokens", "client_id", logValue(clientID), "sub", grant.Identity.Subject, "resource", logValue(grant.Resource))
 	s.writeTokens(w, refreshed.Issued)
+}
+
+// checkPresent reports whether the person who approved grant is still there,
+// and answers the request when they are not. Absence ends the grant. A failed
+// lookup leaves it and its token in place for a retry.
+func (s *Server) checkPresent(w http.ResponseWriter, r *http.Request, grant auth.Grant) bool {
+	attrs := []any{"client_id", logValue(grant.ClientID), "sub", grant.Identity.Subject, "resource", logValue(grant.Resource)}
+	present, err := s.profile.present(r.Context(), grant.Identity.Subject)
+	switch {
+	case err != nil:
+		s.logger.Error("refusing a refresh, since tailnet membership could not be checked", append(attrs, "err", logError(err))...)
+		w.Header().Set("Retry-After", "30")
+		s.writeOAuthStatus(w, http.StatusServiceUnavailable, "temporarily_unavailable", "the grant could not be checked, so try again shortly")
+		return false
+	case !present:
+		s.logger.Warn("ending a grant, since the person who approved it is no longer on the tailnet", attrs...)
+		if err := s.tokens.RevokeGrant(grant.ID()); err != nil {
+			s.logger.Error("grant ended, but the revocation was not saved", append(attrs, "err", err)...)
+		}
+		s.writeOAuthError(w, "invalid_grant", "the person who approved this client is no longer on the tailnet")
+		return false
+	}
+	return true
 }
 
 func (s *Server) writeTokens(w http.ResponseWriter, issued auth.Issued) {

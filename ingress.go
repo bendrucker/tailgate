@@ -58,6 +58,13 @@ type tailnet interface {
 	Users(ctx context.Context) ([]auth.Identity, error)
 }
 
+// directory names the person behind a tailnet connection, and says whether
+// someone it named is still on the tailnet.
+type directory interface {
+	Identify(ctx context.Context, peer netip.AddrPort) (auth.Identity, error)
+	Member(ctx context.Context, subject string) (bool, error)
+}
+
 // closer stops new connections, then ends the ones still open.
 type closer interface {
 	StopAccepting() error

@@ -636,3 +636,34 @@ func TestTokensStateFileFromEarlierBuildLoads(t *testing.T) {
 		}
 	}
 }
+
+// A lifetime shortened across a restart ends the grants already past it.
+func TestTokensRestartAppliesFamilyLifetime(t *testing.T) {
+	const day = 24 * time.Hour
+	path := filepath.Join(t.TempDir(), "tokens.json")
+	clock := newTestClock()
+	var log errorLog
+	open := func(lifetime time.Duration) *Tokens {
+		return NewTokens(WithClock(clock.Now), WithStateFile(path, anchorFor(path), log.report), WithRefreshFamilyLifetime(lifetime))
+	}
+	before := open(0)
+	old := mustIssue(t, before, testGrant())
+	clock.Advance(20 * day)
+	recent := mustIssue(t, before, testGrant())
+	rotated, err := before.Refresh(old.RefreshToken, testGrant().ClientID, nil)
+	if err != nil {
+		t.Fatalf("Refresh: %v", err)
+	}
+
+	clock.Advance(15 * day)
+	after := open(30 * day)
+	if _, err := after.Refresh(rotated.RefreshToken, testGrant().ClientID, nil); !errors.Is(err, ErrInvalidToken) {
+		t.Errorf("Refresh of a 35-day-old grant = %v, want %v", err, ErrInvalidToken)
+	}
+	if _, err := after.Refresh(recent.RefreshToken, testGrant().ClientID, nil); err != nil {
+		t.Errorf("Refresh of a 15-day-old grant: %v", err)
+	}
+	if len(log.errs) > 0 {
+		t.Errorf("state errors: %v", log.errs)
+	}
+}

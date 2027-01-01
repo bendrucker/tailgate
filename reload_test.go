@@ -342,6 +342,7 @@ func realReloader(t *testing.T, path string) (*reloader, *auth.Tokens, *resource
 		Identify: func(context.Context, netip.AddrPort) (auth.Identity, error) {
 			return auth.Identity{}, errors.New("no tailnet in this test")
 		},
+		Member:  func(context.Context, string) (bool, error) { return false, errors.New("no tailnet in this test") },
 		Clients: cimd.NewFetcher(http.DefaultClient),
 		Logger:  logger,
 	})
@@ -562,6 +563,8 @@ func TestConsentChanged(t *testing.T) {
 		{name: "profile switched", running: config.Consent{}, loaded: passkey, want: true},
 		{name: "person added", running: passkey, loaded: config.Consent{Identity: config.IdentityPasskey, People: []config.Person{you, {ID: "other", Email: "other@example.com"}}}, want: true},
 		{name: "person renamed", running: passkey, loaded: config.Consent{Identity: config.IdentityPasskey, People: []config.Person{{ID: "you", Email: "you@example.com", Name: "You"}}}, want: true},
+		{name: "grant lifetime changed", running: passkey, loaded: config.Consent{Identity: config.IdentityPasskey, People: passkey.People, GrantLifetime: "2160h"}, want: true},
+		{name: "default grant lifetime spelled out", running: passkey, loaded: config.Consent{Identity: config.IdentityPasskey, People: passkey.People, GrantLifetime: "720h"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if got := consentChanged(tc.running, tc.loaded); got != tc.want {

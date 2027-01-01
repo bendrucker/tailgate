@@ -121,6 +121,7 @@ func testHandler(t *testing.T, respond http.HandlerFunc) (http.Handler, *fakeVer
 		Identify: func(context.Context, netip.AddrPort) (auth.Identity, error) {
 			return auth.Identity{}, errors.New("no tailnet in this test")
 		},
+		Member:  func(context.Context, string) (bool, error) { return false, errors.New("no tailnet in this test") },
 		Clients: cimd.NewFetcher(http.DefaultClient),
 		Logger:  logger,
 	})
