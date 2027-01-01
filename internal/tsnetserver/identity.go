@@ -4,8 +4,10 @@ import (
 	"context"
 	"net/netip"
 	"strconv"
+	"strings"
 
 	"tailscale.com/client/tailscale/apitype"
+	"tailscale.com/tailcfg"
 	"tailscale.com/tailcfg/peercap"
 
 	"github.com/bendrucker/tailgate/internal/auth"
@@ -45,5 +47,16 @@ func identityOf(who *apitype.WhoIsResponse) (auth.Identity, error) {
 		Subject: strconv.FormatInt(int64(who.UserProfile.ID), 10),
 		Email:   who.UserProfile.LoginName,
 		Claims:  map[string]any{"name": who.UserProfile.DisplayName},
+		Origin:  auth.Origin{Device: deviceOf(who.Node)},
 	}, nil
+}
+
+// deviceOf names n as tailscale's own interfaces do: by machine name, by full
+// domain name for a device of another tailnet, or by hostname without MagicDNS.
+func deviceOf(n *tailcfg.Node) auth.Device {
+	name := n.ComputedName
+	if name == "" {
+		name = strings.TrimSuffix(n.Name, ".")
+	}
+	return auth.Device{ID: string(n.StableID), Name: name, Added: n.Created}
 }

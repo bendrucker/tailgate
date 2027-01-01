@@ -120,6 +120,10 @@ func (p passkeyProfile) identify(r *http.Request) (auth.Identity, error) {
 	}
 	for _, person := range p.configured {
 		if person.Subject == current.subject {
+			person.Origin.PasskeyOnly = true
+			if addr := auth.ClientAddrFrom(r.Context()); addr.IsValid() {
+				person.Origin.Addr = addr.Unmap().String()
+			}
 			return person, nil
 		}
 	}

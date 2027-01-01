@@ -29,9 +29,14 @@ type grantRow struct {
 	Name       string
 	ClientHost string
 	Upstream   string
-	Approved   stamp
-	Refreshed  stamp
-	Expires    string
+	Device     string
+	Added      stamp
+	// PasskeyOnly is an approval with no tailnet device, from Addr when known.
+	PasskeyOnly bool
+	Addr        string
+	Approved    stamp
+	Refreshed   stamp
+	Expires     string
 }
 
 func (s *Server) serveGrants(w http.ResponseWriter, r *http.Request) {
@@ -57,13 +62,17 @@ func (s *Server) serveGrants(w http.ResponseWriter, r *http.Request) {
 	page := grantsPage{Person: identity.Email, PersonName: displayName(identity)}
 	for _, g := range grants {
 		page.Grants = append(page.Grants, grantRow{
-			ID:         g.ID,
-			Name:       g.Name,
-			ClientHost: clientHost(g.ClientID),
-			Upstream:   strings.TrimPrefix(g.Resource, s.origin+upstreamPathPrefix),
-			Approved:   stampOf(g.Approved, now),
-			Refreshed:  stampOf(g.Refreshed, now),
-			Expires:    formatTime(g.Expires),
+			ID:          g.ID,
+			Name:        g.Name,
+			ClientHost:  clientHost(g.ClientID),
+			Upstream:    strings.TrimPrefix(g.Resource, s.origin+upstreamPathPrefix),
+			Device:      g.Origin.Device.Name,
+			Added:       stampOf(g.Origin.Device.Added, now),
+			PasskeyOnly: g.Origin.PasskeyOnly,
+			Addr:        g.Origin.Addr,
+			Approved:    stampOf(g.Approved, now),
+			Refreshed:   stampOf(g.Refreshed, now),
+			Expires:     formatTime(g.Expires),
 		})
 	}
 	s.renderPage(w, http.StatusOK, "grants", page, "")

@@ -485,7 +485,7 @@ If you already hold tokens from the same client for the same upstream, the page 
 
 - Replace revokes the chosen token once the client redeems its new code. The new token keeps the replaced one's name unless you give it another.
 - Keep all connects a second account without disconnecting the first.
-- `/grants` lists the tokens issued in your name, names or renames one, and revokes one you no longer use.
+- `/grants` lists the tokens issued in your name, names or renames one, and revokes one you no longer use. Each shows the [device that approved it](security.md#approval-origin), or the browser's IP address under the `passkey` profile, so you can revoke one you don't recognize.
 
 A name is a label for you. Policy never reads it, and renaming a token leaves the upstreams it works for unchanged.
 

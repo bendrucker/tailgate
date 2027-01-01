@@ -180,7 +180,10 @@ p.back a:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
 <h1>Connected clients</h1>
 <p class="sub">Clients holding a token in your name · {{if .PersonName}}{{.PersonName}}, {{end}}{{.Person}}</p>
 {{range .Grants}}<section class="grant">
-<div class="gh"><div><b>{{if .Name}}{{.Name}}{{else}}{{.ClientHost}}{{end}}</b><span>{{if .Name}}{{.ClientHost}} · {{end}}{{.Upstream}} · approved {{template "stamp" .Approved}}</span></div>
+<div class="gh"><div><b>{{if .Name}}{{.Name}}{{else}}{{.ClientHost}}{{end}}</b><span>{{if .Name}}{{.ClientHost}} · {{end}}{{.Upstream}} · approved {{template "stamp" .Approved}}</span>
+{{- if .Device}}<span>From {{.Device}}{{if .Added.Relative}} · joined {{template "stamp" .Added}}{{end}}</span>
+{{- else if .PasskeyOnly}}<span>Passkey only{{if .Addr}} · from {{.Addr}}{{end}}</span>
+{{- else}}<span>Approving device not recorded</span>{{end}}</div>
 <form method="post" action="/grants"><input type="hidden" name="grant" value="{{.ID}}"><button type="submit" class="revoke">Revoke</button></form></div>
 <details><summary>{{if .Name}}Rename{{else}}Name it{{end}} · details</summary>
 <form class="rename" method="post" action="/grants"><input type="hidden" name="action" value="rename"><input type="hidden" name="grant" value="{{.ID}}"><input type="text" name="name" value="{{.Name}}" maxlength="{{maxName}}" autocomplete="off" placeholder="Work, Personal" aria-label="Name"><button type="submit">Save</button></form>
