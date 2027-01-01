@@ -144,6 +144,9 @@ type GrantInfo struct {
 	Resource string
 	// Name is the person's label for the grant, or empty.
 	Name string
+	// Origin is where the person approved the grant from, or zero when it was
+	// not recorded.
+	Origin Origin
 	// Approved is when the authorization code was redeemed.
 	Approved time.Time
 	// Refreshed is when the grant's newest pair was issued.
@@ -638,6 +641,7 @@ func (t *Tokens) Grants(subject string) []GrantInfo {
 				ClientID: e.grant.ClientID,
 				Resource: e.grant.Resource,
 				Name:     t.names.get(e.grant.family),
+				Origin:   e.grant.Identity.Origin,
 				Approved: e.grant.familyStart,
 			}
 			byID[e.grant.family] = info

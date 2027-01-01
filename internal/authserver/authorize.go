@@ -296,7 +296,7 @@ func (s *Server) serveDecision(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	s.logger.Info("authorization approved", "client_id", logValue(pending.clientID), "upstream", logValue(pending.upstream), "sub", identity.Subject, "replaces", replaces != "")
+	s.logger.Info("authorization approved", "client_id", logValue(pending.clientID), "upstream", logValue(pending.upstream), "sub", identity.Subject, "device", logValue(identity.Origin.Device.Name), "device_id", identity.Origin.Device.ID, "passkey_only", identity.Origin.PasskeyOnly, "client_addr", identity.Origin.Addr, "replaces", replaces != "")
 	params := url.Values{"code": {code}}
 	if pending.state != "" {
 		params.Set("state", pending.state)

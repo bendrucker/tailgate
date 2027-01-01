@@ -11,6 +11,7 @@ package auth
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"time"
 )
 
 // Identity is the person a token was issued to. Subject is the bare decimal
@@ -21,6 +22,32 @@ type Identity struct {
 	Subject string
 	Email   string
 	Claims  map[string]any
+	// Origin is where the person was identified from. It is display only, and
+	// Grant.Caller leaves it out.
+	Origin Origin
+}
+
+// Origin is where a person was when they were identified. The zero Origin is
+// one that was never recorded.
+type Origin struct {
+	// Device is the tailnet device the connection came from.
+	Device Device `json:"device,omitzero"`
+	// PasskeyOnly is whether a passkey alone identified the person, with no
+	// tailnet device behind the connection.
+	PasskeyOnly bool `json:"passkey_only,omitempty"`
+	// Addr is the client's address, recorded with PasskeyOnly when known.
+	Addr string `json:"addr,omitempty"`
+}
+
+// Device is a tailnet device as it was when a person was identified from it.
+type Device struct {
+	// ID is the tailnet's stable node ID, which a rename leaves alone.
+	ID string `json:"id"`
+	// Name is the machine name, which whoever runs the device can influence.
+	Name string `json:"name"`
+	// Added is when the device joined the tailnet, by the coordination
+	// server's clock. It is zero when the server did not say.
+	Added time.Time `json:"added,omitzero"`
 }
 
 // userIDSize is how many bytes of the digest a user ID keeps.

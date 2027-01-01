@@ -146,12 +146,14 @@ func (p *fakePolicy) authorize(id auth.Identity, upstream string) auth.Decision 
 }
 
 type fixture struct {
-	server   *Server
-	tokens   *auth.Tokens
-	identify *fakeIdentify
-	policy   *fakePolicy
-	clock    *testClock
-	clientID string
+	// publicAddr is the client address the router gives publicRequest, if any.
+	publicAddr netip.Addr
+	server     *Server
+	tokens     *auth.Tokens
+	identify   *fakeIdentify
+	policy     *fakePolicy
+	clock      *testClock
+	clientID   string
 	// passkey is the person's, and ceremonies holds each consent page's
 	// passkey ceremony by request, so an approval the test does not answer
 	// itself is signed the way the person's browser would sign it.

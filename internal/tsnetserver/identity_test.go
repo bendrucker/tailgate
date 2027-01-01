@@ -3,6 +3,7 @@ package tsnetserver
 import (
 	"errors"
 	"testing"
+	"time"
 
 	"github.com/google/go-cmp/cmp"
 	"tailscale.com/client/tailscale/apitype"
@@ -13,9 +14,13 @@ import (
 )
 
 func TestIdentityOf(t *testing.T) {
-	want := auth.Identity{Subject: "12345", Email: "you@example.com", Claims: map[string]any{"name": "You"}}
+	added := time.Date(2026, time.March, 4, 9, 0, 0, 0, time.UTC)
+	want := auth.Identity{
+		Subject: "12345", Email: "you@example.com", Claims: map[string]any{"name": "You"},
+		Origin: auth.Origin{Device: auth.Device{ID: "nLaptopCNTRL", Name: "laptop", Added: added}},
+	}
 	got, err := identityOf(&apitype.WhoIsResponse{
-		Node:        &tailcfg.Node{Name: "laptop.example.ts.net."},
+		Node:        &tailcfg.Node{StableID: "nLaptopCNTRL", Name: "laptop.example.ts.net.", ComputedName: "laptop", Created: added},
 		UserProfile: &tailcfg.UserProfile{ID: 12345, LoginName: "you@example.com", DisplayName: "You"},
 	})
 	if err != nil {

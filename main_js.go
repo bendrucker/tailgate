@@ -190,7 +190,7 @@ func (t *fakeTailnet) Identify(_ context.Context, peer netip.AddrPort) (auth.Ide
 		return auth.Identity{}, &auth.UnidentifiedError{Reason: "no person behind the connection"}
 	}
 	faked("Tailscale", "WhoIs", peer.String(), demoPerson)
-	return auth.Identity{Subject: demoSubject, Email: demoPerson, Claims: map[string]any{"name": "You"}}, nil
+	return auth.Identity{Subject: demoSubject, Email: demoPerson, Claims: map[string]any{"name": "You"}, Origin: auth.Origin{Device: auth.Device{ID: "demo", Name: "your-laptop"}}}, nil
 }
 
 func (t *fakeTailnet) Member(_ context.Context, subject string) (bool, error) {

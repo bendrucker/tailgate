@@ -697,3 +697,42 @@ func TestTokensRestartAppliesIdleLifetime(t *testing.T) {
 		t.Errorf("state errors: %v", log.errs)
 	}
 }
+
+// Where a grant was approved from stays with it through a refresh and a restart,
+// and a file written before that was recorded loads without it.
+func TestTokensKeepTheApprovalOrigin(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		origin Origin
+	}{
+		{name: "device", origin: Origin{Device: Device{ID: "nLaptopCNTRL", Name: "laptop", Added: time.Date(2026, time.March, 4, 9, 0, 0, 0, time.UTC)}}},
+		{name: "passkey only", origin: Origin{PasskeyOnly: true, Addr: "2001:db8::7"}},
+		{name: "passkey only with no address", origin: Origin{PasskeyOnly: true}},
+		{name: "not recorded"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "tokens.json")
+			clock := newTestClock()
+			var log errorLog
+			before := stateTokens(t, path, clock, &log)
+			grant := testGrant()
+			grant.Identity.Origin = tc.origin
+			issued := mustIssue(t, before, grant)
+			if _, err := before.Refresh(issued.RefreshToken, grant.ClientID, nil); err != nil {
+				t.Fatalf("Refresh: %v", err)
+			}
+
+			grants := stateTokens(t, path, clock, &log).Grants(grant.Identity.Subject)
+			if len(grants) != 1 || grants[0].Origin != tc.origin {
+				t.Errorf("grants after restart = %+v, want one from %+v", grants, tc.origin)
+			}
+			raw, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := strings.Contains(string(raw), `"origin"`); got != (tc.origin != Origin{}) {
+				t.Errorf("file holds an origin = %v, want %v", got, !got)
+			}
+		})
+	}
+}
