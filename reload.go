@@ -231,10 +231,13 @@ func (r *reloader) retire(previous served) {
 }
 
 // consentChanged reports whether loaded asks consent to identify people
-// differently than running does. Spelling out the default profile is no
-// change.
+// differently than running does, or to end grants at another age. Spelling out
+// a default is no change. Both are loaded configs, so neither lifetime fails to
+// parse.
 func consentChanged(running, loaded config.Consent) bool {
-	return running.Profile() != loaded.Profile() || !slices.Equal(running.People, loaded.People)
+	was, _ := running.Lifetime()
+	now, _ := loaded.Lifetime()
+	return was != now || running.Profile() != loaded.Profile() || !slices.Equal(running.People, loaded.People)
 }
 
 // Shutdown drains the current router and waits for any replaced router still

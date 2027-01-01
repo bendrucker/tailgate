@@ -71,12 +71,12 @@ func TestServeConsole(t *testing.T) {
 			cfg.Admin = &config.Admin{Port: 8080, People: []string{"you@example.com"}}
 			steps := &recorder{}
 			var base *fakeNode
-			var identify func(context.Context, netip.AddrPort) (auth.Identity, error)
+			var people directory
 			switch n := tc.node.(type) {
 			case *tailnetNode:
-				base, identify = n.fakeNode, n.Identify
+				base, people = n.fakeNode, n
 			case *fakeNode:
-				base, identify = n, n.Identify
+				base, people = n, n
 			}
 			base.steps = steps
 
@@ -85,7 +85,7 @@ func TestServeConsole(t *testing.T) {
 			served := make(chan error, 1)
 			node, _ := tc.node.(tailnet)
 			in := funnel{endpoint: tc.node, tailnet: node, node: cfg.Node, public: cfg.Ingress, timeout: joinTimeout}
-			go func() { served <- serve(ctx, discardLogger(), in, identify, cfg, options{ConfigPath: path}) }()
+			go func() { served <- serve(ctx, discardLogger(), in, people, cfg, options{ConfigPath: path}) }()
 
 			if tc.wantErr != nil {
 				if err := <-served; !errors.Is(err, tc.wantErr) {

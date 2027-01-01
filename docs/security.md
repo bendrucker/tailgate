@@ -153,7 +153,26 @@ The token endpoint refuses a request that repeats a parameter it reads, and read
 
 An access token lasts one hour, and so does any request it opened: a stream still open at its token's expiry is closed, and the client refreshes and reopens it with nobody present. A stolen access token therefore holds a stream no longer than it verifies.
 
-A refresh token lasts thirty days, renewed by rotation up to ninety days from the code's redemption, after which the person consents again.
+A refresh token lasts thirty days, and each rotation renews it. What ends a grant that stays in use depends on the consent profile:
+
+| Profile | The grant ends |
+| --- | --- |
+| `tailnet+passkey` | At the first refresh after the person's last device leaves the tailnet |
+| `passkey` | Thirty days after approval, or `consent.grant_lifetime` |
+
+### Tailnet Membership
+
+Under `tailnet+passkey`, every refresh looks in the node's network map for an untagged device of the person who approved the grant. Without one, the grant is revoked with its tokens and open requests, and the client needs a new approval. An access token issued before the device left works until it expires, at most an hour. When the node has lost its network map, the refresh gets `503` and the grant stays.
+
+| Device | Counts |
+| --- | --- |
+| Offline, or with an expired key | Yes, until it is removed from the tailnet |
+| In another tailnet the node is shared with | Yes, since its owner can approve a client |
+| Tagged | No |
+| Hidden from tailgate's node by the tailnet policy | No |
+| tailgate's own node | No |
+
+The person is matched by tailnet user ID, which the MAC on [`tokens.json`](#grants-persist-beside-the-node-key) covers. Membership is the coordination server's word, received over the node's authenticated connection to it, and says nothing about who is using the account.
 
 ### Exact-Segment Routing
 
@@ -234,7 +253,9 @@ Each of these is a SHOULD or a MAY that tailgate reads differently, on purpose.
 | Sessions do not survive a restart or reload | Bindings are in memory, so every session answers `404`, the signal to re-initialize. Only a caller whose token verifies can re-establish one. |
 | On-disk credentials rest on file permissions | The node key, TLS key, and config file are owner-only and owned by tailgate's user or root, checked at startup, and the config file's directory is writable by no one else. A process at tailgate's uid is inside that boundary. `tsnet` cannot report state encryption on darwin, so there is none at rest there. |
 | Process-group cleanup is Unix-only | Elsewhere a stdio child's grandchildren can outlive its session. |
-| Identity is fixed at consent | A grant keeps refreshing for up to ninety days whatever happens to the person's tailnet membership, since the token endpoint is public and asks the tailnet nothing. Ending it takes a policy change and a `SIGHUP`, or a revocation at the person's own `/grants`. |
+| A suspended user may keep their grants | The [membership check](#tailnet-membership) looks for a device. Deleting a user removes theirs, but [suspending](https://tailscale.com/docs/features/sharing/how-to/remove-team-members) one keeps them, and Tailscale doesn't document whether they stay in other nodes' network maps. Delete the user or their devices, or remove them from `policy` and send `SIGHUP`. |
+| A stolen refresh token can last | Under `tailnet+passkey` no fixed lifetime ends a grant in use. A thief who keeps refreshing holds it until the client presents its own rotated token, which revokes the grant, or the person revokes it at `/grants` or leaves the tailnet. |
+| Claims are fixed at consent | A grant keeps the email and name it was approved with. Under `passkey`, removing someone from `consent.people` doesn't end their grants, so remove them from `policy` too. |
 | Passkeys can be lost with `tokens.json` | A failed write keeps the file's passkeys and drops its grants. If the keychain refuses the update that marks it stale, or the file is deleted, passkeys go with it. Consent then refuses each person until the operator issues them a new code. |
 | A relayed connection is the relaying member | `WhoIs` names the node a connection's address belongs to. Whoever reaches tailgate through a member's device, by a proxy, a port forward, a router that NATs onto the tailnet, or another account on a shared host, is that member. |
 | A shared node's users reach `/authorize` | Sharing the node admits another tailnet's users to the consent page under their own identities. Only a tagged node is refused there, so policy is what keeps them from a grant. |

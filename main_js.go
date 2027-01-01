@@ -35,6 +35,7 @@ import (
 // Example values the fakes answer with.
 const (
 	demoPerson   = "you@example.com"
+	demoSubject  = "1234567890"
 	demoPeer     = "100.101.102.103:52000"
 	demoInternet = "203.0.113.7:44321"
 )
@@ -83,7 +84,7 @@ func runDemo(logger *slog.Logger, level *slog.LevelVar) error {
 		}),
 	})
 	in := funnel{endpoint: tailnet, node: cfg.Node, public: cfg.Ingress, timeout: joinTimeout}
-	return serve(ctx, logger, in, tailnet.Identify, cfg, options{
+	return serve(ctx, logger, in, tailnet, cfg, options{
 		ConfigPath:     path,
 		Level:          level,
 		OpenAnchor:     func(config.Node) (auth.Anchor, error) { return openAnchor(fakeKeychain{}) },
@@ -189,7 +190,12 @@ func (t *fakeTailnet) Identify(_ context.Context, peer netip.AddrPort) (auth.Ide
 		return auth.Identity{}, &auth.UnidentifiedError{Reason: "no person behind the connection"}
 	}
 	faked("Tailscale", "WhoIs", peer.String(), demoPerson)
-	return auth.Identity{Subject: "1234567890", Email: demoPerson, Claims: map[string]any{"name": "You"}}, nil
+	return auth.Identity{Subject: demoSubject, Email: demoPerson, Claims: map[string]any{"name": "You"}}, nil
+}
+
+func (t *fakeTailnet) Member(_ context.Context, subject string) (bool, error) {
+	faked("Tailscale", "Status", "devices of user "+subject, "one device")
+	return subject == demoSubject, nil
 }
 
 type fakeConn struct {

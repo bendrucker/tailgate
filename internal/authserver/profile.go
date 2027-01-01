@@ -1,11 +1,13 @@
 package authserver
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/bendrucker/tailgate/internal/auth"
 )
@@ -31,6 +33,9 @@ type consentProfile interface {
 	// people are who can sign in with a discoverable passkey, none when the
 	// connection identifies people.
 	people() []auth.Identity
+	// present reports whether the person who approved a grant can still be
+	// vouched for. An error means it could not be settled.
+	present(ctx context.Context, subject string) (bool, error)
 }
 
 // errNoPeer is a request under the tailnet profile from no tailnet peer, such
@@ -40,10 +45,14 @@ var errNoPeer = errors.New("open this page from a device on the tailnet")
 // errSignIn is a request under the passkey profile with no live session.
 var errSignIn = errors.New("sign in with your passkey first")
 
+// memberTimeout bounds the membership lookup a refresh waits on.
+const memberTimeout = 5 * time.Second
+
 // tailnetProfile identifies the person by the tailnet peer their browser
 // connects from.
 type tailnetProfile struct {
 	resolve Identify
+	member  Member
 	logger  *slog.Logger
 }
 
@@ -83,6 +92,12 @@ func (p tailnetProfile) enrollee(r *http.Request, _ string) (auth.Identity, erro
 
 func (tailnetProfile) enrollable(string) error { return nil }
 func (tailnetProfile) people() []auth.Identity { return nil }
+
+func (p tailnetProfile) present(ctx context.Context, subject string) (bool, error) {
+	ctx, cancel := context.WithTimeout(ctx, memberTimeout)
+	defer cancel()
+	return p.member(ctx, subject)
+}
 
 // passkeyProfile identifies the person by the session their passkey sign-in
 // started. Only the configured people can sign in.
@@ -139,6 +154,9 @@ func (p passkeyProfile) enrollable(email string) error {
 }
 
 func (p passkeyProfile) people() []auth.Identity { return p.configured }
+
+// present always holds: a fixed grant lifetime bounds this profile's grants.
+func (passkeyProfile) present(context.Context, string) (bool, error) { return true, nil }
 
 func (p passkeyProfile) byEmail(email string) (auth.Identity, bool) {
 	for _, person := range p.configured {
