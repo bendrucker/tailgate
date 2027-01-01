@@ -29,6 +29,11 @@ func TestParseConsent(t *testing.T) {
 		{name: "a grant lifetime", stateDir: "/var/lib/tailgate", consent: Consent{Identity: IdentityPasskey, People: []Person{you}, GrantLifetime: "2160h"}},
 		{name: "a grant lifetime in days", stateDir: "/var/lib/tailgate", consent: Consent{Identity: IdentityPasskey, People: []Person{you}, GrantLifetime: "90d"}, want: "grant_lifetime"},
 		{name: "a grant lifetime under an access token's", stateDir: "/var/lib/tailgate", consent: Consent{Identity: IdentityPasskey, People: []Person{you}, GrantLifetime: "59m"}, want: "shorter than"},
+		{name: "an idle lifetime under the tailnet profile", consent: Consent{GrantIdleLifetime: "24h"}},
+		{name: "an idle lifetime past the grant lifetime", stateDir: "/var/lib/tailgate", consent: Consent{Identity: IdentityPasskey, People: []Person{you}, GrantLifetime: "24h", GrantIdleLifetime: "48h"}},
+		{name: "an idle lifetime in days", consent: Consent{GrantIdleLifetime: "7d"}, want: "consent.grant_idle_lifetime"},
+		{name: "an idle lifetime that leaves no time to refresh", consent: Consent{GrantIdleLifetime: "1h"}, want: "not between"},
+		{name: "an idle lifetime past the token tables' size", consent: Consent{GrantIdleLifetime: "721h"}, want: "not between"},
 		{name: "a grant lifetime under the tailnet profile", consent: Consent{GrantLifetime: "720h"}, want: "only read under"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -58,6 +63,41 @@ func TestConsentLifetime(t *testing.T) {
 			got, err := tc.consent.Lifetime()
 			if err != nil || got != tc.want {
 				t.Errorf("Lifetime = %s, %v, want %s", got, err, tc.want)
+			}
+		})
+	}
+}
+
+func TestParseUpstreamGrantIdleLifetime(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		raw  string
+		want time.Duration
+		err  string
+	}{
+		{name: "unset takes the consent section's"},
+		{name: "the shortest allowed", raw: "2h", want: 2 * time.Hour},
+		{name: "the longest allowed", raw: "720h", want: 30 * 24 * time.Hour},
+		{name: "zero", raw: "0s", err: "not between"},
+		{name: "a unit Go does not read", raw: "7d", err: `upstream "rex": grant_idle_lifetime`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			d := document{
+				Node:      Node{Hostname: "tailgate", Port: 443},
+				Upstreams: []upstream{{Name: "rex", Transport: TransportHTTP, URL: "http://127.0.0.1:1", GrantIdleLifetime: tc.raw}},
+			}
+			cfg, err := d.parse()
+			if tc.err != "" {
+				if err == nil || !strings.Contains(err.Error(), tc.err) {
+					t.Fatalf("parse error = %v, want one naming %q", err, tc.err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("parse: %v", err)
+			}
+			if got := cfg.Upstreams[0].GrantIdleLifetime; got != tc.want {
+				t.Errorf("GrantIdleLifetime = %s, want %s", got, tc.want)
 			}
 		})
 	}

@@ -51,7 +51,8 @@ const (
 	// bounds a client that stops refreshing.
 	DefaultAccessTokenTTL = time.Hour
 	// DefaultRefreshTokenTTL is how long a refresh token can be redeemed. Each
-	// redemption rotates it, so the lifetime bounds an idle client.
+	// redemption rotates it, so the lifetime bounds an idle client. The tables
+	// below are sized for it, so a configured lifetime is never longer.
 	DefaultRefreshTokenTTL = 30 * 24 * time.Hour
 	// DefaultRefreshFamilyLifetime is how long a grant can keep refreshing
 	// after its code was redeemed. Rotation renews the refresh lifetime each
@@ -180,7 +181,7 @@ type Tokens struct {
 	// digestKey keys tokenDigest. It comes from the state file's anchor, or
 	// is random for tables that live in memory only.
 	digestKey  []byte
-	refreshTTL time.Duration
+	refreshTTL func(resource string) time.Duration
 	// familyLifetime is zero when grants have no fixed lifetime.
 	familyLifetime time.Duration
 	access         *tokenCache[grantEntry]
@@ -214,7 +215,7 @@ type TokensOption func(*tokensOptions)
 
 type tokensOptions struct {
 	now                   func() time.Time
-	refreshTTL            time.Duration
+	refreshTTL            func(resource string) time.Duration
 	familyLifetime        time.Duration
 	accessTokens          int
 	refreshTokens         int
@@ -234,9 +235,11 @@ func WithClock(now func() time.Time) TokensOption {
 	return func(o *tokensOptions) { o.now = now }
 }
 
-// WithRefreshTokenTTL sets how long a refresh token stays redeemable.
-func WithRefreshTokenTTL(d time.Duration) TokensOption {
-	return func(o *tokensOptions) { o.refreshTTL = d }
+// WithRefreshTokenTTL sets how long a refresh token for a resource can
+// be redeemed. ttl is asked at every issue, so its answer can change while the
+// store is in use, and must not exceed DefaultRefreshTokenTTL.
+func WithRefreshTokenTTL(ttl func(resource string) time.Duration) TokensOption {
+	return func(o *tokensOptions) { o.refreshTTL = ttl }
 }
 
 // WithRefreshFamilyLifetime caps how long after a code is redeemed the grant
@@ -279,7 +282,7 @@ func withConsumedPerGrant(n int) TokensOption {
 func NewTokens(opts ...TokensOption) *Tokens {
 	o := tokensOptions{
 		now:                   time.Now,
-		refreshTTL:            DefaultRefreshTokenTTL,
+		refreshTTL:            func(string) time.Duration { return DefaultRefreshTokenTTL },
 		familyLifetime:        DefaultRefreshFamilyLifetime,
 		accessTokens:          defaultAccessTokens,
 		refreshTokens:         defaultRefreshTokens,
@@ -291,9 +294,6 @@ func NewTokens(opts ...TokensOption) *Tokens {
 	}
 	if o.now == nil {
 		o.now = time.Now
-	}
-	if o.refreshTTL <= 0 {
-		o.refreshTTL = DefaultRefreshTokenTTL
 	}
 	t := &Tokens{
 		now:            o.now,
@@ -341,6 +341,9 @@ func (t *Tokens) restore() {
 				continue
 			}
 			if table == t.refresh {
+				if idle := entry.issued.Add(t.refreshTTL(entry.grant.Resource)); idle.Before(entry.expires) {
+					entry.expires = idle
+				}
 				entry.expires = t.capExpiry(entry.grant, entry.expires)
 			}
 			table.put(digest, entry, entry.expires, now)
@@ -443,7 +446,7 @@ func (t *Tokens) Issue(g Grant) (Issued, error) {
 	t.access.put(digest, entry, entry.expires, now)
 	t.remember(digest, entry, now)
 
-	entry.expires = t.capExpiry(g, now.Add(t.refreshTTL))
+	entry.expires = t.capExpiry(g, now.Add(t.refreshTTL(g.Resource)))
 	refresh := newToken()
 	t.refresh.put(t.tokenDigest(refresh), entry, entry.expires, now)
 
@@ -566,10 +569,10 @@ func (t *Tokens) revokeFamily(family string) error {
 	}
 	now := t.now()
 	// With its tokens deleted, only an Issue already racing this call can
-	// mint another, and no token that one leaves outlives the refresh TTL.
+	// mint another, and no token that one leaves outlives the longest TTL.
 	// When the record is full of live revocations, add refuses and the tokens
 	// still go.
-	t.revoked.add(family, struct{}{}, now.Add(t.refreshTTL), now)
+	t.revoked.add(family, struct{}{}, now.Add(DefaultRefreshTokenTTL), now)
 	t.deleteFamily(family)
 	return t.persist()
 }

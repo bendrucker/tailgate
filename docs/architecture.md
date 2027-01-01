@@ -50,7 +50,7 @@ Dispatch clones the request with the identity in its context, strips credentials
 | Table | Entries live | Cap | When full |
 |---|---|---|---|
 | Access tokens | 1 hour | 16,384 | Evicts the least recently used |
-| Refresh tokens | 30 days, renewed on each rotation while the person is [on the tailnet](security.md#tailnet-membership), or up to `consent.grant_lifetime` under the `passkey` profile | 16,384 | Evicts the least recently used |
+| Refresh tokens | 30 days or `grant_idle_lifetime`, renewed on each rotation while the person is [on the tailnet](security.md#tailnet-membership), or up to `consent.grant_lifetime` under the `passkey` profile | 16,384 | Evicts the least recently used |
 | Rotated refresh tokens | Until each would have expired | 65,536, and 1,024 per grant | Refuses new entries |
 | Revoked grants | Until their last token could have been issued | 4,096 | Refuses new entries |
 

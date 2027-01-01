@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"log/slog"
@@ -96,9 +97,15 @@ func serve(ctx context.Context, logger *slog.Logger, in ingress, people director
 	if err != nil {
 		return err
 	}
-	tokens := auth.NewTokens(append(stateFile, auth.WithRefreshFamilyLifetime(lifetime))...)
 	routes := newReloader(opts.ConfigPath, cfg, opts.Level, logger)
 	defer routes.Close()
+	tokens := auth.NewTokens(append(stateFile,
+		auth.WithRefreshFamilyLifetime(lifetime),
+		auth.WithRefreshTokenTTL(idleLifetimes(urls, func() *config.Config {
+			// Restoring the token file asks before the first router is in service.
+			return cmp.Or(routes.Config(), cfg)
+		})),
+	)...)
 
 	metadata := opts.ClientMetadata
 	if metadata == nil {
@@ -186,6 +193,22 @@ func serve(ctx context.Context, logger *slog.Logger, in ingress, people director
 		return err
 	case <-ctx.Done():
 		return drain(logger, in, server, routes)
+	}
+}
+
+// idleLifetimes answers how long a grant for a resource lasts without a
+// refresh: its upstream's own limit in the current configuration, or the
+// consent section's. A loaded config's consent lifetime always parses.
+func idleLifetimes(urls *resource.URLs, current func() *config.Config) func(string) time.Duration {
+	return func(resourceURL string) time.Duration {
+		cfg := current()
+		for _, u := range cfg.Upstreams {
+			if u.GrantIdleLifetime > 0 && urls.ResourceURL(u.Name) == resourceURL {
+				return u.GrantIdleLifetime
+			}
+		}
+		idle, _ := cfg.Consent.IdleLifetime()
+		return idle
 	}
 }
 

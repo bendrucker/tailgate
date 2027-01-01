@@ -335,12 +335,16 @@ func TestTokensReuseRevokesTheFamily(t *testing.T) {
 	}
 }
 
+func constantTTL(d time.Duration) func(string) time.Duration {
+	return func(string) time.Duration { return d }
+}
+
 // With no family lifetime a grant lasts while its client keeps refreshing, and
 // an idle one still ends with its refresh token.
 func TestTokensWithoutFamilyLifetime(t *testing.T) {
 	const day = 24 * time.Hour
 	clock := newTestClock()
-	tokens := NewTokens(WithClock(clock.Now), WithRefreshTokenTTL(10*day), WithRefreshFamilyLifetime(0))
+	tokens := NewTokens(WithClock(clock.Now), WithRefreshTokenTTL(constantTTL(10*day)), WithRefreshFamilyLifetime(0))
 	grant := testGrant()
 	issued := mustIssue(t, tokens, grant)
 	for range 50 {
@@ -361,7 +365,7 @@ func TestTokensWithoutFamilyLifetime(t *testing.T) {
 func TestTokensFamilyLifetimeCapsRotation(t *testing.T) {
 	const day = 24 * time.Hour
 	clock := newTestClock()
-	tokens := NewTokens(WithClock(clock.Now), WithRefreshTokenTTL(10*day), WithRefreshFamilyLifetime(25*day))
+	tokens := NewTokens(WithClock(clock.Now), WithRefreshTokenTTL(constantTTL(10*day)), WithRefreshFamilyLifetime(25*day))
 	grant := testGrant()
 	issued := mustIssue(t, tokens, grant)
 
